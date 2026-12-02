@@ -120,7 +120,7 @@ function inspector() {
     document: { querySelectorAll: () => [], getElementById: () => null }, window: {},
     stopRun: noop, stopSim: noop, persistCoreSelection: noop, renderCorePanes: noop,
     selectEditorCore: noop, syncDeviceCoreSelect: noop, updateCoresControl: noop, sendAction: command => requests.push(command),
-    updateRegisters: noop, updateSpad: noop, updateSource: noop, updatePins: noop, updateSDPanel: noop,
+    updateRegisters: noop, updateSpad: noop, updateSource: noop, updatePins: noop, updatePwmPads: noop, updateSDPanel: noop,
     updatePerifPanel: noop, updateI2CPanel: noop, updateDevicePanel: noop, drawGraph: noop,
     memAutoOnStateChange: () => { memoryRefreshes++; },
     mcFreshRegs: () => [], sourceList: { replaceChildren: noop }, initSpadState: noop,
