@@ -897,8 +897,21 @@ function updateIoMux(io, core) {
   }
 }
 
+// The PWM pads belong to the ICSSG, so any core's state can repaint them.
+function updatePwmPads(io) {
+  const pwmBox = document.getElementById("pwm-pads");
+  if (!pwmBox) return;
+  const pwm = io.pwm_pins || [];
+  pwmBox.style.display = pwm.length ? "" : "none";
+  const row = document.getElementById("pwm-pads-row");
+  if (row) {
+    row.textContent = pwm.map((v, i) => `${Math.floor(i / 6)}.${Math.floor((i % 6) / 2)}${i % 2 ? "N" : "P"}=${v === null ? "Z" : v}`).join("  ");
+  }
+}
+
 // Paint the block of `core` from that core's own state; other blocks are untouched.
 function updatePins(io, core) {
+  if (io) updatePwmPads(io);
   if (!io || !document.getElementById(`io-block-${core}`)) return;
   updateGpioDirections(io, core);
   syncGpioLoopback(io, core);
@@ -917,16 +930,6 @@ function updatePins(io, core) {
       pin.classList.toggle("high", !!val);
     }
   });
-
-  const pwmBox = document.getElementById("pwm-pads");
-  const pwm = io.pwm_pins || [];
-  if (pwmBox) {
-    pwmBox.style.display = pwm.length ? "" : "none";
-    const row = document.getElementById("pwm-pads-row");
-    if (row) {
-      row.textContent = pwm.map((v, i) => `${Math.floor(i / 6)}.${Math.floor((i % 6) / 2)}${i % 2 ? "N" : "P"}=${v === null ? "Z" : v}`).join("  ");
-    }
-  }
 }
 
 // ---- SD Interface rendering ----
