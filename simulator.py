@@ -173,8 +173,10 @@ class PruControlRegion(MemoryRegion):
     def _cycle_value(self) -> int:
         return min(max(self._core.counters.cycles - self._offset(), 0), 0xFFFFFFFF)
 
-    def calc_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
-        stalls = super().calc_read_stalls(addr, length, requester=requester)
+    def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        # Overridden here, not in calc_read_stalls, so that execution and the
+        # headless runner's cycle-budget check charge the same cost.
+        stalls = super().deterministic_read_stalls(addr, length, requester=requester)
         # LP-AM243 ICSSG0 RTU_PRU0 CYCLE reads cost four cycles versus six
         # for PRU CYCLE reads. RTU_PRU1 is assumed to share that timing.
         # This applies only to a self-read of CYCLE, not the rest of CTRL.
