@@ -326,13 +326,18 @@ class Simulator:
             raise ValueError(
                 f"Unknown icssg_only_blocks {icssg_only!r}; "
                 f"expected one of {', '.join(_ICSSG_ONLY_MODES)}")
-        if not self.capabilities.rtu:
+        am335x = target.lower() == "am335x"
+        if not self.capabilities.rtu and not am335x:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
 
         # SPRUIM2J Table 6-65: these fixed entries depend on the executing
         # core. A shared sidecar cannot provide all four sets of addresses.
-        if target.lower() in ("am243x", "am64x"):
+        if am335x:
+            # AM335x_PRU.cmd: C10, C11 and C22 are fixed L4 addresses, the
+            # same for both cores (constants_am335x.cfg).
+            core_constants = {}
+        elif target.lower() in ("am243x", "am64x"):
             core_constants = {
                 "pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
                 "rtu0": {10: 0x2A100, 11: 0x23000, 22: 0x8000},
@@ -391,8 +396,9 @@ class Simulator:
             if name in self.cores:
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
-                    clear_on_write=target.lower() in ("am243x", "am64x", "am62x"),
-                    effect_after_first_cycle=target.lower() in ("am243x", "am64x", "am62x"),
+                    clear_on_write=target.lower() in ("am243x", "am64x", "am62x", "am335x"),
+                    effect_after_first_cycle=target.lower() in (
+                        "am243x", "am64x", "am62x", "am335x"),
                     rtu_cycle_read=(name in ("rtu0", "rtu1")
                                     and target.lower() in ("am243x", "am64x")
                                     and not explicit and latency == 5))
@@ -484,6 +490,16 @@ class Simulator:
         )
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
+        if am335x:
+            # AM335x CFG stops at PIN_MX (0x40), so the sigma-delta and
+            # Peripheral Interface register blocks above it do not exist, and
+            # its IEP has a different register layout from the ICSSG/ICSS-M
+            # IEP modelled here. Leave them unmapped so an access faults
+            # instead of answering for other hardware. GPCFG and IEPCLK stay.
+            self.memory.regions = [
+                r for r in self.memory.regions
+                if not isinstance(r, (SDRegisterRegion, PerifRegisterRegion,
+                                      IepRegisterRegion))]
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
