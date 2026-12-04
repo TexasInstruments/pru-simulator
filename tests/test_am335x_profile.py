@@ -143,6 +143,17 @@ def test_am335x_gate_edges_and_partial_writes(core):
     assert _run(core, body, [2, 3, 4, 5, 6, 7]) == [0, 2, 2, 12, 20, 20]
 
 
+# CTBIR0 and CTPPR0 (constant-table overlay): the same words as on AM62x.
+@pytest.mark.parametrize("middle,delta", [
+    (["sbbo &r22, r28, 0x28, 4"], 7),
+    (["sbbo &r22, r28, 0x28, 4"] * 2, 10),
+    (["sbbo &r20, r28, 0x20, 4"], 7),
+    (["lbbo &r24, r28, 0x28, 4"], 8),
+], ids=["ctppr0-store", "ctppr0-store-x2", "ctbir0-store", "ctppr0-read"])
+def test_am335x_constant_table_register_cost(middle, delta):
+    assert _delta(middle, ["lbbo &r20, r28, 0x20, 16"]) == delta
+
+
 # ---- memory costs (delta = access cost + the 4-cycle CYCLE read) ------------
 
 @pytest.mark.parametrize("access,delta", [
