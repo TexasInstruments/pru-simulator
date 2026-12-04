@@ -183,3 +183,34 @@ def test_am62x_ctrl_presets():
     sim = Simulator(AM62X)
     ctrl = next(r for r in sim.memory.regions if r.base_addr == 0x22000)
     assert (ctrl.read_latency, ctrl.write_latency) == (3, 2)
+
+
+def _am62x_with_declared_pru0_ctrl(tmp_path, latency_line):
+    text = Path(AM62X).read_text()
+    section = ["", "[PRU0_CTRL]", "base = 0x00022000", "size = 0x30", "read_latency = 3"]
+    if latency_line:
+        section.append(latency_line)
+    cfg = tmp_path / "memory_am62x.cfg"
+    cfg.write_text(text + "\n".join(section) + "\n")
+    (tmp_path / "constants_am62x.cfg").write_text(
+        (ROOT / "config" / "constants_am62x.cfg").read_text())
+    return Simulator(str(cfg))
+
+
+def _store_cycles(sim):
+    assert sim.load("pru0", "ldi32 r28, 0x22000\nsbbo &r1, r28, 8, 4\nhalt") == []
+    sim.step("pru0", 2)                        # ldi32 is two instructions
+    before = sim.cores["pru0"].counters.cycles
+    sim.step("pru0")
+    assert sim.cores["pru0"].fault is None
+    return sim.cores["pru0"].counters.cycles - before
+
+
+@pytest.mark.parametrize("latency_line,cycles", [
+    (None, 3),                   # declared without write_latency: device key
+    ("write_latency = 0", 1),    # an explicit zero is an override
+    ("write_latency = 5", 6),
+])
+def test_declared_ctrl_window_write_latency_precedence(tmp_path, latency_line, cycles):
+    sim = _am62x_with_declared_pru0_ctrl(tmp_path, latency_line)
+    assert _store_cycles(sim) == cycles
