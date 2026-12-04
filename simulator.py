@@ -320,6 +320,7 @@ class Simulator:
     def __init__(self, config_path: str = "memory.cfg"):
         self.xfr = XFRBus()
         self._explicit_read_latency: set[str] = set()
+        self._explicit_write_latency: set[str] = set()
         self._ctrl_regions: dict[str, PruControlRegion] = {}
         self.memory = self._load_memory(config_path)
         self.constant_table = self._load_constants(config_path)
@@ -410,9 +411,11 @@ class Simulator:
             latency = backing.read_latency if explicit else int(
                 dev.get("pru_ctrl_read_latency", 2 if declared else backing.read_latency))
             # A store into the window: AM62x PRU0 measured 3 cycles (1 + 2),
-            # one, two or three in a row alike; DMEM stores cost 2 there. A
-            # window the config declares keeps its own write_latency.
-            if "pru_ctrl_write_latency" in dev and not declared:
+            # one, two or three in a row alike; DMEM stores cost 2 there.
+            # Same precedence as the read latency: a declared window's own
+            # write_latency (an explicit 0 included) wins over the device key.
+            explicit_write = declared and backing.name in self._explicit_write_latency
+            if "pru_ctrl_write_latency" in dev and not explicit_write:
                 backing.write_latency = int(dev["pru_ctrl_write_latency"])
             if name in self.cores:
                 self._ctrl_regions[name] = PruControlRegion(
@@ -562,6 +565,8 @@ class Simulator:
             if "base" in cfg[section]:
                 if "read_latency" in cfg[section]:
                     self._explicit_read_latency.add(section)
+                if "write_latency" in cfg[section]:
+                    self._explicit_write_latency.add(section)
                 bus.add_region(MemoryRegion(
                     name=section,
                     base_addr=int(cfg[section]["base"], 16),
