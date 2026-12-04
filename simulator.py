@@ -13,6 +13,7 @@ import re
 from fractions import Fraction
 
 from core.pru_core import PRUCore
+from core.device_capabilities import get_device_capabilities
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
@@ -197,32 +198,23 @@ class Simulator:
         self.vbus_memory = MemoryBus()
         dev = self._get_device_config(config_path)
         pru_clock = dev.get("pru_clock_mhz", "200")
-        pru1_clock = dev.get("pru1_clock_mhz", pru_clock)
-        iep_clock = dev.get("iep_clock_mhz", IEP_DEFAULT_CLOCK_MHZ)
-        io_pru0 = IOPort()
-        io_rtu0 = IOPort()
-        io_pru1 = IOPort()
-        io_rtu1 = IOPort()
-        self.cores: dict[str, PRUCore] = {
-            "pru0": PRUCore("PRU0", self.memory, self.xfr, io_pru0, copy.deepcopy(self.constant_table),
-                            vbus_memory=self.vbus_memory),
-            "rtu0": PRUCore("RTU0", self.memory, self.xfr, io_rtu0, copy.deepcopy(self.constant_table),
-                            vbus_memory=self.vbus_memory),
-            "pru1": PRUCore("PRU1", self.memory, self.xfr, io_pru1, copy.deepcopy(self.constant_table),
-                            dram_swap=True, vbus_memory=self.vbus_memory),
-            "rtu1": PRUCore("RTU1", self.memory, self.xfr, io_rtu1, copy.deepcopy(self.constant_table),
-                            dram_swap=True, vbus_memory=self.vbus_memory),
-        }
-
-        # configparser keeps inline comments, which the design spec uses on target
-        target = dev.get("target", "AM243x").split("#", 1)[0].strip()
-        if target.lower() not in ("am243x", "am64x", "am261x", "am263x"):
+        if "pru1_clock_mhz" in dev:
             raise ValueError(
-                f"Unknown device target {target!r}; "
-                "expected one of AM243x, AM64x, AM261x, AM263x")
-        # AM261x and AM263x both carry a two-core ICSS-M.
-        if target.lower() in ("am261x", "am263x"):
-            del self.cores["rtu1"]
+                "[device] pru1_clock_mhz has been removed: all PRU cores use one "
+                "frequency, set it with pru_clock_mhz")
+        iep_clock = dev.get("iep_clock_mhz", IEP_DEFAULT_CLOCK_MHZ)
+        target = dev.get("target", "AM243x").split("#", 1)[0].strip()
+        self.target: str = target
+        self.capabilities = get_device_capabilities(target)
+        core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
+                      else ["pru0", "pru1"])
+        self.cores: dict[str, PRUCore] = {
+            name: PRUCore(name.upper(), self.memory, self.xfr, IOPort(),
+                          copy.deepcopy(self.constant_table),
+                          dram_swap=name.endswith("1"),
+                          vbus_memory=self.vbus_memory, target=target)
+            for name in core_names
+        }
         # The ICSSG-only blocks are absent on ICSS-M; silicon reads them as 0
         # (see mem/icssm_absent.py).  ``strict`` makes an access raise instead.
         icssg_only = dev.get("icssg_only_blocks", READ_ZERO).split("#", 1)[0].strip().lower()
@@ -230,7 +222,7 @@ class Simulator:
             raise ValueError(
                 f"Unknown icssg_only_blocks {icssg_only!r}; "
                 f"expected one of {', '.join(_ICSSG_ONLY_MODES)}")
-        if target.lower() in ("am261x", "am263x"):
+        if not self.capabilities.rtu:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
 
@@ -248,8 +240,6 @@ class Simulator:
             # pointer (ICTE direct read on an LP-AM261, both PRUs). The
             # window behind it, and behind C12-C14, reads zero: see
             # mem/icssm_absent.py.
-            # The legacy simulated RTU0 has no AM263x hardware equivalent;
-            # leave its common table unchanged rather than inventing a map.
             core_constants = {
                 "pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
                 "pru1": {10: 0x2A200, 11: 0x24000, 22: 0x9000},
@@ -275,16 +265,12 @@ class Simulator:
         for name, core in self.cores.items():
             core.io_port.bind_device_bus(self.device_bus, name)
 
-        # PRU0/RTU0 use the first configured rate; PRU1/RTU1 use the second.
+        # Every core runs at the one configured rate.
         pru_clock_mhz = float(pru_clock)
-        pru1_clock_mhz = float(pru1_clock)
         self._pru_clock_mhz = pru_clock_mhz
-        self._pru1_clock_mhz = pru1_clock_mhz
-        core_clocks = {"pru0": pru_clock_mhz, "rtu0": pru_clock_mhz,
-                       "pru1": pru1_clock_mhz, "rtu1": pru1_clock_mhz}
-        for name, core in self.cores.items():
-            core.clock_mhz = core_clocks[name]
-            core.io_port.sd_filter = SigmaDeltaFilter(pru_clock_mhz=core_clocks[name])
+        for core in self.cores.values():
+            core.clock_mhz = pru_clock_mhz
+            core.io_port.sd_filter = SigmaDeltaFilter(pru_clock_mhz=pru_clock_mhz)
 
         # Wire SD registers into memory bus (pru0 owns the register region)
         pru0_sd = self.cores["pru0"].io_port.sd_filter
@@ -292,13 +278,16 @@ class Simulator:
         self.memory.add_region(SDRegisterRegion(pru0_sd.registers))
 
         # RTU0 shares the same register space (same physical hardware)
-        rtu0_sd = self.cores["rtu0"].io_port.sd_filter
-        rtu0_sd.registers = pru0_sd.registers
+        rtu0_sd = (self.cores["rtu0"].io_port.sd_filter
+                   if self.capabilities.rtu else None)
+        if rtu0_sd is not None:
+            rtu0_sd.registers = pru0_sd.registers
 
         # Wire callback to update both cores' channel state on register writes
         def _combined_config_change(ch, field, value):
             pru0_sd._on_config_change(ch, field, value)
-            rtu0_sd._on_config_change(ch, field, value)
+            if rtu0_sd is not None:
+                rtu0_sd._on_config_change(ch, field, value)
         pru0_sd.registers.on_config_change = _combined_config_change
 
         # ---- Peripheral Interface (3-channel SCU): PRU0 + PRU1 --------------
@@ -309,7 +298,7 @@ class Simulator:
         self._perif = {}
         for name in core_order:
             core = self.cores[name]
-            perif = PeripheralInterface(pru_clock_mhz=core_clocks[name],
+            perif = PeripheralInterface(pru_clock_mhz=pru_clock_mhz,
                                         uart_clock_mhz=uart_clock_mhz)
             perif.registers = PerifRegisters(perif_bases[name])
             perif.build_channels()
@@ -328,14 +317,7 @@ class Simulator:
         self.memory.add_region(GpcfgRegion(self._gpcfg))
 
         # IEP0 timer. Shared by all cores on the ICSSG, like the real peripheral.
-        core_clock_rates = {
-            "pru0": pru_clock,
-            "rtu0": pru_clock,
-            "pru1": pru1_clock,
-            "rtu1": pru1_clock,
-        }
-        core_clock_rates = {name: rate for name, rate in core_clock_rates.items()
-                            if name in self.cores}
+        core_clock_rates = {name: pru_clock for name in self.cores}
         self.iep = IepTimer(
             clock_mhz=iep_clock,
             ocp_clock_mhz=pru_clock,
@@ -426,8 +408,8 @@ class Simulator:
 
         Uses constants_<target>.cfg (e.g. constants_am261x.cfg) and falls back
         to constants_am243x.cfg when the target has no file of its own.  AM243x,
-        AM261x and AM263x each have a named file (AM263x's carries the AM261x
-        values: same ICSS-M).  A
+        AM261x, AM263x and AM62x each have a named file (AM263x's and AM62x's carry
+        the AM261x values; AM62x is unverified on hardware).  A
         root-level config (memory.cfg) finds the file in its config/
         subdirectory; a preset inside config/ finds it alongside.
         """
@@ -519,12 +501,13 @@ class Simulator:
         }
 
     def step_paced(self, lead: str, follow: str, count: int = 1,
-                   guard_ns: float = 20.0) -> dict:
+                   guard_ns: float = 20.0, stop=None) -> dict:
         """Step *lead* and pace *follow* by elapsed core time."""
-        return self.step_paced_many(lead, [follow], count=count, guard_ns=guard_ns)
+        return self.step_paced_many(lead, [follow], count=count, guard_ns=guard_ns,
+                                    stop=stop)
 
     def step_paced_many(self, lead: str, followers: list[str], count: int = 1,
-                        guard_ns: float = 20.0) -> dict:
+                        guard_ns: float = 20.0, stop=None) -> dict:
         """Step a lead core and catch each follower up by exact elapsed time.
 
         When both cores have enabled PERIF blocks, *guard_ns* keeps the follower
@@ -535,6 +518,9 @@ class Simulator:
         Each follower catch-up is limited to 1000 instructions per lead step.
         The result records the selected targets, actual lead_steps and incomplete work;
         subsequent calls finish those targets before executing another lead step.
+        *stop*, if given, is called as ``stop(follower)`` before each follower
+        instruction; a truthy result ends the catch-up with reason "stopped" and
+        keeps the targets pending, like any other incomplete catch-up.
         """
         if isinstance(guard_ns, bool) or not isinstance(guard_ns, (int, float)):
             raise ValueError("guard_ns must be a number")
@@ -562,6 +548,10 @@ class Simulator:
                     and not follow_pru.halted
                     and follow_pru.pc < len(follow_pru.instructions)
                 ):
+                    if stop is not None and stop(follower):
+                        return {"complete": False, "reason": "stopped",
+                                "follower": follower, "targets": dict(targets),
+                                "lead_steps": lead_steps}
                     if steps >= _MAX_CATCHUP_STEPS:
                         return {"complete": False, "reason": "pacing_incomplete",
                                 "follower": follower, "targets": dict(targets),
@@ -755,8 +745,9 @@ class Simulator:
     def set_strict_unsupported_xfr(self, enabled: bool) -> None:
         """Choose what happens when firmware drives an unmodelled XFR device ID.
 
-        The default (``False``) keeps the hardware-faithful result -- XIN reads
-        zeros, XOUT is ignored -- and records the event.  ``True`` makes such a
+        The default (``False``) keeps a simulator fallback -- XIN reads zeros,
+        XOUT is ignored -- and records the event.  That result is unverified on
+        hardware except for AM261x BSWAP_4_8 XIN.  ``True`` makes such a
         transfer raise :class:`~core.pru_core.UnsupportedXFRError` instead, for
         callers that would rather a run fail than continue on zero data.
         """
