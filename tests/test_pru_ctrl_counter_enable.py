@@ -197,8 +197,8 @@ def _am62x_with_declared_pru0_ctrl(tmp_path, latency_line):
     return Simulator(str(cfg))
 
 
-def _store_cycles(sim):
-    assert sim.load("pru0", "ldi32 r28, 0x22000\nsbbo &r1, r28, 8, 4\nhalt") == []
+def _store_cycles(sim, offset):
+    assert sim.load("pru0", f"ldi32 r28, 0x22000\nsbbo &r1, r28, {offset}, 4\nhalt") == []
     sim.step("pru0", 2)                        # ldi32 is two instructions
     before = sim.cores["pru0"].counters.cycles
     sim.step("pru0")
@@ -211,6 +211,27 @@ def _store_cycles(sim):
     ("write_latency = 0", 1),    # an explicit zero is an override
     ("write_latency = 5", 6),
 ])
-def test_declared_ctrl_window_write_latency_precedence(tmp_path, latency_line, cycles):
+# WAKEUP_EN (0x08), and CTPPR0 (0x28) in the constant-table overlay, which
+# takes its window's effective write latency.
+@pytest.mark.parametrize("offset", [0x08, 0x28], ids=["wakeup_en", "ctppr0"])
+def test_declared_ctrl_window_write_latency_precedence(tmp_path, latency_line, cycles,
+                                                       offset):
     sim = _am62x_with_declared_pru0_ctrl(tmp_path, latency_line)
-    assert _store_cycles(sim) == cycles
+    assert _store_cycles(sim, offset) == cycles
+
+
+# CTBIR0 (+0x20) and CTPPR0 (+0x28) live in the constant-table overlay on top
+# of the CTRL window. Each store writes the register's own value back. PRU0
+# silicon, 3 runs: one CTPPR0 store 7, two 10, one CTBIR0 store 7, one CTPPR0
+# read 8 (delta between CYCLE reads, which include one 4-cycle read).
+@pytest.mark.parametrize("middle,delta", [
+    (["sbbo &r22, r28, 0x28, 4"], 7),
+    (["sbbo &r22, r28, 0x28, 4"] * 2, 10),
+    (["sbbo &r20, r28, 0x20, 4"], 7),
+    (["lbbo &r24, r28, 0x28, 4"], 8),
+], ids=["ctppr0-store", "ctppr0-store-x2", "ctbir0-store", "ctppr0-read"])
+def test_constant_table_register_cost(middle, delta):
+    before, after = _run("pru0", ["lbbo &r20, r28, 0x20, 16",
+                                  _read(2), *middle, _read(3)], [2, 3])
+    assert after - before == delta
+

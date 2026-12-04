@@ -264,9 +264,9 @@ class ConstantTableRegisterRegion(MemoryRegion):
     """
 
     def __init__(self, name: str, ctrl_base: int, table: ConstantTable,
-                 read_latency: int):
+                 read_latency: int, write_latency: int = 1):
         super().__init__(name, ctrl_base + CTRL_REG_OFFSET, 4 * CTRL_REG_COUNT,
-                         read_latency, 1, 0)
+                         read_latency, write_latency, 0)
         self._table = table
 
     def read(self, addr: int, length: int) -> bytes:
@@ -409,10 +409,14 @@ class Simulator:
         else:
             ctrl_bases = {"pru0": 0x22000, "pru1": 0x24000}
         self._ctrl_bases = ctrl_bases
+        # The overlay costs what the rest of its CTRL window costs: on AM62x
+        # silicon a CTPPR0 or CTBIR0 store takes 3 cycles and a CTPPR0 read
+        # 4, the same as a store to WAKEUP_EN and a CYCLE read.
         for name, base in ctrl_bases.items():
             self.memory.add_region(ConstantTableRegisterRegion(
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table,
-                self._ctrl_regions[name].read_latency))
+                self._ctrl_regions[name].read_latency,
+                self._ctrl_regions[name].write_latency))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
