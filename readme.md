@@ -9,7 +9,9 @@ simulator through an MCP server.
 The simulator models **AM243x/AM64x** (PRU_ICSSG) and **AM261x/AM263x**
 (PRU-ICSSM), all with V4 ISA. **AM62x** is also selectable; its profile started as a
 copy of AM261x. Its CTRL window timing (CYCLE, COUNTER_ENABLE, CTRL load and store
-costs) is measured on AM62x silicon; MS_RAM timing is still AM261x's and not verified. Integrated accelerators differ by target; see
+costs) is measured on AM62x silicon; MS_RAM timing is still AM261x's and not verified.
+**AM335x** (PRU-ICSS) is modelled from silicon measurements on a BeagleBone Black;
+L3/L4 targets other than a DDR window are not. Integrated accelerators differ by target; see
 [device capabilities](docs/device_capabilities.md) for the hardware profiles,
 unsupported-transfer diagnostics and silicon evidence.
 
@@ -38,48 +40,48 @@ Status per processor:
 - ❌ present in silicon, not currently simulated
 - N/A not present on that processor (per the [PRU Subsystem Features Comparison](https://www.ti.com/lit/sprac90) app note)
 
-| Category | Feature | AM243x, AM64x | AM261x, AM263x | AM62x |
-|---|---|---|---|---|
-| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI) | ✅ | ✅ | ✅ |
-| General PRU Specs | PRU cores | ✅ | ✅ | ✅ |
-| General PRU Specs | RTU_PRU (Auxiliary PRU) cores | ✅ | N/A | N/A |
-| General PRU Specs | TX_PRU (Transmit PRU) cores | ❌ | N/A | N/A |
-| General PRU Specs | INTC | ❌ | ❌ | ❌ |
-| Accelerators: Data Processing | MPY/MAC | ✅ | ✅ | ✅ |
-| Accelerators: Data Processing | Scratchpad | ✅ | ✅ | ✅ |
-| Accelerators: Data Processing | IPC Scratch Pad | ✅ | N/A | N/A |
-| Accelerators: Data Processing | Broadside RAM | ❌ | N/A | N/A |
-| Accelerators: Data Processing | BSWAP | ✅ | N/A | N/A |
-| Accelerators: Data Processing | CRC16/32 | ✅ | ✅ | ✅ |
-| Accelerators: Data Processing | SUM32 | ❌ | N/A | N/A |
-| Accelerators: Data Processing | Task Manager | ❌ | N/A | N/A |
-| Accelerators: Data Processing | Spinlock | ❌ | N/A | N/A |
-| Accelerators: Data Processing | Filter Data Base (FDB) | ❌ | N/A | N/A |
-| Accelerators: Data Movement | XFR2VBUS | ❌ | ❌ | ❌ |
-| Accelerators: Data Movement | PSI TX & RX | ❌ | N/A | N/A |
-| Accelerators: Data Movement | XFR2TR | ✅ | N/A | N/A |
-| Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A |
-| Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A |
-| Peripherals | UART | ❌ | ❌ | ❌ |
-| Peripherals | eCAP | ❌ | ❌ | ❌ |
-| Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
-| Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |
-| Peripherals | MDIO | ❌ | ❌ | N/A |
-| Peripherals | SGMII | ❌ | N/A | N/A |
-| Peripherals | PWM | ❌ | N/A | N/A |
+| Category | Feature | AM243x, AM64x | AM261x, AM263x | AM62x | AM335x |
+|---|---|---|---|---|---|
+| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI) | ✅ | ✅ | ✅ | ✅ |
+| General PRU Specs | PRU cores | ✅ | ✅ | ✅ | ✅ |
+| General PRU Specs | RTU_PRU (Auxiliary PRU) cores | ✅ | N/A | N/A | N/A |
+| General PRU Specs | TX_PRU (Transmit PRU) cores | ❌ | N/A | N/A | N/A |
+| General PRU Specs | INTC | ❌ | ❌ | ❌ | ❌ |
+| Accelerators: Data Processing | MPY/MAC | ✅ | ✅ | ✅ | ✅ |
+| Accelerators: Data Processing | Scratchpad | ✅ | ✅ | ✅ | ✅ |
+| Accelerators: Data Processing | IPC Scratch Pad | ✅ | N/A | N/A | N/A |
+| Accelerators: Data Processing | Broadside RAM | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Processing | BSWAP | ✅ | N/A | N/A | N/A |
+| Accelerators: Data Processing | CRC16/32 | ✅ | ✅ | ✅ | N/A |
+| Accelerators: Data Processing | SUM32 | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Processing | Task Manager | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Processing | Spinlock | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Processing | Filter Data Base (FDB) | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Movement | XFR2VBUS | ❌ | ❌ | ❌ | N/A |
+| Accelerators: Data Movement | PSI TX & RX | ❌ | N/A | N/A | N/A |
+| Accelerators: Data Movement | XFR2TR | ✅ | N/A | N/A | N/A |
+| Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A | N/A |
+| Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A | N/A |
+| Peripherals | UART | ❌ | ❌ | ❌ | ❌ |
+| Peripherals | eCAP | ❌ | ❌ | ❌ | ❌ |
+| Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ | ❌ |
+| Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A | ❌ |
+| Peripherals | MDIO | ❌ | ❌ | N/A | ❌ |
+| Peripherals | SGMII | ❌ | N/A | N/A | N/A |
+| Peripherals | PWM | ❌ | N/A | N/A | N/A |
 
 ### PRU I/O modes
 
-| Mode Class | Specific I/O Mode | Core Registers Used | Primary Use Case / Description | AM243x, AM64x | AM261x, AM263x | AM62x |
-|---|---|---|---|---|---|---|
-| GPI (Input) | Direct Input Mode | `R31[31:0]` | Lowest latency direct pin sampling and software bit-banging | ✅ | ✅ | ✅ |
-| GPI (Input) | 16-Bit Parallel Capture | `R31` | Captures 16 bits of parallel data synchronous to a sampling clock | ❌ | ❌ | ❌ |
-| GPI (Input) | 28-Bit Shift In Mode | `R31` | Automatically deserializes incoming high-speed serial streams | ❌ | ❌ | ❌ |
-| GPO (Output) | Direct Output Mode | `R30[31:0]` | Direct software-driven pin control for custom low-latency protocols | ✅ | ✅ | ✅ |
-| GPO (Output) | Shift Out Mode | `R30` | Automatically serializes data written to the register over a clock pin | ❌ | ❌ | ❌ |
-| Interface | Peripheral IF Mode | Slice Hardware Co-processor | Industrial motor position encoder feedback (EnDAT, BiSS-C, Tamagawa) | ✅ | ✅ | N/A |
-| Interface | SD Mode | Internal SDFM Blocks | Connects to external Sigma-Delta ADCs for isolated current/voltage sensing | ✅ | ✅ | N/A |
-| Interface | MII / RGMII Mode | ICSSG Real-Time Ethernet Switch | Real-time industrial communication hardware layer (EtherCAT, PROFINET, EtherNet/IP) | ❌ | ❌ | N/A |
+| Mode Class | Specific I/O Mode | Core Registers Used | Primary Use Case / Description | AM243x, AM64x | AM261x, AM263x | AM62x | AM335x |
+|---|---|---|---|---|---|---|---|
+| GPI (Input) | Direct Input Mode | `R31[31:0]` | Lowest latency direct pin sampling and software bit-banging | ✅ | ✅ | ✅ | ✅ |
+| GPI (Input) | 16-Bit Parallel Capture | `R31` | Captures 16 bits of parallel data synchronous to a sampling clock | ❌ | ❌ | ❌ | ❌ |
+| GPI (Input) | 28-Bit Shift In Mode | `R31` | Automatically deserializes incoming high-speed serial streams | ❌ | ❌ | ❌ | ❌ |
+| GPO (Output) | Direct Output Mode | `R30[31:0]` | Direct software-driven pin control for custom low-latency protocols | ✅ | ✅ | ✅ | ✅ |
+| GPO (Output) | Shift Out Mode | `R30` | Automatically serializes data written to the register over a clock pin | ❌ | ❌ | ❌ | ❌ |
+| Interface | Peripheral IF Mode | Slice Hardware Co-processor | Industrial motor position encoder feedback (EnDAT, BiSS-C, Tamagawa) | ✅ | ✅ | N/A | N/A |
+| Interface | SD Mode | Internal SDFM Blocks | Connects to external Sigma-Delta ADCs for isolated current/voltage sensing | ✅ | ✅ | N/A | N/A |
+| Interface | MII / RGMII Mode | ICSSG Real-Time Ethernet Switch | Real-time industrial communication hardware layer (EtherCAT, PROFINET, EtherNet/IP) | ❌ | ❌ | N/A | ❌ |
 
 
 ## Requirements
@@ -103,7 +105,7 @@ Open `http://localhost:8080` in your browser.
 
 ```
 pru_simulator/
-├── config/             Memory layout configs (AM243x, AM64x, AM261x, AM263x, AM62x)
+├── config/             Memory layout configs (AM243x, AM64x, AM261x, AM263x, AM62x, AM335x)
 ├── core/               PRU ISA implementation (ALU, parser, disassembler, ELF loader, …)
 ├── mem/                Memory bus and region model
 ├── mcp_server/         MCP server for AI tool integration
@@ -124,7 +126,7 @@ pru_simulator/
 
 ## Memory Configuration
 
-The simulator loads `memory.cfg` at startup. Five built-in configs are provided in `config/`:
+The simulator loads `memory.cfg` at startup. Six built-in configs are provided in `config/`:
 
 | File | Target | Notes |
 |---|---|---|
@@ -133,6 +135,7 @@ The simulator loads `memory.cfg` at startup. Five built-in configs are provided 
 | `memory_am263x.cfg` | AM263x | |
 | `memory_am261x.cfg` | AM261x | MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
 | `memory_am62x.cfg` | AM62x | Started from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). CTRL timing measured on AM62x silicon; MS_RAM timing not verified |
+| `memory_am335x.cfg` | AM335x | PRU-ICSS at 200 MHz, measured on a BeagleBone Black: local RAM, CFG and CTRL costs, and the isolated DDR read latency (first 1 MB of DDR mapped). IEP, INTC and L4 peripherals are not mapped |
 
 Switch config by editing `memory.cfg` or copying one of the `config/` files over it.
 
@@ -181,7 +184,9 @@ executing core's live table.
 
 AM263x has its own `config/constants_am263x.cfg`, with the same values as
 `constants_am261x.cfg` (same ICSS-M; measured on LP-AM261). AM62x has `config/constants_am62x.cfg`, also copied from
-AM261x and not verified on hardware. C10 and C12-C14 are reserved in
+AM261x and not verified on hardware. AM335x has `config/constants_am335x.cfg`, from TI's
+`AM335x_PRU.cmd` (PRU Software Support Package); its C10, C11 and C22 are fixed L4
+addresses, the same on both cores. C10 and C12-C14 are reserved in
 the TRM; on an LP-AM261 the table holds non-zero pointers there (C10 0x2A000 on
 PRU0 / 0x2A200 on PRU1, C12 0x27000, C13 0x2C000, C14 0x24800) and the window
 behind each reads zero. The simulator shows those pointers and maps the reserved

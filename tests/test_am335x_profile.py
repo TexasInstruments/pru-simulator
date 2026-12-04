@@ -1,0 +1,213 @@
+"""AM335x PRU-ICSS target profile.
+
+Silicon: a BeagleBone Black (AM335x, PRU-ICSS at 200 MHz), Linux remoteproc,
+firmware built with clpru -v3. Every sequence ran 3 times on PRU0 (and on PRU1
+where marked) with identical words each time. The CTRL sequences are the same
+ones measured on an AM62x for tests/test_pru_ctrl_counter_enable.py and gave
+the same words on both devices.
+
+Constant table: TI PRU Software Support Package, AM335x_PRU.cmd.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from core.device_capabilities import get_device_capabilities
+from simulator import Simulator
+
+ROOT = Path(__file__).resolve().parents[1]
+AM335X = str(ROOT / "config" / "memory_am335x.cfg")
+AM62X = str(ROOT / "config" / "memory_am62x.cfg")
+CTRL = {"pru0": 0x22000, "pru1": 0x24000}
+
+
+def _sim(core, body, config=AM335X):
+    """Run *body* with r28 = own CTRL, r29 = 0 and the counter on."""
+    sim = Simulator(config)
+    lines = [f"ldi32 r28, {CTRL[core]}", "ldi r29, 0",
+             "lbbo &r27, r28, 0, 4", "set r27, r27, 3", "sbbo &r27, r28, 0, 4",
+             *body, "halt"]
+    assert sim.load(core, "\n".join(lines)) == []
+    sim.step(core, 20_000)
+    return sim
+
+
+def _run(core, body, results, config=AM335X):
+    sim = _sim(core, body, config)
+    assert sim.cores[core].fault is None
+    assert sim.cores[core].halted
+    return [sim.registers(core)[r] for r in results]
+
+
+def _read(reg):
+    return f"lbbo &r{reg}, r28, 12, 4"
+
+
+def _delta(access, setup=(), config=AM335X):
+    """CYCLE read, *access*, CYCLE read: the delta includes one 4-cycle read.
+    The reads land in r20/r21, clear of the r2-r17 the accesses load."""
+    before, after = _run("pru0", [*setup, _read(20), *access, _read(21)], [20, 21], config)
+    return after - before
+
+
+# ---- profile -------------------------------------------------------------
+
+def test_am335x_capabilities():
+    caps = get_device_capabilities("AM335x")
+    assert caps.core_version == "V3"
+    assert caps.broadside_ids == frozenset({0, 10, 11, 12})
+    assert not (caps.rtu or caps.tx_pru or caps.icssg_pwm)
+    assert set(Simulator(AM335X).cores) == {"pru0", "pru1"}
+
+
+# AM335x_PRU.cmd CREGISTER assignments; C10, C11 and C22 are the same on both
+# cores (no per-core entries as on ICSSG/ICSS-M).
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+@pytest.mark.parametrize("entry,address", [
+    (0, 0x00020000), (3, 0x00030000), (4, 0x00026000), (7, 0x00028000),
+    (10, 0x48318000), (11, 0x48022000), (21, 0x00032400), (22, 0x480C8000),
+    (1, 0x48040000), (9, 0x4A100000), (14, 0x481CC000), (23, 0x480CA000),
+])
+def test_am335x_constant_table(core, entry, address):
+    sim = Simulator(AM335X)
+    assert sim.cores[core].constant_table.resolve(entry) == address
+
+
+def test_am335x_syscfg_read_modify_write_through_c4():
+    body = ["lbco &r2, c4, 4, 4", "set r2, r2, 4", "sbco &r2, c4, 4, 4",
+            "lbco &r3, c4, 4, 4", "clr r5, r3, 4", "sbco &r5, c4, 4, 4",
+            "lbco &r4, c4, 4, 4"]
+    r3, r4 = _run("pru0", body, [3, 4])
+    assert r3 & 0x10 and not r4 & 0x10
+
+
+@pytest.mark.parametrize("address", [
+    0x2E000,   # IEP: AM335x layout differs from the modelled ICSSG/ICS-M IEP
+    0x26044,   # past PIN_MX: the ICS-M sigma-delta block is not on AM335x
+    0x260E0,   # ICS-M Peripheral Interface
+    0x04000,   # ICSSG RTU_PRU0 IRAM: not mapped (holes were not measured)
+    0x44E07000,  # GPIO0: L4 targets are not modelled
+])
+def test_am335x_unmodelled_blocks_fault(address):
+    sim = _sim("pru0", [f"ldi32 r24, {address}", "lbbo &r2, r24, 0, 4"])
+    assert sim.cores["pru0"].fault is not None
+    assert sim.cores["pru0"].fault["address"] == address
+
+
+# ---- CTRL: identical to the AM62x words -------------------------------------
+
+@pytest.mark.parametrize("middle,delta", [
+    ([], 4),
+    (["lbbo &r26, r29, 0x10, 4"], 7),
+])
+def test_am335x_cycle_read_cost(middle, delta):
+    assert _delta(middle) == delta
+
+
+@pytest.mark.parametrize("middle,delta", [
+    (["sbbo &r26, r28, 8, 4"], 7),
+    (["sbbo &r26, r28, 8, 4"] * 2, 10),
+    (["sbbo &r26, r28, 8, 4"] * 3, 13),
+    (["sbbo &r26, r28, 8, 4", "nop", "sbbo &r26, r28, 8, 4"], 11),
+    (["sbbo &r26, r25, 0, 4"], 6),
+    (["sbbo &r26, r25, 0, 4", "sbbo &r26, r25, 4, 4"], 8),
+])
+def test_am335x_store_cost(middle, delta):
+    assert _delta(middle, ["lbbo &r26, r28, 8, 4", "ldi r25, 0x100"]) == delta
+
+
+def test_am335x_cycle_write_clears_then_counter_enable_holds_and_resumes():
+    body = [
+        "ldi32 r27, 0x1000", "sbbo &r27, r28, 12, 4", _read(2),
+        *["nop"] * 20, _read(3),
+        "lbbo &r27, r28, 0, 4", "clr r27, r27, 3", "sbbo &r27, r28, 0, 4",
+        _read(4), *["nop"] * 20, _read(5),
+        "set r27, r27, 3", "sbbo &r27, r28, 0, 4", *["nop"] * 20, _read(6),
+    ]
+    assert _run("pru0", body, [2, 3, 4, 5, 6]) == [2, 26, 36, 36, 58]
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+def test_am335x_gate_edges_and_partial_writes(core):
+    body = [
+        "lbbo &r26, r28, 0, 4", "clr r26, r26, 3", "set r27, r26, 3",
+        "sbbo &r26, r28, 0, 4", "ldi r20, 0x55", "sbbo &r20, r28, 13, 1",
+        _read(2), "sbbo &r27, r28, 0, 4", _read(3),
+        *["nop"] * 15, "sbbo &r20, r28, 12, 1", _read(4),
+        "sbbo &r26, r28, 0, 4", "sbbo &r27, r28, 0, 4", "nop", "nop", "nop",
+        _read(5),
+        "sbbo &r27, r28, 0, 4", "sbbo &r26, r28, 0, 4", "nop", "nop", "nop",
+        _read(6), _read(7),
+    ]
+    assert _run(core, body, [2, 3, 4, 5, 6, 7]) == [0, 2, 2, 12, 20, 20]
+
+
+# ---- memory costs (delta = access cost + the 4-cycle CYCLE read) ------------
+
+@pytest.mark.parametrize("access,delta", [
+    ("lbbo &r2, r24, 0, 4", 7), ("lbbo &r2, r24, 0, 16", 10),
+    ("lbbo &r2, r24, 0, 32", 14), ("lbbo &r2, r24, 0, 64", 22),
+    ("sbbo &r2, r24, 0, 32", 13),
+])
+@pytest.mark.parametrize("base", [0x100, 0x2100, 0x10000],
+                         ids=["own-dram", "other-dram", "shared"])
+def test_am335x_local_ram_costs(access, delta, base):
+    if base == 0x2100 and access.startswith(("sbbo", "lbbo &r2, r24, 0, 16",
+                                             "lbbo &r2, r24, 0, 64")):
+        pytest.skip("not measured for the other core's data RAM")
+    assert _delta([access], [f"ldi32 r24, {base}"]) == delta
+
+
+def test_am335x_cfg_costs():
+    assert _delta(["lbco &r2, c4, 4, 4"]) == 7
+    assert _delta(["sbco &r2, c4, 4, 4"], ["lbco &r2, c4, 4, 4"]) == 6
+
+
+# The minimum and commonest DDR read (an idle board); see memory_am335x.cfg
+# for the measured spread, which the model does not reproduce.
+@pytest.mark.parametrize("size,delta", [(4, 46), (32, 53), (64, 61)])
+def test_am335x_ddr_read_minimum(size, delta):
+    setup = ["lbco &r26, c4, 4, 4", "clr r26, r26, 4", "sbco &r26, c4, 4, 4",
+             "ldi32 r24, 0x80000000"]
+    assert _delta([f"lbbo &r2, r24, 0, {size}"], setup) == delta
+
+
+# A misaligned store spanning two words: no extra cycle on AM335x, one on
+# AM62x (measured on both; the AM62x preset carries AM261x's penalty).
+_MISALIGNED = ["sbbo &r2, r24, 0, 4", "sbbo &r2, r24, 0, 8", "sbbo &r2, r24, 2, 8",
+               "sbbo &r2, r24, 1, 4", "sbbo &r2, r24, 1, 2", "sbbo &r2, r23, 2, 8",
+               "sbbo &r2, r23, 0, 8", "lbbo &r2, r24, 2, 8"]
+
+
+@pytest.mark.parametrize("config,words", [
+    (AM335X, [6, 7, 8, 7, 6, 8, 7, 9]),
+    (AM62X, [6, 7, 9, 8, 6, 9, 7, 9]),
+], ids=["am335x", "am62x"])
+def test_misaligned_store_cost(config, words):
+    setup = ["ldi r24, 0x100", "ldi32 r23, 0x10000"]
+    assert [_delta([access], setup, config) for access in _MISALIGNED] == words
+
+
+# ---- accelerators -----------------------------------------------------------
+
+def test_am335x_mac_multiply():
+    body = ["ldi r25, 0", "xout 0, &r25, 1", "ldi r28, 1234", "ldi r29, 5678",
+            "nop", "nop", "xin 0, &r26, 4"]
+    assert _run("pru0", body, [26]) == [1234 * 5678]
+
+
+@pytest.mark.parametrize("bank", [10, 11, 12])
+def test_am335x_scratchpad_banks(bank):
+    body = [f"ldi32 r2, {0x5A5A0000 | bank}", f"xout {bank}, &r2, 4",
+            "ldi r2, 0", f"xin {bank}, &r2, 4"]
+    assert _run("pru0", body, [2]) == [0x5A5A0000 | bank]
+
+
+def test_am335x_has_no_crc_and_id_1_reads_zero():
+    body = ["ldi32 r2, 0x12345678", "xout 1, &r2, 4",
+            "ldi32 r2, 0xDEADBEEF", "xin 1, &r2, 4"]
+    sim = _sim("pru0", body)
+    assert sim.cores["pru0"].fault is None
+    assert sim.registers("pru0")[2] == 0
+    assert 1 in sim.cores["pru0"].unsupported_xfr
