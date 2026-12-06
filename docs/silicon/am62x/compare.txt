@@ -1,0 +1,1 @@
+docs/silicon/am62x/results.jsonl: 30/30 cases: every CYCLE read identical and stable; 2/30 identical in all 30 registers
