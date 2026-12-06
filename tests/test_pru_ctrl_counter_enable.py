@@ -270,3 +270,20 @@ def test_ctrl_burst_samples_cycle_per_word(access, word):
     r2, cycle = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2), access, _read(3)],
                      [2, 8 + word])
     assert cycle - r2 == 4 + 2 * word
+
+
+# Unaligned loads: CYCLE's word position counts aligned words, as the burst
+# cost does. A load from +0x09 touches the words at +0x08 and +0x0C, so CYCLE
+# is word 1 (2 cycles late); a load from +0x0D starts inside CYCLE (word 0).
+def test_ctrl_unaligned_burst_samples_cycle_by_aligned_word():
+    r2, lo, hi = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2),
+                               "lbbo &r8, r28, 0x09, 7", _read(3)], [2, 8, 9])
+    assert ((lo >> 24) | (hi & 0xFFFFFF) << 8) - r2 == 4 + 2
+
+
+def test_ctrl_load_starting_inside_cycle_is_word_zero():
+    # ldi32 makes CYCLE's byte 1 nonzero before the read: write 0, wait 0x300.
+    r2, part = _run("pru0", ["ldi r2, 0", "sbbo &r2, r28, 12, 4",
+                             "ldi r3, 0x180", "loop done, r3", "nop", "done:",
+                             _read(2), "lbbo &r8.w0, r28, 0x0d, 2"], [2, 8])
+    assert part & 0xFFFF == ((r2 + 4) >> 8) & 0xFFFF

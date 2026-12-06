@@ -83,7 +83,7 @@ def run_watching_cycle(sim, core, limit=50_000):
             dst = instr.operands[0]
             first = dst.index * 4 + dst.offset // 8
             for addr, length in reads:
-                if addr <= cycle < addr + length:
+                if addr < cycle + 4 and cycle < addr + length:
                     for b in range(max(addr, cycle), min(addr + length, cycle + 4)):
                         timing.add((first + b - addr) // 4)
     finally:

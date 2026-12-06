@@ -1469,5 +1469,95 @@
    139264,
    0
   ]
+ },
+ {
+  "name": "am62x_pru0_33",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_load_starting_inside_cycle_is_word_zero"
+  ],
+  "timing": [
+   2,
+   8
+  ],
+  "sim": [
+   0,
+   0,
+   388,
+   384,
+   0,
+   0,
+   0,
+   0,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_34",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_unaligned_burst_samples_cycle_by_aligned_word"
+  ],
+  "timing": [
+   2,
+   3,
+   8,
+   9
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   22,
+   0,
+   0,
+   0,
+   0,
+   301989888,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
  }
 ]

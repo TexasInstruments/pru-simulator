@@ -230,7 +230,8 @@ class PruControlRegion(MemoryRegion):
         if start < end:
             count = self._raw_count()
             if self._counting() and getattr(self._core, "_load_active", False):
-                count += (start - addr) // 4 * self.per_word_latency
+                # Word position as _word_count counts words: by aligned word.
+                count += ((start >> 2) - (addr >> 2)) * self.per_word_latency
             cycle = min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little")
             data[start - addr:end - addr] = cycle[start - cycle_addr:end - cycle_addr]
         return bytes(data)

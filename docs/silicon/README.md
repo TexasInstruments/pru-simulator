@@ -59,7 +59,7 @@ counts are compared as well as differences.
 **Board:** a PocketBeagle 2, PRUSS at 250 MHz, Linux remoteproc, clpru 2.3.3
 `-v3`, 3 runs per program.
 
-**Result:** 33 of 33 programs match. Every CYCLE read is identical to the
+**Result:** 35 of 35 programs match. Every CYCLE read is identical to the
 simulator, and identical across runs (`am62x/compare.txt`).
 
 **Files in `am62x/`:** the sources, `index.json`, `results.jsonl` (raw r0-r29 per
