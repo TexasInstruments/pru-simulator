@@ -1,0 +1,385 @@
+"""RX path of one PRU: R31 interface, RX L1 FIFO and RX L2 buffer.
+
+Modelling decisions the TRM leaves open (all unverified on silicon unless a
+note says otherwise):
+
+* Time resolution is one received byte.  A nibble-level error (RX_ERR on the
+  first or second nibble of a byte) discards that whole byte and all later
+  ones (6.4.11.2.3.4: "All nibbles are discarded post RX_ERR event, including
+  the nibble which had RX_ERR asserted").
+* R31 flags are *early status* (Table 6-129): with the RX L2 disabled they
+  are set when the event reaches the receiver.  With the L2 enabled they are
+  set when the byte they belong to moves from L1 into L2, so backpressure
+  (L2 EOF .. RX_L2_DONE) freezes them as the table notes require.
+* RX_EOF_SCLR_DIS is stored but has no effect: with the L2 backpressured after
+  EOF no further entry is written until RX_L2_DONE, which clears RX_EOF, so
+  the "self-clear on next entry" and "stay until RX_EOF_CLR" behaviours differ
+  only in a case the model cannot reach.
+* ERROR_NIBBLE / RX_ERR32 / RX_SFD_RAW / RX_ERR_RAW / auto-forward are not
+  modelled.
+* RX_L2_DONE clears the R31 flags Table 6-129 lists (CRC, EOF, MIN/MAX frame)
+  and the IET meta data, and releases backpressure.  It does not reset the L2
+  write pointer R18: SPRUIM2J Table 6-137 says "IF Packet less than 64B you
+  also need to issue RX_RESET", so a frame that ends mid-buffer leaves the
+  next frame starting mid-buffer: RX_L2_DONE plus SOF/EOF clears does not
+  replace an RX_RESET.
+* RX_BYTE_SWAP0/1 (Table 6-145) swaps the two bytes of every 16-bit pair both in
+  R31[15:0] and in the RX L2 data banks.  For the L2 banks the TRM gives only
+  the halfword notation RXL2[15:8]/[7:0]; the model maps that onto the two
+  bytes at buffer offsets 2k and 2k+1 (an assumption, not checked on silicon).
+"""
+
+from __future__ import annotations
+
+import zlib
+from collections import deque
+from fractions import Fraction
+
+from mii_rt import constants as K
+
+# SPRUIM2J 6.4.11.2.3.4: RX_ERR sampled only when RX_DV is asserted - the
+# injector only asserts it inside a frame, so the "raw" mode is moot.
+
+
+
+class RxPath:
+    """Receive path attached to PRU *pru* (0 or 1)."""
+
+    def __init__(self, pru: int, config, ports, intc, *, device: str = "icssg") -> None:
+        self.pru = pru
+        self.config = config
+        self.ports = ports
+        self.intc = intc
+        self.device = device            # "icssg" or "icssm"
+        self.enabled = False            # GPI mode == MII_G_RT (R31 routed here)
+        self.cycle_time_ns = None       # cycles -> ns, set by the owner
+        self.events: list[tuple[str, int]] = []   # (name, event number) log
+        self.reset()
+
+    # -- configuration views ------------------------------------------------
+    @property
+    def rxcfg(self) -> int:
+        return self.config.rxcfg(self.pru)
+
+    @property
+    def port(self):
+        return self.ports[1 if self.rxcfg & K.RXCFG_RX_MUX_SEL else 0]
+
+    @property
+    def l2_enabled(self) -> bool:
+        return bool(self.rxcfg & K.RXCFG_RX_L2_EN)
+
+    @property
+    def iet_mode(self) -> bool:
+        return bool(self.config.g_cfg() & K.G_CFG_RX_L2_G_EN)
+
+    # -- state --------------------------------------------------------------
+    def reset(self) -> None:
+        """Power-on state of the receive datapath (configuration is kept)."""
+        self.flags = 0
+        self.l1: deque = deque()        # (byte, ev) or (None, ev, where)
+        self.overflow = False
+        self.pending_pops: list[tuple[int, int]] = []   # (effective cycle, bytes)
+        self.now_cycles = 0
+        self.bank = [bytearray(K.L2_BANK_BYTES), bytearray(K.L2_BANK_BYTES)]
+        self.status = bytearray(2 * K.L2_STATUS_ENTRIES_PER_BANK)
+        self.meta = bytearray(16)       # IET meta data R10..R13
+        self.ptr = 0
+        self.blocked = False
+        self._idle_frame_state()
+        self.frames_seen = 0
+        self.l2_done_count = 0
+        self.port.rewind()              # core cycles restart at 0: queued frames drop
+
+    def _idle_frame_state(self) -> None:
+        self.state = "idle"             # idle | pre | data
+        self.seen_frame = False
+        self.pre_bytes = 0
+        self.count = 0                  # bytes after SFD so far, FCS included
+        self.frame_bytes = bytearray()
+        self.truncated = False          # RX_ERR / max frame: no CRC check
+        self.discard = False            # swallow the rest of this frame
+        self.killed = False             # RX_RESET terminated this frame
+        self.pending_ev = 0
+        self.pre_capture = b""
+
+    # -- events to the INTC ---------------------------------------------------
+    def _publish(self, name: str, base_event: int) -> None:
+        number = K.event_number(base_event, self.pru)
+        self.events.append((name, number))
+        self.intc.raise_event(number)
+
+    # -- port side ------------------------------------------------------------
+    def on_port_event(self, port, ev) -> None:
+        if port is not self.port:
+            return
+        if ev.kind == "sof":
+            if self.rxcfg & K.RXCFG_RX_ENABLE:
+                self._sof()
+            else:
+                self._idle_frame_state()   # RX disabled: this frame is not seen
+        elif not self.seen_frame:
+            return                          # enabled mid-frame: not ours
+        elif ev.kind == "byte":
+            self._byte(ev.value, ev.err)
+        else:
+            self._eof()
+
+    def _sof(self) -> None:
+        self._idle_frame_state()
+        self.seen_frame = True
+        self.state = "pre"
+        self.frames_seen += 1
+        self.pending_ev = K.R31_RX_SOF
+        self._publish("RX_SOF", K.EVENT_RX_SOF)
+        if not self.l2_enabled:
+            self._emit(None, K.R31_RX_SOF, where="last")
+            self.pending_ev = 0
+
+    def _byte(self, b: int, err: bool) -> None:
+        if self.discard:
+            return
+        cfg = self.rxcfg
+        if self.state == "pre":
+            self.pre_capture = (self.pre_capture + bytes([b]))[-8:]
+            max_pcnt = (self.config.rx_pcnt(self.pru) >> 4) & 0x1F
+            min_pcnt = self.config.rx_pcnt(self.pru) & 0xF
+            is_sfd = b == 0xD5
+            if not is_sfd:
+                self.pre_bytes += 1
+            forced = (not is_sfd and max_pcnt and 2 * self.pre_bytes > max_pcnt)
+            ev = 0
+            if is_sfd or forced:
+                # Nibbles before the 0xD5 (its own low nibble 5 included) must
+                # be >= RX_MIN_PCNT; the D nibble must be within RX_MAX_PCNT+2
+                # (reset Eh: the 16th nibble builds 0xD5, i.e. 7 preamble
+                # bytes).  "If > max then, hardware will issue a SFD and set
+                # error flags" (RX_PCNT register text) is the forced case.
+                if is_sfd and min_pcnt and (2 * self.pre_bytes + 1) < min_pcnt:
+                    ev |= K.R31_RX_ERROR
+                if max_pcnt and 2 * self.pre_bytes > max_pcnt:
+                    ev |= K.R31_RX_MAX_PRE_CNT_ERR | K.R31_RX_ERROR
+                    if forced:
+                        self.truncated = True
+                ev |= K.R31_RX_SFD
+                self.state = "data"
+                self._publish("RX_SFD", K.EVENT_RX_SFD)
+                if self.iet_mode:
+                    self.meta[0] = K.IET_SMD_DEFAULT
+                    self.meta[8:16] = self.pre_capture.rjust(8, b"\x00")
+            if cfg & K.RXCFG_RX_CUT_PREAMBLE:
+                # RX_CUT_PREAMBLE=1: preamble and SFD suppressed, the first
+                # byte seen by the PRU is DA.  Their flags travel with it.
+                if self.l2_enabled:
+                    self.pending_ev |= ev
+                else:
+                    self._emit(None, ev)
+            else:
+                self._emit(b, self.pending_ev | ev)
+                self.pending_ev = 0
+            return
+
+        # data state
+        self.count += 1
+        max_frm = (self.config.rx_frms(self.pru) >> 16) & 0xFFFF
+        if err:
+            self.truncated = True
+            self.discard = True
+            self._publish("RX_ERR", K.EVENT_RX_ERR)
+            self._emit(None, K.R31_RX_ERR | K.R31_RX_ERROR, where="next")
+            return
+        if self.count > max_frm + 1:
+            self.truncated = True
+            self.discard = True
+            self._emit(None, K.R31_RX_MAX_FRM_CNT_ERR | K.R31_RX_ERROR, where="next")
+            return
+        self.frame_bytes.append(b)
+        ev, self.pending_ev = self.pending_ev, 0
+        self._emit(b, ev)
+
+    def _eof(self) -> None:
+        if self.killed:                 # terminated by RX_RESET: nothing more
+            self._idle_frame_state()
+            return
+        ev = K.R31_RX_EOF
+        min_frm = self.config.rx_frms(self.pru) & 0xFFFF
+        if not self.truncated and (self.state == "pre" or self.count < min_frm + 1):
+            ev |= K.R31_RX_MIN_FRM_CNT_ERR | K.R31_RX_ERROR
+        data = bytes(self.frame_bytes)
+        if not self.truncated and self.state == "data":
+            good = (len(data) >= 4
+                    and zlib.crc32(data[:-4]) & 0xFFFFFFFF
+                    == int.from_bytes(data[-4:], "little"))
+            if not good:
+                ev |= K.R31_ERROR_CRC
+                self._publish("RX_CRC", K.EVENT_RX_CRC)
+        self._publish("RX_EOF", K.EVENT_RX_EOF)
+        if self.pending_ev:             # frame ended before any data byte
+            ev |= self.pending_ev
+        self._emit(None, ev, where="last")
+        self._idle_frame_state()
+
+    # -- L1 / L2 --------------------------------------------------------------
+    def _emit(self, byte, ev: int, where: str = "last") -> None:
+        """Hand a byte and/or event flags to the L1 FIFO / R31 flags."""
+        if ev & (K.R31_RX_EOF | K.R31_RX_ERROR):
+            ev |= K.R31_RX_EOF_ERROR
+        if self.l2_enabled:
+            if byte is not None and len(self.l1) >= K.L1_FIFO_BYTES:
+                self._set_overflow()
+                return
+            self.l1.append((byte, ev, where))
+            self._service_l2()
+            return
+        self.flags |= ev
+        if byte is not None:
+            if len(self.l1) >= K.L1_FIFO_BYTES:
+                self._set_overflow()
+            else:
+                self.l1.append((byte, 0, where))
+
+    def _set_overflow(self) -> None:
+        if not self.overflow:
+            self.overflow = True
+            self._publish("RX_OVERFLOW", K.EVENT_RX_OVERFLOW)
+
+    def _service_l2(self) -> None:
+        while self.l1 and not self.blocked:
+            byte, ev, where = self.l1.popleft()
+            self.flags |= ev
+            if byte is not None:
+                self._l2_write(byte, ev)
+                continue
+            if where == "next":
+                idx = (self.ptr // 2) % (2 * K.L2_STATUS_ENTRIES_PER_BANK)
+            else:
+                idx = ((self.ptr - 1) % K.L2_TOTAL_BYTES) // 2
+            if not self.iet_mode:
+                self.status[idx] |= self._status_bits(ev) | (
+                    K.ST_STATUS_RDY if ev & K.R31_RX_EOF else 0)
+            if ev & K.R31_RX_EOF:
+                self.blocked = True     # backpressure until RX_L2_DONE
+
+    @staticmethod
+    def _status_bits(ev: int) -> int:
+        out = 0
+        for r31_bit, st_bit in K.R31_TO_STATUS:
+            if ev & r31_bit:
+                out |= st_bit
+        return out
+
+    def _l2_write(self, byte: int, ev: int) -> None:
+        p = self.ptr
+        q = p ^ 1 if self.rxcfg & K.RXCFG_RX_BYTE_SWAP else p   # Table 6-145
+        self.bank[q // K.L2_BANK_BYTES][q % K.L2_BANK_BYTES] = byte
+        idx = p // 2
+        if not self.iet_mode:
+            if p % 2 == 0:
+                self.status[idx] = 0
+            self.status[idx] |= self._status_bits(ev)
+        self.ptr = (p + 1) % K.L2_TOTAL_BYTES
+        if self.ptr % 2 == 0 and not self.iet_mode:
+            self.status[idx] |= K.ST_STATUS_RDY
+            self.status[(idx + 1) % len(self.status)] = 0
+
+    # -- R31 --------------------------------------------------------------------
+    def get_r31_status(self) -> int:
+        """R31 as the PRU reads it (Table 6-129)."""
+        cfg = self.rxcfg
+        vis = list(self.l1)[:2] if not self.l2_enabled else []
+        value = self.flags
+        b0 = vis[0][0] if len(vis) > 0 else 0
+        b1 = vis[1][0] if len(vis) > 1 else 0
+        if cfg & K.RXCFG_RX_BYTE_SWAP:           # Table 6-145
+            b0, b1 = b1, b0
+        value |= b0 | (b1 << 8)
+        if not (cfg & K.RXCFG_RX_DATA_RDY_MODE_DIS) and len(vis) >= 1:
+            value |= K.R31_DATA_RDY
+        if len(vis) >= 1:
+            value |= K.R31_BYTE_RDY
+        if len(vis) >= 2:
+            value |= K.R31_WORD_RDY
+        return value & 0xFFFFFFFF
+
+    def process_r31_command(self, value: int) -> None:
+        """R31 write: Table 6-144 command bits (31:16)."""
+        if value & K.CMD_RX_RESET:
+            self.rx_reset()
+            return
+        if value & K.CMD_RX_SOF_CLR:
+            self.flags &= ~K.R31_RX_SOF
+        if value & K.CMD_RX_SFD_CLR:
+            self.flags &= ~K.R31_RX_SFD
+        if value & K.CMD_RX_EOF_CLR:
+            self.flags &= ~(K.R31_RX_EOF | K.R31_RX_EOF_ERROR)
+        if value & K.CMD_RX_ERROR_CLR:
+            self.flags &= ~K.ERROR_CLR_CLEARS
+        n = 2 if value & K.CMD_RX_POP16 else (1 if value & K.CMD_RX_POP8 else 0)
+        if n and not self.l2_enabled:   # pops serve the R31 data path only
+            self.pending_pops.append((self.now_cycles + K.POP_LATENCY_CYCLES, n))
+
+    def rx_reset(self) -> None:
+        """RX_RESET (Table 6-144 bit 18): flush FIFOs and status, R18 = 0.
+
+        A frame in progress is terminated and its remaining bytes dropped; it
+        still produces an EOF event (Table 6-144 action list).  The minimum
+        frame error that list mentions for an early abort is not modelled.
+        """
+        in_frame = self.seen_frame and self.state != "idle"
+        self.flags = 0
+        self.l1.clear()
+        self.pending_pops.clear()
+        self.overflow = False
+        for b in self.bank:
+            b[:] = bytes(len(b))
+        self.status[:] = bytes(len(self.status))
+        self.meta[:] = bytes(len(self.meta))
+        self.ptr = 0
+        self.blocked = False
+        if in_frame:
+            self.discard = True
+            self.killed = True
+            self.pending_ev = 0
+            self._publish("RX_EOF", K.EVENT_RX_EOF)
+
+    def l2_done(self) -> None:
+        """RX_L2_DONE (Table 6-137, ID 22 R11 bit 31): clear the flags it owns,
+        release backpressure and let waiting L1 bytes into L2."""
+        self.l2_done_count += 1
+        self.flags &= ~K.L2_DONE_CLEARS
+        self.meta[:] = bytes(len(self.meta))
+        self.blocked = False
+        if self.l2_enabled:
+            self._service_l2()
+
+    # -- time ---------------------------------------------------------------------
+    def advance_cycles(self, cycles: int) -> None:
+        """Called after each executed instruction with the core cycle count."""
+        self.now_cycles = cycles
+        if self.pending_pops:
+            due = [p for p in self.pending_pops if p[0] <= cycles]
+            if due:
+                self.pending_pops = [p for p in self.pending_pops if p[0] > cycles]
+                for _, n in due:
+                    for _ in range(n):
+                        if self.l1:
+                            self.l1.popleft()
+        if self.cycle_time_ns is not None:
+            now = self.cycle_time_ns(cycles)
+        else:
+            now = Fraction(cycles) * 1000 / 200
+        self.port.advance_to(Fraction(now))
+
+    # -- snapshots ------------------------------------------------------------------
+    def snapshot(self) -> dict:
+        import copy
+        keys = ("flags", "l1", "overflow", "pending_pops", "now_cycles", "bank",
+                "status", "meta", "ptr", "blocked", "state", "seen_frame",
+                "pre_bytes", "count", "frame_bytes", "truncated", "discard",
+                "pending_ev", "pre_capture")
+        return copy.deepcopy({k: getattr(self, k) for k in keys})
+
+    def restore(self, snap: dict) -> None:
+        import copy
+        for k, v in copy.deepcopy(snap).items():
+            setattr(self, k, v)

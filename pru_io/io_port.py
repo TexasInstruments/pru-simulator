@@ -28,6 +28,7 @@ class IOPort:
         self.gpi: int = 0             # sampled by reads from R31
         self.sd_filter: SigmaDeltaFilter | None = None
         self.perif = None             # type: PeripheralInterface | None
+        self.mii_rx = None            # type: mii_rt.RxPath | None (R31 RX interface)
         self.loopback_mask: int = 0   # which GPO bits feed back to GPI (5 groups × 4 bits)
         self.uart_generator = None  # type: UARTFrameGenerator | None
         self.i2c_device = None        # type: TCA9538Device | None
@@ -221,6 +222,8 @@ class IOPort:
             return self.perif.get_r31_status()
         if self.sd_filter is not None and self.sd_filter.sd_en:
             return self.sd_filter.get_r31_status()
+        if self.mii_rx is not None and self.mii_rx.enabled:
+            return self.mii_rx.get_r31_status()
         return self.gpi & _MASK_20
 
     def write_r31(self, value: int) -> None:
@@ -231,6 +234,9 @@ class IOPort:
             return
         if self.sd_filter is not None and self.sd_filter.sd_en:
             self.sd_filter.process_r31_command(value)
+            return
+        if self.mii_rx is not None and self.mii_rx.enabled:
+            self.mii_rx.process_r31_command(value)
 
     def set_gpi_pin(self, pin: int, value: bool) -> None:
         """Set or clear a single GPI pin (0-19).
@@ -266,6 +272,8 @@ class IOPort:
         self._device_cycle = 0
         if self.perif is not None:
             self.perif.reset()
+        if self.mii_rx is not None:
+            self.mii_rx.reset()
         # Devices stay attached across a reset (they model external hardware,
         # which does not vanish), but their state and any recorded faults do
         # not survive - a stale fault from the previous run would be read as a

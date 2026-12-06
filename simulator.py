@@ -28,8 +28,9 @@ from pru_io.sd_registers import SDRegisters
 from pru_io.tca9538 import TCA9538Device
 from perif.peripheral_interface import PeripheralInterface
 from perif.perif_registers import PerifRegisters
-from perif.gpcfg import GpcfgRegisters, MUX_PERIF
+from perif.gpcfg import GpcfgRegisters, MUX_PERIF, MUX_MII
 from perif.loopback import Loopback
+from mii_rt import MiiRt, NullIntc
 
 _GPCFG_INDEX = {"pru0": 0, "pru1": 1}   # rtu0 has no GPCFG GP-mux (TRM)
 _MAX_CATCHUP_STEPS = 1000
@@ -278,6 +279,17 @@ class Simulator:
             self.memory.add_region(PerifRegisterRegion(perif.registers, perif_bases[name]))
             self._perif[name] = perif
 
+        # ---- MII_RT receive path (TI issue #125, RX half) ----------------
+        # Event interface: sim.intc.raise_event / sim.intc.clear_event.  The
+        # real INTC replaces this one registration line.
+        self.intc = NullIntc()
+        self.mii_rt = MiiRt("icssg" if self.capabilities.rtu else "icssm",
+                            intc=self.intc)
+        for region in self.mii_rt.regions():
+            self.memory.add_region(region)
+        for index, name in enumerate(core_order):
+            self.mii_rt.attach(self.cores[name], index)
+
         # GPCFG mux-select register: PRU_GP_MUX_SEL == 1 enables Peripheral mode
         self._gpcfg = GpcfgRegisters()
 
@@ -285,6 +297,8 @@ class Simulator:
             name = core_order[pru_index] if pru_index < len(core_order) else None
             if name is not None:
                 self._perif[name].enabled = (mux_sel == MUX_PERIF)
+                # GPI mode MII_G_RT (GPCFG mux 2h) routes R31 to the RX path.
+                self.mii_rt.rx[pru_index].enabled = (mux_sel == MUX_MII)
         self._gpcfg.on_mux_change = _on_mux_change
         self.memory.add_region(GpcfgRegion(self._gpcfg))
 

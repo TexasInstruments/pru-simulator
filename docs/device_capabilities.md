@@ -31,7 +31,7 @@ TRM entries without `0x` are decimal. ICSSM's exact set (SPRUJB6B Table 7-35) is
 |---|---|
 | MAC, CRC | 0, 1 |
 | SPAD banks 0–2 | 10, 11, 12 |
-| RX L2, TX L2 | 20, 21, 40 |
+| RX L2, TX L2 | 20, 21, 40 (RX L2 20/21 modelled on PRU0/1, see below) |
 | XFR2VBUS | 0x60–0x63 |
 
 ICSSG adds these IDs (SPRUIM2J Table 6-60, pp.572–573):
@@ -95,3 +95,29 @@ latency handling needed by the existing MAC model; it is outside this change.
 AM263x reserved C10 (#79), constant-table fallback rules, V3 ISA enforcement,
 new accelerator/peripheral implementations and hardware validation are outside
 this change. In particular C10 is unchanged pending AM263x silicon evidence.
+
+## RX L2 (IDs 20 and 21) is modelled
+
+`XIN`/`XOUT`/`XCHG` to IDs 20 and 21 no longer reach the unsupported-transfer
+fallback on PRU0 and PRU1 of any target: they are the two RX L2 banks of the
+MII_RT receive model (`mii_rt/`, SPRUIM2J 6.4.11.2.3.7, SPRUJB6 7.3.10.2.3.7).
+They record nothing in `unsupported_xfr` and strict mode accepts them. RTU
+cores on ICSSG do not get the banks. TX L2 (ID 40) and the RX classifier (ID 22)
+remain on the fallback.
+
+The receive model covers the R31 RX interface and RX L1 FIFO, the RX L2 banks
+with status / IET meta data, CRC32 and RX_ERR handling, frame-size and
+preamble-count checks, and the `MII_RT_RXCFG0/1`, `MII_RT_RX_FRMS0/1`,
+`MII_RT_RX_PCNT0/1` and `ICSS_G_CFG` registers at `0x32000` / `0x33000`. It is
+driven from the host with `sim.mii_rt.port(n).inject_frame(...)` and publishes
+RX_SOF / RX_SFD / RX_CRC / RX_EOF / RX_ERR / RX_OVERFLOW through
+`sim.intc.raise_event`. Not modelled: TX, auto-forwarding, ERROR_NIBBLE,
+RX_ERR32, the SFD/ERR raw modes and the RX classifier. R31 is routed to the
+receiver only while `GPCFG` PRU_GP_MUX_SEL is 2h (MII). `RX_BYTE_SWAP0/1`
+swaps the byte pair in R31 and in the RX L2 banks (Table 6-145); the L2 mapping
+(buffer offsets 2k and 2k+1) is an assumption taken from the TRM's halfword
+notation. ICSSM has no register chapter in the reference text, so the ICSSG
+register layout is used for both families. That is unverified for `ICSS_G_CFG`
+on ICSSM: offset 0 of the `0x33000` window sits in the ICSSM hardware queue
+block, so treat `ICSS_G_CFG` (RX L2 IET mode and TX L1 enable) as ICSSG-only
+until ICSSM silicon evidence exists.
