@@ -22,7 +22,8 @@ from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
-    ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
+    AM335X_POINTER_BASES, ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET,
+    POINTER_BASES, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
 from pru_io.device_model import DeviceBus, DeviceModel
 from pru_io.io_port import IOPort
@@ -696,9 +697,10 @@ class Simulator:
         root-level config (memory.cfg) finds the file in its config/
         subdirectory; a preset inside config/ finds it alongside.
         """
-        table = ConstantTable()
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
         target = self._get_device_config(config_path).get("target", "").strip().lower()
+        table = ConstantTable(AM335X_POINTER_BASES if target == "am335x"
+                              else POINTER_BASES)
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
         names.append("constants_am243x.cfg")
         candidates = [os.path.join(d, n) for n in names

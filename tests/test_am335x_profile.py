@@ -82,6 +82,32 @@ def test_am335x_syscfg_read_modify_write_through_c4():
     assert r3 & 0x10 and not r4 & 0x10
 
 
+# C29-C31 on AM335x: TPCC, L3 OCMC and DDR bases (BeagleBone Black: an LBCO
+# through each returned the words an LBBO from base | pointer << 8 returned).
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+def test_am335x_c29_c31_bases(core):
+    sim = Simulator(AM335X)
+    sim.ctrl_write(core, 2, 0x00120100)          # CTPPR0: C28 0x0100, C29 0x0012
+    sim.ctrl_write(core, 3, 0x00803000)          # CTPPR1: C30 0x3000, C31 0x0080
+    table = sim.cores[core].constant_table
+    assert [table.resolve(n) for n in (28, 29, 30, 31)] == [
+        0x10000, 0x49001200, 0x40300000, 0x80008000]
+
+
+def test_am335x_lbco_c31_reaches_ddr():
+    body = ["ldi32 r24, 0x80008000", "ldi32 r2, 0x5EED1234", "sbbo &r2, r24, 0, 4",
+            "ldi32 r2, 0x00803000", "sbbo &r2, r28, 0x2C, 4",
+            "lbco &r3, c31, 0, 4"]
+    assert _run("pru0", body, [3]) == [0x5EED1234]
+
+
+@pytest.mark.parametrize("entry,address", [(29, 0x49000000), (30, 0x40300000)])
+def test_am335x_c29_c30_point_off_chip(entry, address):
+    sim = _sim("pru0", ["ldi32 r2, 0x00003000", "sbbo &r2, r28, 0x2C, 4",
+                        f"lbco &r3, c{entry}, 0, 4"])
+    assert sim.cores["pru0"].fault["address"] == address
+
+
 @pytest.mark.parametrize("address", [
     0x2E000,   # IEP: AM335x layout differs from the modelled ICSSG/ICS-M IEP
     0x26044,   # past PIN_MX: the ICS-M sigma-delta block is not on AM335x
@@ -144,14 +170,30 @@ def test_am335x_gate_edges_and_partial_writes(core):
 
 
 # CTBIR0 and CTPPR0 (constant-table overlay): the same words as on AM62x.
+# r4..r7 hold CTBIR0, CTBIR1, CTPPR0, CTPPR1, so each store writes back the
+# register's own value.
 @pytest.mark.parametrize("middle,delta", [
-    (["sbbo &r22, r28, 0x28, 4"], 7),
-    (["sbbo &r22, r28, 0x28, 4"] * 2, 10),
-    (["sbbo &r20, r28, 0x20, 4"], 7),
-    (["lbbo &r24, r28, 0x28, 4"], 8),
+    (["sbbo &r6, r28, 0x28, 4"], 7),
+    (["sbbo &r6, r28, 0x28, 4"] * 2, 10),
+    (["sbbo &r4, r28, 0x20, 4"], 7),
+    (["lbbo &r8, r28, 0x28, 4"], 8),
 ], ids=["ctppr0-store", "ctppr0-store-x2", "ctbir0-store", "ctppr0-read"])
 def test_am335x_constant_table_register_cost(middle, delta):
-    assert _delta(middle, ["lbbo &r20, r28, 0x20, 16"]) == delta
+    assert _delta(middle, ["lbbo &r4, r28, 0x20, 16"]) == delta
+
+
+# CTRL bursts: each word after the first adds 2 cycles, loads and stores
+# alike (PRU0, 3 runs; the same words as on AM62x). Stores write back r4..r7.
+@pytest.mark.parametrize("access,cost", [
+    ("lbbo &r8, r28, 0x20, 4", 4), ("lbbo &r8, r28, 0x20, 8", 6),
+    ("lbbo &r8, r28, 0x20, 12", 8), ("lbbo &r8, r28, 0x20, 16", 10),
+    ("lbbo &r8, r28, 0, 8", 6), ("lbbo &r8, r28, 0, 16", 10),
+    ("lbbo &r8, r28, 0, 32", 18), ("lbbo &r8.w0, r28, 0x0c, 2", 4),
+    ("sbbo &r6, r28, 0x28, 4", 3), ("sbbo &r6, r28, 0x28, 8", 5),
+    ("sbbo &r5, r28, 0x24, 12", 7), ("sbbo &r4, r28, 0x20, 16", 9),
+])
+def test_am335x_ctrl_burst_cost(access, cost):
+    assert _delta([access], ["lbbo &r4, r28, 0x20, 16"]) - 4 == cost
 
 
 # ---- memory costs (delta = access cost + the 4-cycle CYCLE read) ------------
@@ -175,10 +217,11 @@ def test_am335x_cfg_costs():
     assert _delta(["sbco &r2, c4, 4, 4"], ["lbco &r2, c4, 4, 4"]) == 6
 
 
-# The minimum and commonest DDR read (an idle board); see memory_am335x.cfg
-# for the measured spread, which the model does not reproduce.
-@pytest.mark.parametrize("size,delta", [(4, 46), (32, 53), (64, 61)])
-def test_am335x_ddr_read_minimum(size, delta):
+# An isolated DDR read, the first of the run (an idle board): the commonest
+# cost over 6 runs per size; see memory_am335x.cfg for the spread and for
+# back-to-back reads, which the model does not reproduce.
+@pytest.mark.parametrize("size,delta", [(4, 52), (32, 59), (64, 67)])
+def test_am335x_ddr_read_isolated(size, delta):
     setup = ["lbco &r26, c4, 4, 4", "clr r26, r26, 4", "sbco &r26, c4, 4, 4",
              "ldi32 r24, 0x80000000"]
     assert _delta([f"lbbo &r2, r24, 0, {size}"], setup) == delta

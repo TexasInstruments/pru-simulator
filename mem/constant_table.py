@@ -10,6 +10,14 @@ CTRL_REG_COUNT = 4                # CTBIR0, CTBIR1, CTPPR0, CTPPR1
 CTBIR0, CTBIR1, CTPPR0, CTPPR1 = range(CTRL_REG_COUNT)
 PROGRAMMABLE_FIRST = 24           # C24..C31
 
+# Fixed upper bits of C29, C30 and C31; the CTPPR pointer field fills in
+# bits 23:8. ICSSG and ICSS-M (AM243x, AM64x, AM26x) and the AM62x PRUSS use
+# 0xD/0xE/0xF0000000. The AM335x PRU-ICSS points them at EDMA TPCC, L3 OCMC
+# and DDR (AM335x_PRU.cmd), checked on a BeagleBone Black: an LBCO through each
+# entry returned the words an LBBO from that base plus the pointer returned.
+POINTER_BASES = (0xD0000000, 0xE0000000, 0xF0000000)
+AM335X_POINTER_BASES = (0x49000000, 0x40000000, 0x80000000)
+
 
 class ConstantTable:
     """Holds 32 constant entries (C0-C31) used by LBCO/SBCO instructions.
@@ -26,11 +34,15 @@ class ConstantTable:
         C30 = 0xE0000000 | CTPPR1[15:0]  << 8
         C31 = 0xF0000000 | CTPPR1[31:16] << 8
 
+    The C29-C31 bases are *pointer_bases*; AM335x uses 0x49000000,
+    0x40000000 and 0x80000000 (AM335X_POINTER_BASES).
+
     Register bits outside the fields above were not measured; read-back
     returns whatever was written.
     """
 
-    def __init__(self):
+    def __init__(self, pointer_bases: tuple[int, int, int] = POINTER_BASES):
+        self.pointer_bases = tuple(pointer_bases)
         self.entries: list[int] = [0] * 32
         self.ctrl: list[int] = [0] * CTRL_REG_COUNT
         self._refresh()
@@ -44,15 +56,16 @@ class ConstantTable:
     def _refresh(self) -> None:
         """Recompute C24-C31 from the CTRL registers."""
         b0, b1, p0, p1 = self.ctrl
+        c29, c30, c31 = self.pointer_bases
         self.entries[24:32] = [
             (b0 & 0xFF) << 8,
             0x2000 | ((b0 >> 16) & 0xFF) << 8,
             0x2E000 | (b1 & 0xFF) << 8,
             0x32000 | ((b1 >> 16) & 0xFF) << 8,
             (p0 & 0xFFFF) << 8,
-            0xD0000000 | ((p0 >> 16) & 0xFFFF) << 8,
-            0xE0000000 | (p1 & 0xFFFF) << 8,
-            0xF0000000 | ((p1 >> 16) & 0xFFFF) << 8,
+            c29 | ((p0 >> 16) & 0xFFFF) << 8,
+            c30 | (p1 & 0xFFFF) << 8,
+            c31 | ((p1 >> 16) & 0xFFFF) << 8,
         ]
 
     def set(self, index: int, value: int) -> None:

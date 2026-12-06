@@ -175,7 +175,9 @@ that core's table at once, as measured on LP-AM243 and LP-AM261: C24 = CTBIR0[7:
 << 8, C25 = 0x2000 | CTBIR0[23:16] << 8, C26 = 0x2E000 | CTBIR1[7:0] << 8,
 C27 = 0x32000 | CTBIR1[23:16] << 8, C28 = CTPPR0[15:0] << 8, C29 = 0xD0000000 |
 CTPPR0[31:16] << 8, C30 = 0xE0000000 | CTPPR1[15:0] << 8, C31 = 0xF0000000 |
-CTPPR1[31:16] << 8. The registers are 0 out of reset, so **C28 is 0 until firmware
+CTPPR1[31:16] << 8. On AM335x, C29, C30 and C31 use the bases 0x49000000 (EDMA
+TPCC), 0x40000000 (L3 OCMC) and 0x80000000 (DDR) instead, as checked on a
+BeagleBone Black. The registers are 0 out of reset, so **C28 is 0 until firmware
 programs CTPPR0** (`blk_ptr = 0x100` gives 0x10000, Shared RAM); firmware that
 uses C28 without doing so would also fail on silicon. The registers' power-on
 value was not measured, and neither were register bits outside the fields above
