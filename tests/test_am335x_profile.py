@@ -218,7 +218,7 @@ def test_am335x_cfg_costs():
 
 
 # An isolated DDR read, the first of the run (an idle board): the commonest
-# cost over 6 runs per size; see memory_am335x.cfg for the spread and for
+# cost in 10 runs per size; see memory_am335x.cfg for the spread and for
 # back-to-back reads, which the model does not reproduce.
 @pytest.mark.parametrize("size,delta", [(4, 52), (32, 59), (64, 67)])
 def test_am335x_ddr_read_isolated(size, delta):

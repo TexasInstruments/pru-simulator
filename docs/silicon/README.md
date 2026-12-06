@@ -1,8 +1,9 @@
-# Silicon checks for the CTRL timing tests
+# Silicon checks for the CTRL timing and AM335x tests
 
-The tests in `tests/test_pru_ctrl_counter_enable.py` are checked against silicon
-by running their own PRU programs on a board and comparing registers with the
-simulator.
+The tests in `tests/test_pru_ctrl_counter_enable.py` (AM62x) and
+`tests/test_am335x_profile.py` (AM335x, plus its AM62x comparisons) are checked
+against silicon by running their own PRU programs on a board and comparing
+registers with the simulator.
 
 ## How it works
 
@@ -71,9 +72,47 @@ file and check how it is read, not silicon timing. The AM243x burst tests are
 not AM62x programs; their numbers come from an LP-AM243 (#84). Tests that run
 no PRU program are not captured.
 
+## AM335x (`am335x_profile/`)
+
+**Source:** `tests/test_am335x_profile.py`, generated with targets `AM335x AM62x`.
+Its AM62x programs are the misaligned-store and CTRL-burst comparisons, run on
+the AM62x board above.
+
+**Board:** a BeagleBone Black, PRU-ICSS at 200 MHz, Linux remoteproc, clpru 2.3.3
+`-v3`, 3 runs per program. Build with `build_cases.sh am335x`.
+
+**Result:** 63 of 65 programs match, with every CYCLE read identical to the
+simulator and across runs. The other two are isolated DDR reads, which vary by a
+few cycles from run to run. `ddr_isolated_10_runs.jsonl` has 10 more runs of
+each of the three DDR programs. The model uses the commonest cost: 48 / 55 / 63
+for 4 / 32 / 64 B.
+
+**Not run:**
+- The fault tests. They check that unmodelled blocks are left unmapped.
+- The C29/C30 tests. In the simulator these point at unmapped addresses.
+- The C31 test. It stores to DDR, which on the board is Linux's memory.
+
+The probes below cover C29-C31 on silicon instead.
+
+**`probes/`:** standalone sources, built with `clpru -v3` and `AM335x_PRU.cmd` and
+run with `run_probe.py ELF RUNS NWORDS`, plus the raw words from 3 runs:
+- `c29_c31.asm` (18 words): each entry is read through LBCO and the candidate
+  address through LBBO.
+  - r2/r3 (C29) equal r4/r5 (EDMA TPCC, 0x49000000).
+  - r6/r7 (C30, pointer 0x3000) equal r8/r9 (OCMC RAM, 0x40300000).
+  - r10/r11 (C31, pointer 0x0080) equal r12/r13 (DDR 0x80008000), not r14/r15
+    (DDR 0x80000000), so the pointer is applied.
+  - r16-r19 repeat C31 with pointer 0x0090. Both reads gave zeros there, so
+    that pair settles nothing.
+  The DDR contents differ between runs because that memory is in use by Linux.
+  Each run's two reads still agree.
+- `ddr_reads.asm` (96 words): 32 back-to-back reads of 0x80000000 at each of
+  4, 32 and 64 bytes. Each word is the cost of one read plus the 4-cycle CYCLE
+  read around it.
+
 ## History
 
-The first measurements behind #123 used hand-written probes. One of them included a
+The first measurements behind #123 and #124 used hand-written probes. One of them included a
 routine copied from a firmware project whose license does not allow
 redistribution, so the probes are not attached. Instead, every sequence they
 measured became a test, and the tests' own programs are what ran here.
