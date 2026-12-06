@@ -1,4 +1,5 @@
 ; tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 16-10]
+; tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0, 16-3]
 ; AM62x PRU0
 
     .sect   ".text:main"

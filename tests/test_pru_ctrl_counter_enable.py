@@ -255,3 +255,18 @@ def test_ctrl_burst_cost(access, cost):
     before, after = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2), access, _read(3)],
                          [2, 3])
     assert after - before - 4 == cost
+
+
+# A CTRL burst reads its words one after another, 2 cycles apart, so the
+# CYCLE word of a burst holds the count from when that word was read. Each
+# case reads CYCLE into r2, then a burst with CYCLE as word k (r8 + k):
+# r8+k - r2 = 4 (the r2 read) + 2k.
+@pytest.mark.parametrize("access,word", [
+    ("lbbo &r8, r28, 0x0c, 4", 0), ("lbbo &r8, r28, 0x08, 8", 1),
+    ("lbbo &r8, r28, 0x04, 12", 2), ("lbbo &r8, r28, 0, 16", 3),
+    ("lbbo &r8, r28, 0, 32", 3),
+])
+def test_ctrl_burst_samples_cycle_per_word(access, word):
+    r2, cycle = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2), access, _read(3)],
+                     [2, 8 + word])
+    assert cycle - r2 == 4 + 2 * word

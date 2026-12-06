@@ -7,7 +7,9 @@
 Each ELF stores r0-r29 at its data RAM 0x80 and 0xC0FFEE00 at 0xFC before
 HALT. Before every start the result area is zeroed, so a run can only report
 its own words. Prints one JSON object per ELF: {"elf", "runs": [[r0..r29]...]}.
-Restores the core's firmware name and leaves the core offline.
+Restores the core's firmware name and leaves the core offline. The ELFs go
+to a firmware file named for this process, created only if absent and removed
+afterwards; no other file in /lib/firmware is touched.
 """
 import json
 import mmap
@@ -21,7 +23,8 @@ with open("/proc/device-tree/compatible", "rb") as f:
     AM335X = b"am33xx" in f.read()
 PRUSS = 0x4A300000 if AM335X else 0x30040000
 NAMES = ("4a334000.pru", "4a338000.pru") if AM335X else ("30074000.pru", "30078000.pru")
-FW = "pru-sim-case.out"
+FW = f"pru-sim-case-{os.getpid()}.out"
+FW_PATH = "/lib/firmware/" + FW
 RESULTS, MARKER, NREGS = 0x80, 0xFC, 30
 
 core, runs, elfs = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
@@ -40,15 +43,17 @@ def setstate(s):
 
 
 orig_fw = open(rp + "/firmware").read().strip()
-fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
-m = mmap.mmap(fd, 0x4000, offset=PRUSS)
+os.close(os.open(FW_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+fd = m = None
 try:
+    fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+    m = mmap.mmap(fd, 0x4000, offset=PRUSS)
     if state() == "running":
         setstate("stop")
     with open(rp + "/firmware", "w") as f:
         f.write(FW)
     for elf in elfs:
-        shutil.copy(elf, "/lib/firmware/" + FW)
+        shutil.copyfile(elf, FW_PATH)
         out = []
         for _ in range(runs):
             m[dram + RESULTS:dram + MARKER + 4] = bytes(MARKER + 4 - RESULTS)
@@ -67,7 +72,8 @@ finally:
         setstate("stop")
     with open(rp + "/firmware", "w") as f:
         f.write(orig_fw)
-    if os.path.exists("/lib/firmware/" + FW):
-        os.remove("/lib/firmware/" + FW)
-    m.close()
-    os.close(fd)
+    os.remove(FW_PATH)
+    if m is not None:
+        m.close()
+    if fd is not None:
+        os.close(fd)

@@ -150,7 +150,12 @@ class PruControlRegion(MemoryRegion):
     always has in this simulator, so firmware that never touches CONTROL
     still sees a running count. CONTROL reads back bit 3 as the
     live gate, so a read-modify-write of CONTROL keeps the counter running.
-    The other CONTROL bits are stored but have no effect, and the STALL
+    A burst reads its words one after another, per_word_latency cycles
+    apart, so when the addressed core loads CYCLE as word k of a burst, it
+    reads the count k * per_word_latency cycles after the burst's first word
+    (measured on AM62x PRU0, words 1-3; assumed on the other targets, with
+    their own per-word cost). Host reads see the count at the time of the
+    read. The other CONTROL bits are stored but have no effect, and the STALL
     register is not modelled. The rebase offset, the held count and the gate
     live in a hidden tail of the storage buffer so that snapshot/restore of
     the region carries them; an all-zero tail is the reset state.
@@ -201,9 +206,6 @@ class PruControlRegion(MemoryRegion):
             return self._core.counters.cycles - self._offset()
         return self._tail(1)
 
-    def _cycle_value(self) -> int:
-        return min(max(self._raw_count(), 0), 0xFFFFFFFF)
-
     def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
         # Overridden here, not in calc_read_stalls, so that execution and the
         # headless runner's cycle-budget check charge the same cost.
@@ -226,7 +228,10 @@ class PruControlRegion(MemoryRegion):
         cycle_addr = self.base_addr + self._CYCLE
         start, end = max(addr, cycle_addr), min(addr + length, cycle_addr + 4)
         if start < end:
-            cycle = self._cycle_value().to_bytes(4, "little")
+            count = self._raw_count()
+            if self._counting() and getattr(self._core, "_load_active", False):
+                count += (start - addr) // 4 * self.per_word_latency
+            cycle = min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little")
             data[start - addr:end - addr] = cycle[start - cycle_addr:end - cycle_addr]
         return bytes(data)
 

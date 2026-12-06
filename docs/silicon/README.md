@@ -14,31 +14,39 @@ simulator.
            python -m pytest -p capture_plugin tests/test_pru_ctrl_counter_enable.py
 
 2. **Generate.** `gen_cases.py` keeps the programs that silicon can run unchanged.
-   The selection rules are in its docstring: the program halts cleanly, needs no
-   host-side setup, and touches only safe memory. It writes one clpru source per
-   program. Each source is the test's program plus a fixed prefix and epilogue:
-   the prefix zeroes r0-r29, and the epilogue stores r0-r29 to data RAM. The same
+   The selection rules are in its docstring: the simulator was built from a stock
+   preset in `config/`, and the program halts cleanly, needs no host-side setup,
+   and touches only safe memory. It writes one clpru source per program. Each
+   source is the test's program plus a fixed prefix and epilogue: the prefix
+   zeroes r0-r29, and the epilogue stores r0-r29 to data RAM. The same
    instruction stream also runs in the simulator, and `index.json` records the
-   simulator's registers and the tests that use the program:
+   simulator's registers, the tests that use the program, and the timing
+   registers: every register a load filled from CYCLE, found by watching the
+   simulator's bus:
 
        python docs/silicon/harness/gen_cases.py captured.json docs/silicon/am62x AM62x
 
-3. **Run on the board** (as root, with nothing else using the PRU):
+3. **Run on the board** (as root, with nothing else using the PRU). Copy
+   `docs/silicon/harness` and the case directory to the board, side by side, and
+   run from the directory that holds both:
 
-       CMD_DIR=... sh build_cases.sh am62x am62x/*.asm
-       python3 run_cases.py 0 3 am62x/*_pru0_*.out >  results.jsonl
-       python3 run_cases.py 1 3 am62x/*_pru1_*.out >> results.jsonl
+       CMD_DIR=/path/to/cmd/files sh harness/build_cases.sh am62x am62x/*.asm
+       python3 harness/run_cases.py 0 3 am62x/*_pru0_*.out >  am62x/results.jsonl
+       python3 harness/run_cases.py 1 3 am62x/*_pru1_*.out >> am62x/results.jsonl
 
    Before each start, `run_cases.py` zeroes the result area, so a run can only
-   report its own words.
+   report its own words. It loads the ELFs through a firmware file named for
+   its own process, which it creates only if absent and removes afterwards.
 
-4. **Compare:**
+4. **Compare** (exits 1 on any mismatch, any run-to-run change in a timing
+   register, or a missing marker):
 
        python docs/silicon/harness/compare.py docs/silicon/am62x docs/silicon/am62x/results.jsonl
 
-**What must match:** every CYCLE read in the program (an LBBO from CTRL +0x0C, or
-an LBCO through C11), exactly and in every run. Other registers hold data the
-simulator does not reproduce, and are not compared:
+**What must match:** every timing register, exactly and in every run, whatever
+load filled it (LBBO through any base register, LBCO, or one word of a burst).
+Other registers hold data the simulator does not reproduce, and are not
+compared:
 - memory contents;
 - CONTROL's status bits, which read 0x800B on silicon and 0x8 here;
 - the CFG reset value.
@@ -51,14 +59,14 @@ counts are compared as well as differences.
 **Board:** a PocketBeagle 2, PRUSS at 250 MHz, Linux remoteproc, clpru 2.3.3
 `-v3`, 3 runs per program.
 
-**Result:** 30 of 30 programs match. Every CYCLE read is identical to the
+**Result:** 33 of 33 programs match. Every CYCLE read is identical to the
 simulator, and identical across runs (`am62x/compare.txt`).
 
 **Files in `am62x/`:** the sources, `index.json`, `results.jsonl` (raw r0-r29 per
 run), and `compare.txt`.
 
-**Not run:** the `write_latency` precedence tests. They check how a test's own
-config is read, not silicon timing. Tests that run no PRU program are not
+**Not run:** the `write_latency` precedence tests. They bring their own config
+file and check how it is read, not silicon timing. Tests that run no PRU program are not
 captured.
 
 ## History
@@ -71,3 +79,9 @@ measured became a test, and the tests' own programs are what ran here.
 Running the tests this way also showed that each word after the first of a CTRL
 load or store costs 2 cycles: a setup load in one test cost 3 cycles more than
 modelled. That cost is now modelled with `pru_ctrl_per_word_latency`.
+
+Finding timing registers from the bus, rather than from the source text, then
+showed that a burst reads its words one after another: CYCLE as word 1, 2 or 3
+of a load reads 2, 4 or 6 cycles after the first word. The old comparator had
+skipped those registers. Three loads were added to measure words 1 and 2, and
+that sampling is now modelled.

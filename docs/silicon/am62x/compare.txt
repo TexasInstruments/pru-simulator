@@ -1,1 +1,1 @@
-docs/silicon/am62x/results.jsonl: 30/30 cases: every CYCLE read identical and stable; 2/30 identical in all 30 registers
+docs/silicon/am62x/results.jsonl: 33/33 cases: every CYCLE read identical and stable; 2/33 identical in all 30 registers

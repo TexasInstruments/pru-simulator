@@ -84,7 +84,7 @@ def pytest_runtest_call(item):
             pru = sim.cores[core]
             regs = sim.registers(core)
             _RECORDS.append({
-                "test": item.nodeid, "target": sim.target, "config": os.path.basename(
+                "test": item.nodeid, "target": sim.target, "config": os.path.abspath(
                     str(sim._cap["config"])), "core": core, "source": prog["source"],
                 "errors": prog["errors"], "halted": bool(pru.halted),
                 "fault": None if pru.fault is None else str(pru.fault),

@@ -6,6 +6,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_cycle_read_cost[middle0-4]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -45,6 +49,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_cycle_read_cost[middle1-7]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -86,6 +94,13 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_cycle_write_clears_then_counter_enable_holds_and_resumes"
   ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6
+  ],
   "sim": [
    0,
    0,
@@ -125,6 +140,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_cycle_write_clears_while_held"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -166,6 +185,14 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_gate_edges_and_partial_writes[pru0]"
   ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
   "sim": [
    0,
    0,
@@ -205,6 +232,14 @@
   "core": "pru1",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_gate_edges_and_partial_writes[pru1]"
+  ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
   ],
   "sim": [
    0,
@@ -246,6 +281,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle0-7]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -285,6 +324,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle1-10]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -326,6 +369,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle2-13]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -365,6 +412,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle3-11]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -406,6 +457,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle4-6]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -445,6 +500,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_store_cost[middle5-8]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -486,6 +545,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_wait_to_cycle_target[275-285]"
   ],
+  "timing": [
+   2,
+   25
+  ],
   "sim": [
    0,
    0,
@@ -525,6 +588,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_am62x_wait_to_cycle_target[75-85]"
+  ],
+  "timing": [
+   2,
+   25
   ],
   "sim": [
    0,
@@ -566,6 +633,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_constant_table_register_cost[ctbir0-store]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -605,6 +676,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_constant_table_register_cost[ctppr0-read]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -646,6 +721,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_constant_table_register_cost[ctppr0-store-x2]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -686,6 +765,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_constant_table_register_cost[ctppr0-store]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -724,7 +807,13 @@
   "target": "AM62x",
   "core": "pru0",
   "tests": [
-   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 16-10]"
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 16-10]",
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0, 16-3]"
+  ],
+  "timing": [
+   2,
+   3,
+   11
   ],
   "sim": [
    0,
@@ -738,7 +827,7 @@
    8,
    0,
    0,
-   16,
+   22,
    0,
    0,
    0,
@@ -764,7 +853,13 @@
   "target": "AM62x",
   "core": "pru0",
   "tests": [
-   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 32-18]"
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 32-18]",
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0, 32-3]"
+  ],
+  "timing": [
+   2,
+   3,
+   11
   ],
   "sim": [
    0,
@@ -778,7 +873,7 @@
    8,
    0,
    0,
-   16,
+   22,
    0,
    0,
    0,
@@ -805,6 +900,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0, 8-6]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -846,6 +945,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0x20, 12-8]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -885,6 +988,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0x20, 16-10]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -926,6 +1033,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0x20, 4-4]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -965,6 +1076,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8, r28, 0x20, 8-6]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -1006,6 +1121,11 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[lbbo &r8.w0, r28, 0x0c, 2-4]"
   ],
+  "timing": [
+   2,
+   3,
+   8
+  ],
   "sim": [
    0,
    0,
@@ -1045,6 +1165,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[sbbo &r4, r28, 0x20, 16-9]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -1086,6 +1210,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[sbbo &r5, r28, 0x24, 12-7]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -1125,6 +1253,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[sbbo &r6, r28, 0x28, 4-3]"
+  ],
+  "timing": [
+   2,
+   3
   ],
   "sim": [
    0,
@@ -1166,6 +1298,10 @@
   "tests": [
    "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_cost[sbbo &r6, r28, 0x28, 8-5]"
   ],
+  "timing": [
+   2,
+   3
+  ],
   "sim": [
    0,
    0,
@@ -1176,6 +1312,141 @@
    0,
    0,
    0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_30",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x04, 12-2]"
+  ],
+  "timing": [
+   2,
+   3,
+   10
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   24,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   20,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_31",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x08, 8-1]"
+  ],
+  "timing": [
+   2,
+   3,
+   9
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   22,
+   0,
+   0,
+   0,
+   0,
+   0,
+   18,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_32",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_pru_ctrl_counter_enable.py::test_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x0c, 4-0]"
+  ],
+  "timing": [
+   2,
+   3,
+   8
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   20,
+   0,
+   0,
+   0,
+   0,
+   16,
    0,
    0,
    0,

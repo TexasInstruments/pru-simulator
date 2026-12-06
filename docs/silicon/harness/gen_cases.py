@@ -4,6 +4,8 @@
     python docs/silicon/harness/gen_cases.py CAPTURED.json OUTDIR TARGET...
 
 Keeps each distinct (target, core, program) that:
+  - was loaded by a simulator built from a stock preset in config/ (a
+    test's own config file checks how config is read, not silicon),
   - ran to HALT in the simulator without a fault,
   - needed no host-side setup (no bus write from outside the program),
   - stored only inside the PRU-ICSS (below 0x40000), and
@@ -19,7 +21,10 @@ Each source is the test's program with a prefix and an epilogue:
             and 0xC0FFEE00 to 0xFC, then HALT.
 The same instruction stream, up to the epilogue, also runs in the simulator,
 starting with CONTROL = 0 (COUNTER_ENABLE off, the silicon reset value), and
-OUTDIR/index.json records its r0-r29 and every test that ran the program.
+OUTDIR/index.json records its r0-r29, every test that ran the program, and
+"timing": the registers that received the CYCLE register (CTRL +0x0C) from a
+load, found by watching the simulator's bus, whatever the base register or
+constant. compare.py checks those.
 """
 import json
 import os
@@ -27,6 +32,8 @@ import sys
 
 sys.path.insert(0, os.getcwd())          # run from the repository root
 from simulator import Simulator          # noqa: E402
+
+CONFIG_DIR = os.path.abspath("config")
 
 CTRL = {"pru0": 0x22000, "pru1": 0x24000}
 RSC = """    .sect   ".resource_table:retain", RW
@@ -42,12 +49,47 @@ RSC = """    .sect   ".resource_table:retain", RW
 
 
 def runs_on_silicon(x):
+    if os.path.dirname(os.path.abspath(x["config"])) != CONFIG_DIR:
+        return False
     if x["errors"] or not x["halted"] or x["fault"] or x["host_writes"]:
         return False
     if any(a + n > 0x40000 for a, n in x["writes"]):
         return False
     ddr = lambda a: x["target"] == "AM335x" and 0x80000000 <= a < 0x80100000
     return all(a + n <= 0x40000 or ddr(a) for a, n in x["reads"])
+
+
+def run_watching_cycle(sim, core, limit=50_000):
+    """Run *core* to HALT; return the registers that loaded CTRL +0x0C."""
+    pru, cycle = sim.cores[core], CTRL[core] + 0x0C
+    bus = pru.memory
+    reads, orig = [], bus.read
+
+    def watch(addr, length, **kw):
+        reads.append((addr, length))
+        return orig(addr, length, **kw)
+
+    bus.read = watch
+    timing = set()
+    try:
+        for _ in range(limit):
+            if pru.halted:
+                break
+            instr = pru.instructions[pru.pc]
+            reads.clear()
+            pru.step()
+            if instr.opcode not in ("LBBO", "LBCO"):
+                continue
+            dst = instr.operands[0]
+            first = dst.index * 4 + dst.offset // 8
+            for addr, length in reads:
+                if addr <= cycle < addr + length:
+                    for b in range(max(addr, cycle), min(addr + length, cycle + 4)):
+                        timing.add((first + b - addr) // 4)
+    finally:
+        del bus.read
+    assert pru.halted and pru.fault is None
+    return sorted(timing)
 
 
 def main():
@@ -69,11 +111,10 @@ def main():
         body = pre + lines[:-1]
         post = ["sbco &r0, c24, 0x80, 120", "ldi32 r0, 0xC0FFEE00",
                 "sbco &r0, c24, 0xFC, 4", "halt"]
-        sim = Simulator(os.path.join("config", x["config"]))
+        sim = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
         sim.memory.write(CTRL[x["core"]], bytes(4))
         assert sim.load(x["core"], "\n".join(body + ["halt"])) == []
-        sim.step(x["core"], 50_000)
-        assert sim.cores[x["core"]].halted and sim.cores[x["core"]].fault is None
+        timing = run_watching_cycle(sim, x["core"])
         regs = sim.registers(x["core"])
         name = f"{x['target'].lower()}_{x['core']}_{i:02d}"
         asm = [f"; {t}" for t in sorted(tests[key])] + [f"; {x['target']} {x['core'].upper()}", ""]
@@ -84,7 +125,8 @@ def main():
         with open(os.path.join(outdir, f"{name}.asm"), "w") as f:
             f.write("\n".join(asm) + "\n")
         index.append({"name": name, "target": x["target"], "core": x["core"],
-                      "tests": sorted(tests[key]), "sim": [regs[r] for r in range(30)]})
+                      "tests": sorted(tests[key]), "timing": timing,
+                      "sim": [regs[r] for r in range(30)]})
     with open(os.path.join(outdir, "index.json"), "w") as f:
         json.dump(index, f, indent=1)
     skipped = sorted({t for k, ts in tests.items() if k not in keep for t in ts}
