@@ -170,8 +170,10 @@ def test_held_count_and_gate_restore_with_the_region(monkeypatch):
     assert int.from_bytes(sim.memory_read(0x2200C, 4), "little") == 50
 
 
+# Not a silicon result: gating was measured on AM62x only. This checks that
+# the model applies it on the other targets too, as assumed.
 @pytest.mark.parametrize("preset", ["memory_am243x.cfg", "memory_am261x.cfg"])
-def test_gate_also_holds_on_other_targets(preset):
+def test_gate_is_modelled_on_other_targets_too(preset):
     sim = Simulator(str(ROOT / "config" / preset))
     sim.cores["pru0"].counters.cycles = 30
     sim.memory.write(0x22000, bytes(4))
@@ -235,3 +237,21 @@ def test_constant_table_register_cost(middle, delta):
                                   _read(2), *middle, _read(3)], [2, 3])
     assert after - before == delta
 
+
+
+# CTRL bursts: each word after the first adds 2 cycles, loads and stores
+# alike. Cost = delta between CYCLE reads less the 4-cycle read. PRU0 silicon,
+# 3 runs, identical words (and identical on an AM335x). Stores write back the
+# values loaded into r4..r7 (CTBIR0, CTBIR1, CTPPR0, CTPPR1).
+@pytest.mark.parametrize("access,cost", [
+    ("lbbo &r8, r28, 0x20, 4", 4), ("lbbo &r8, r28, 0x20, 8", 6),
+    ("lbbo &r8, r28, 0x20, 12", 8), ("lbbo &r8, r28, 0x20, 16", 10),
+    ("lbbo &r8, r28, 0, 8", 6), ("lbbo &r8, r28, 0, 16", 10),
+    ("lbbo &r8, r28, 0, 32", 18), ("lbbo &r8.w0, r28, 0x0c, 2", 4),
+    ("sbbo &r6, r28, 0x28, 4", 3), ("sbbo &r6, r28, 0x28, 8", 5),
+    ("sbbo &r5, r28, 0x24, 12", 7), ("sbbo &r4, r28, 0x20, 16", 9),
+])
+def test_ctrl_burst_cost(access, cost):
+    before, after = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2), access, _read(3)],
+                         [2, 3])
+    assert after - before - 4 == cost
