@@ -14,3 +14,4 @@ am335x_pru0_27 test_am335x_ddr_read_isolated[64-67]: VARIES
     run1 differs at ['r21']
     run2 differs at []
 docs/silicon/am335x_profile/results.jsonl: 67/70 cases: every CYCLE read identical and stable; 0/70 identical in all 30 registers
+70/70 cases in index.json have results
