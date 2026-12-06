@@ -245,6 +245,7 @@ class PRUSimulatorMCP:
             "pc": c.pc,
             "cycles": c.counters.cycles,
             "halted": c.halted,
+            "sleeping": c.sleeping,
             "fault": dict(c.fault) if c.fault is not None else None,
         }
 
@@ -497,6 +498,24 @@ class PRUSimulatorMCP:
         _require_bool("value", value)
         self.sim.set_input(core, pin, value)
         return {"ok": True}
+
+    def pru_intc_raise_event(self, event: int = 0) -> dict:
+        """Pulse a local INTC system event (e.g. 7 = IEP capture/compare, 16..31 =
+        PRU master events). Out-of-range events for the target raise ValueError."""
+        _require_int("event", event)
+        self.sim.raise_intc_event(event)
+        return {"ok": True, "event": event}
+
+    def pru_intc_clear_event(self, event: int = 0) -> dict:
+        """Clear the raw status of a local INTC system event."""
+        _require_int("event", event)
+        self.sim.clear_intc_event(event)
+        return {"ok": True, "event": event}
+
+    def pru_intc_state(self) -> dict:
+        """Observe host interrupt outputs (hosts 2.. go to the SoC) and the R31
+        bits 30/31 each core currently sees."""
+        return self.sim.intc_host_state()
 
     def pru_vcd_export(self, path: str, core: str = "pru0", max_steps: int = 10000,
                        pins: str = "0-19", include_gpi: bool = False) -> dict:

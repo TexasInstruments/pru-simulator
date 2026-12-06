@@ -175,6 +175,8 @@ def _snapshot_core(c) -> dict:
     return {
         "pc": c.pc,
         "halted": c.halted,
+        "sleeping": c.sleeping,
+        "wakeup_en": c.wakeup_en,
         "fault": dict(c.fault) if c.fault is not None else None,
         "loop_state": {"count": ls.count, "start_address": ls.start_address,
                        "end_address": ls.end_address} if ls else None,
@@ -213,6 +215,7 @@ def _snapshot(core: str) -> dict:
         "loopback": sim._loopback.snapshot(),
         "mem": [bytes(r._data) for r in sim.memory.regions],
         "iep": sim.iep.snapshot(),
+        "intc": sim.intc.snapshot(),
         "paced_pending": copy.deepcopy(sim._paced_pending),
     }
 
@@ -220,6 +223,8 @@ def _snapshot(core: str) -> dict:
 def _restore_core(c, snap: dict) -> None:
     c.pc = snap["pc"]
     c.halted = snap["halted"]
+    c.sleeping = snap.get("sleeping", False)
+    c.wakeup_en = snap.get("wakeup_en", 0)
     c.fault = dict(snap["fault"]) if snap["fault"] is not None else None
     c.loop_state = LoopState(**snap["loop_state"]) if snap["loop_state"] else None
     c.registers.regs = list(snap["regs"])
@@ -261,6 +266,8 @@ def _restore(core: str, snap: dict) -> None:
     if snap.get("iep") is not None:
         sim.iep.restore(snap["iep"])
         _apply_iep_override()
+    if snap.get("intc") is not None:
+        sim.intc.restore(snap["intc"])
     if snap.get("device_bus") is not None:
         sim.device_bus.restore(snap["device_bus"])
     if snap.get("xfr") is not None:

@@ -6,6 +6,7 @@ reading memory, and querying I/O state.
 
 import configparser
 import copy
+import functools
 import math
 import os
 import logging
@@ -18,6 +19,7 @@ from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, REA
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
 from perif.iep import IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ
+from perif.intc import Intc, INTC_SIZE
 from mem.constant_table import (
     ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
@@ -129,6 +131,51 @@ class IepClockRegisterRegion(MemoryRegion):
         self._iep.write_iepclk(int.from_bytes(value, "little"))
 
 
+class IntcRegisterRegion(MemoryRegion):
+    """The local INTC register block at C0 (0x00020000 in PRU local space)."""
+
+    BASE_ADDR = 0x00020000
+
+    def __init__(self, intc: Intc):
+        super().__init__("ICSS_INTC", self.BASE_ADDR, INTC_SIZE, 2, 1, 0)
+        self._intc = intc
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        return self._intc.read(addr - self.base_addr, length)
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        self._intc.write(addr - self.base_addr, data)
+
+
+class WakeupEnableRegion(MemoryRegion):
+    """PRU_WAKEUP_EN of one core: CTRL block + 0x8, SPRUIM2J Table 14-10064.
+
+    The offset and the 32-bit BITWISE_ENABLES field are given for the ICSSG
+    PRU/RTU control blocks; SPRUJB6B's text does not list the register, so on
+    ICSSM the same offset is assumed (same PRU core IP).
+    """
+
+    OFFSET = 0x8
+
+    def __init__(self, name: str, ctrl_base: int, core: PRUCore):
+        super().__init__(name, ctrl_base + self.OFFSET, 4, 2, 1, 0)
+        self._core = core
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        local = addr - self.base_addr
+        return self._core.wakeup_en.to_bytes(4, "little")[local : local + length]
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        local = addr - self.base_addr
+        value = bytearray(self._core.wakeup_en.to_bytes(4, "little"))
+        value[local : local + len(data)] = data
+        self._core.wakeup_en = int.from_bytes(value, "little")
+
+
 class ConstantTableRegisterRegion(MemoryRegion):
     """CTBIR0, CTBIR1, CTPPR0, CTPPR1 of one core's CTRL block (+0x20..+0x2F).
 
@@ -231,6 +278,25 @@ class Simulator:
             self.memory.add_region(ConstantTableRegisterRegion(
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table))
 
+        for name, base in ctrl_bases.items():
+            self.memory.add_region(WakeupEnableRegion(
+                f"{name.upper()}_WAKEUP_EN", base, self.cores[name]))
+
+        # Local INTC (SPRUIM2J 6.4.7, SPRUJB6B 7.3.7).  R31 bits 30/31 are host
+        # interrupts 0/1 on PRU cores; ICSSG RTU cores see hosts 10/11.
+        caps = self.capabilities
+        r31_hosts = {"pru": (0, 1)}
+        if caps.rtu:
+            r31_hosts["rtu"] = (10, 11)
+        self.intc = Intc(caps.intc_events, caps.intc_channels, caps.intc_hosts,
+                         r31_hosts)
+        self.memory.add_region(IntcRegisterRegion(self.intc))
+        for name, core in self.cores.items():
+            # partial of a bound method, not a lambda: deepcopy(sim) (used by
+            # the MCP cycle-budget projection) must rebind to the copied INTC.
+            core.io_port.intc_r31 = functools.partial(self.intc.r31_bits, name)
+            core.io_port.event_sink = self.intc.raise_event
+
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
         self.device_bus = DeviceBus()
@@ -295,6 +361,7 @@ class Simulator:
             ocp_clock_mhz=pru_clock,
             core_clocks_mhz=core_clock_rates,
         )
+        self.iep.event_sink = self.intc.raise_event
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
@@ -467,6 +534,7 @@ class Simulator:
             "cycles": pru.counters.cycles,
             "stall_cycles": pru.counters.stall_cycles,
             "halted": pru.halted,
+            "sleeping": pru.sleeping,
             "fault": dict(pru.fault) if pru.fault is not None else None,
         }
 
@@ -735,6 +803,21 @@ class Simulator:
                 for core in self.cores.values()
                 for record in core.unsupported_xfr.values()]
 
+    def raise_intc_event(self, event: int) -> None:
+        """Harness entry: pulse local INTC system event *event*."""
+        self.intc.raise_event(event)
+
+    def clear_intc_event(self, event: int) -> None:
+        """Harness entry: clear the raw status of INTC system event *event*."""
+        self.intc.clear_event(event)
+
+    def intc_host_state(self) -> dict:
+        """Observe the host interrupt outputs, including hosts that leave the ICSS."""
+        hosts = self.intc.host_state()
+        return {"hosts": [int(h) for h in hosts],
+                "r31": {name: self.intc.r31_bits(name) for name in self.cores},
+                "events": self.intc.events, "channels": self.intc.channels}
+
     def ctrl_write(self, core: str, reg: int, value: int) -> None:
         """Host write of CTBIR0/1 or CTPPR0/1 (*reg* 0-3) of *core*.
 
@@ -762,6 +845,7 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
+        self.intc.reset()
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
@@ -813,6 +897,7 @@ class Simulator:
                 "instruction_count": pru.counters.instruction_count,
                 "ipc": pru.counters.ipc,
                 "halted": pru.halted,
+                "sleeping": pru.sleeping,
                 "fault": dict(pru.fault) if pru.fault is not None else None,
             }
         return result

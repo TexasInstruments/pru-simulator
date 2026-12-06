@@ -1,0 +1,551 @@
+"""Local INTC, R31 host-interrupt bits, IEP event and SLP wake-up.
+
+Upstream issues: TexasInstruments/pru-simulator #98 (INTC) and #132 (SLP).
+
+Every offset and event number below is a literal from the manuals, not read
+back from the model:
+
+* SPRUIM2J Table 14-10471 (ICSSG INTC registers): GLOBAL_ENABLE_HINT 0x10,
+  STATUS_SET_INDEX 0x20, STATUS_CLR_INDEX 0x24, ENABLE_SET_INDEX 0x28,
+  ENABLE_CLR_INDEX 0x2C, HINT_ENABLE_SET_INDEX 0x34, GLB_PRI_INTR 0x80,
+  RAW_STATUS_REG0 0x200, ENA_STATUS_REG0 0x280, ENABLE_REG0 0x300,
+  ENABLE_CLR_REG0 0x380, CH_MAP_REG0 0x400 (REG39 0x49C), HINT_MAP_REG0 0x800,
+  PRI_HINT_REG0 0x900, POLARITY_REG0 0xD00, ENABLE_HINT_REG0 0x1500.
+* SPRUIM2J 6.4.7.1: host 0 -> R31 bit 30, host 1 -> R31 bit 31 of PRU0/PRU1;
+  hosts 10/11 -> the same bits of RTU_PRU0/1.  160 events, 20 channels, 20 hosts.
+* SPRUJB6B 7.3.7: ICSSM has 64 events, 10 channels, 10 hosts, PRU0/1 only.
+* Table 6-113: event 7 = pr<n>_iep_tim_cap_cmp_pend, events 16..31 =
+  pr<n>_pru_mst_intr[0..15].  Table 6-67: R31 bit 5 + bits 3:0 -> mst_intr[x].
+* Table 14-10066: PRU_WAKEUP_EN at CTRL block + 0x8 (PRU0 CTRL 0x22000).
+"""
+
+import os
+
+import pytest
+
+from simulator import Simulator
+
+INTC = 0x00020000
+PRU0_WAKEUP_EN = 0x00022008
+IEP = 0x0002E000
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def w32(sim, addr, value):
+    sim.memory.write(addr, (value & 0xFFFFFFFF).to_bytes(4, "little"))
+
+
+def r32(sim, addr):
+    return int.from_bytes(sim.memory.read(addr, 4)[0], "little")
+
+
+def r31(sim, core="pru0"):
+    return sim.cores[core].io_port.read_r31()
+
+
+def route(sim, event, channel, host):
+    """Map event -> channel -> host with the register layout of Tables
+    14-10567/14-10687: 5-bit field at bit 8*(n%4) of register n//4."""
+    reg = INTC + 0x400 + 4 * (event // 4)
+    shift = 8 * (event % 4)
+    w32(sim, reg, (r32(sim, reg) & ~(0x1F << shift)) | (channel << shift))
+    reg = INTC + 0x800 + 4 * (channel // 4)
+    shift = 8 * (channel % 4)
+    w32(sim, reg, (r32(sim, reg) & ~(0x1F << shift)) | (host << shift))
+
+
+def arm(sim, event, host, channel=None):
+    """Route, enable the event and the host, and set the global enable."""
+    route(sim, event, host if channel is None else channel, host)
+    w32(sim, INTC + 0x28, event)        # ENABLE_SET_INDEX
+    w32(sim, INTC + 0x34, host)         # HINT_ENABLE_SET_INDEX
+    w32(sim, INTC + 0x10, 1)            # GLOBAL_ENABLE_HINT.ENABLE_HINT_ANY
+
+
+@pytest.fixture
+def sim(nominal_config):
+    return Simulator(nominal_config)
+
+
+@pytest.fixture
+def sim_icssm(sim_config):
+    return Simulator(sim_config(pru_clock_mhz=200, target="AM261x"))
+
+
+# ---------------------------------------------------------------------------
+# Register behaviour
+# ---------------------------------------------------------------------------
+
+def test_event_interface_is_sim_intc(sim):
+    assert callable(sim.intc.raise_event) and callable(sim.intc.clear_event)
+    sim.intc.raise_event(40)
+    assert r32(sim, INTC + 0x204) == 1 << 8        # RAW_STATUS_REG1 bit 8
+    sim.intc.clear_event(40)
+    assert r32(sim, INTC + 0x204) == 0
+
+
+def test_raw_status_ignores_enable_and_enabled_status_honours_it(sim):
+    sim.intc.raise_event(5)
+    assert r32(sim, INTC + 0x200) == 1 << 5         # raw: pending regardless
+    assert r32(sim, INTC + 0x280) == 0              # enabled status: not enabled
+    w32(sim, INTC + 0x300, 1 << 5)                  # ENABLE_REG0 W1S
+    assert r32(sim, INTC + 0x280) == 1 << 5
+    w32(sim, INTC + 0x380, 1 << 5)                  # ENABLE_CLR_REG0 W1C
+    assert r32(sim, INTC + 0x300) == 0
+    assert r32(sim, INTC + 0x280) == 0
+    assert r32(sim, INTC + 0x200) == 1 << 5
+
+
+def test_status_clear_by_write_one_and_by_index(sim):
+    w32(sim, INTC + 0x300, 0b11)
+    w32(sim, INTC + 0x200, 0b11)                    # RAW_STATUS W1S sets
+    assert r32(sim, INTC + 0x280) == 0b11
+    w32(sim, INTC + 0x280, 0b01)                    # write 1 clears (6.4.7.1.2.5)
+    assert r32(sim, INTC + 0x280) == 0b10
+    w32(sim, INTC + 0x24, 1)                        # STATUS_CLR_INDEX
+    assert r32(sim, INTC + 0x280) == 0
+    w32(sim, INTC + 0x20, 33)                       # STATUS_SET_INDEX
+    assert r32(sim, INTC + 0x204) == 1 << 1
+
+
+def test_channel_and_host_map_field_layout_and_reset(sim):
+    assert r32(sim, INTC + 0x400) == 0 and r32(sim, INTC + 0x800) == 0
+    w32(sim, INTC + 0x404, 0x0A090807)              # events 4..7 -> ch 7,8,9,10
+    assert r32(sim, INTC + 0x404) == 0x0A090807
+    w32(sim, INTC + 0x404, 0xFFFFFFFF)              # 5-bit fields only
+    assert r32(sim, INTC + 0x404) == 0x1F1F1F1F
+    w32(sim, INTC + 0x49C, 0x13121110)              # CH_MAP_REG39: events 156..159
+    assert r32(sim, INTC + 0x49C) == 0x13121110
+    w32(sim, INTC + 0x810, 0x13121110)              # HINT_MAP_REG4: channels 16..19
+    assert r32(sim, INTC + 0x810) == 0x13121110
+
+
+def test_polarity_reset_and_host_enable_register(sim):
+    assert r32(sim, INTC + 0xD00) == 0xFFFFFFFF     # POLARITY reset FFFFFFFFh
+    assert r32(sim, INTC + 0xD80) == 0              # TYPE reset 0h
+    w32(sim, INTC + 0x34, 3)                        # HINT_ENABLE_SET_INDEX host 3
+    w32(sim, INTC + 0x34, 11)
+    assert r32(sim, INTC + 0x1500) == (1 << 3) | (1 << 11)
+    w32(sim, INTC + 0x38, 3)                        # HINT_ENABLE_CLR_INDEX
+    assert r32(sim, INTC + 0x1500) == 1 << 11
+
+
+# ---------------------------------------------------------------------------
+# Propagation to R31
+# ---------------------------------------------------------------------------
+
+def test_iep_cmp0_reaches_r31_bit30_and_sicr_clears_it(sim):
+    arm(sim, event=7, host=0)
+    w32(sim, IEP + 0x78, 50)                        # CMP0_REG0
+    w32(sim, IEP + 0x70, 1 << 1)                    # CMP_CFG: CMP_EN bit 1 = CMP0
+    w32(sim, IEP + 0x00, 0x551)                     # CNT_ENABLE, DEFAULT_INC 5
+    core = sim.cores["pru0"]
+    sim.load("pru0", "\n".join(["nop"] * 40) + "\nhalt")
+    for _ in range(5):
+        sim.step("pru0")
+    assert r31(sim) & (1 << 30) == 0                # count 25 < 50: no hit yet
+    for _ in range(35):
+        sim.step("pru0")
+    assert sim.iep.cmp_status & 1                   # IEP recorded the hit
+    assert r31(sim) & (1 << 30)                     # ... and R31.b30 shows host 0
+    assert r31(sim) & (1 << 31) == 0
+    w32(sim, INTC + 0x24, 7)                        # STATUS_CLR_INDEX = SICR
+    assert r31(sim) & (1 << 30) == 0
+
+
+def test_r31_bit_read_by_firmware_cycle_by_cycle(sim):
+    arm(sim, event=7, host=0)
+    sim.load("pru0", "loop:\n mov r1, r31\n qbbc loop, r1, 30\n ldi r2, 1\n halt")
+    for _ in range(10):
+        sim.step("pru0")
+    assert sim.registers("pru0")[2] == 0
+    sim.intc.raise_event(7)
+    for _ in range(4):
+        sim.step("pru0")
+    assert sim.registers("pru0")[2] == 1
+
+
+def test_disabled_event_does_not_propagate(sim):
+    route(sim, 7, 0, 0)
+    w32(sim, INTC + 0x34, 0)
+    w32(sim, INTC + 0x10, 1)                        # host + GER on, event NOT enabled
+    sim.intc.raise_event(7)
+    assert r32(sim, INTC + 0x200) & (1 << 7)        # raw status is set
+    assert r31(sim) & (1 << 30) == 0
+    assert r32(sim, INTC + 0x80) >> 31 == 1         # GLB_NONE
+
+
+def test_global_enable_off_blocks_everything(sim):
+    arm(sim, 7, 0)
+    arm(sim, 20, 1)
+    w32(sim, INTC + 0x10, 0)                        # ENABLE_HINT_ANY = 0
+    sim.intc.raise_event(7)
+    sim.intc.raise_event(20)
+    assert r31(sim) >> 30 == 0
+    w32(sim, INTC + 0x10, 1)
+    assert r31(sim) >> 30 == 0b11
+
+
+def test_host_enable_off_blocks_that_host_only(sim):
+    arm(sim, 7, 0)
+    arm(sim, 20, 1)
+    w32(sim, INTC + 0x38, 0)                        # disable host 0
+    sim.intc.raise_event(7)
+    sim.intc.raise_event(20)
+    assert r31(sim) >> 30 == 0b10
+
+
+def test_hipir_picks_lowest_channel_then_lowest_event(sim):
+    # Channels 1, 2 and 5 all feed host 0 (HINT_MAP).  Event numbers are
+    # chosen so event order and channel order disagree.
+    route(sim, 20, 2, 0)
+    route(sim, 9, 1, 0)
+    route(sim, 30, 1, 0)
+    route(sim, 3, 5, 0)
+    route(sim, 2, 5, 0)
+    for ev in (20, 9, 30, 3, 2):
+        w32(sim, INTC + 0x28, ev)
+        sim.intc.raise_event(ev)
+    w32(sim, INTC + 0x34, 0)
+    w32(sim, INTC + 0x10, 1)
+    order = []
+    for _ in range(5):
+        pri = r32(sim, INTC + 0x900)                # PRI_HINT_REG0
+        assert pri >> 31 == 0                       # NONE_HINT_0 clear
+        assert r32(sim, INTC + 0x80) == pri         # GLB_PRI_INTR agrees
+        order.append(pri & 0x3FF)
+        w32(sim, INTC + 0x24, pri & 0x3FF)
+    assert order == [9, 30, 20, 2, 3]
+    assert r32(sim, INTC + 0x900) >> 31 == 1
+
+
+def test_pri_hint_is_per_host(sim):
+    route(sim, 20, 2, 0)
+    route(sim, 9, 3, 1)
+    for ev in (20, 9):
+        w32(sim, INTC + 0x28, ev)
+        sim.intc.raise_event(ev)
+    assert r32(sim, INTC + 0x900) & 0x3FF == 20     # host 0
+    assert r32(sim, INTC + 0x904) & 0x3FF == 9      # host 1
+    assert r32(sim, INTC + 0x80) & 0x3FF == 20      # channel 2 beats channel 3
+
+
+# ---------------------------------------------------------------------------
+# PRU-generated events
+# ---------------------------------------------------------------------------
+
+def test_pru_r31_event_write_reaches_mapped_host(sim):
+    # vec 5 -> pr<k>_pru_mst_intr[5] = system event 21 (Table 6-113);
+    # route it to host 1 = R31 bit 31.
+    arm(sim, event=21, host=1)
+    sim.load("pru0", "ldi r31, 0x25\nhalt")         # bit 5 valid | vec 5
+    assert r31(sim) >> 31 == 0
+    sim.step("pru0")
+    assert r32(sim, INTC + 0x200) & (1 << 21)
+    assert r31(sim, "pru0") >> 31 == 1
+    assert r31(sim, "pru1") >> 31 == 1              # both PRUs see host 1
+    assert r31(sim, "rtu0") >> 30 == 0              # RTUs see hosts 10/11 only
+
+
+def test_r31_write_without_valid_strobe_makes_no_event(sim):
+    arm(sim, event=21, host=1)
+    sim.load("pru0", "ldi r31, 0x05\nhalt")         # vec 5 but valid = 0
+    sim.step("pru0")
+    assert r32(sim, INTC + 0x200) == 0
+    assert r31(sim) >> 30 == 0
+
+
+def test_r31_event_vec_maps_to_events_16_to_31(sim):
+    for vec in (0, 15):
+        sim.load("pru0", f"ldi r31, {0x20 | vec}\nhalt")
+        sim.reset("pru0")
+        sim.step("pru0")
+    assert r32(sim, INTC + 0x200) == (1 << 16) | (1 << 31)
+
+
+def test_icssg_rtu_sees_hosts_10_and_11(sim):
+    arm(sim, 7, 10)
+    arm(sim, 8, 11)
+    sim.intc.raise_event(7)
+    sim.intc.raise_event(8)
+    assert r31(sim, "rtu0") >> 30 == 0b11
+    assert r31(sim, "rtu1") >> 30 == 0b11
+    assert r31(sim, "pru0") >> 30 == 0
+    assert sim.intc_host_state()["hosts"][10] == 1
+
+
+def test_hosts_2_and_up_are_observable_by_the_harness(sim):
+    arm(sim, 40, 5)
+    sim.raise_intc_event(40)
+    state = sim.intc_host_state()
+    assert state["hosts"][5] == 1
+    assert sum(state["hosts"]) == 1
+    assert r31(sim) >> 30 == 0                      # not wired to R31
+    sim.clear_intc_event(40)
+    assert sim.intc_host_state()["hosts"][5] == 0
+
+
+# ---------------------------------------------------------------------------
+# SLP (#132)
+# ---------------------------------------------------------------------------
+
+SLEEP_LOOP = """
+ ldi r10.w0, 0
+ ldi r10.w2, 2
+loop:
+ slp 1
+ add r1, r1, 1
+ ldi r5, 7
+ sbbo &r5, r10, 0x24, 4
+ jmp loop
+"""
+
+
+def _sleeper(sim):
+    arm(sim, event=7, host=0)
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)               # wake on R31 bit 30
+    sim.load("pru0", SLEEP_LOOP)
+
+
+def test_slp_idles_without_retiring_instructions(sim):
+    _sleeper(sim)
+    core = sim.cores["pru0"]
+    for _ in range(5):
+        sim.step("pru0")
+    assert core.sleeping
+    retired, cycles = core.counters.instruction_count, core.counters.cycles
+    for _ in range(100):
+        sim.step("pru0")
+    assert core.counters.instruction_count == retired
+    assert core.counters.cycles == cycles + 100     # time still passes
+    assert sim.registers("pru0")[1] == 0
+    assert core.halted is False
+
+
+def test_slp_wakes_exactly_once_per_event(sim):
+    _sleeper(sim)
+    for _ in range(5):
+        sim.step("pru0")
+    for expected in (1, 2, 3):
+        sim.raise_intc_event(7)
+        for _ in range(60):
+            sim.step("pru0")
+        assert sim.registers("pru0")[1] == expected
+        assert sim.cores["pru0"].sleeping
+    for _ in range(60):
+        sim.step("pru0")
+    assert sim.registers("pru0")[1] == 3            # no event, no wake
+
+
+def test_slp_ignores_event_not_enabled_in_wakeup_en(sim):
+    _sleeper(sim)
+    w32(sim, PRU0_WAKEUP_EN, 1 << 31)               # only host 1 may wake
+    for _ in range(5):
+        sim.step("pru0")
+    sim.raise_intc_event(7)                         # host 0 -> bit 30
+    for _ in range(60):
+        sim.step("pru0")
+    assert sim.cores["pru0"].sleeping
+    assert sim.registers("pru0")[1] == 0
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)
+    for _ in range(60):
+        sim.step("pru0")
+    assert sim.registers("pru0")[1] == 1
+
+
+def test_slp_ignores_event_that_is_disabled_in_intc(sim):
+    _sleeper(sim)
+    w32(sim, INTC + 0x2C, 7)                        # ENABLE_CLR_INDEX
+    for _ in range(5):
+        sim.step("pru0")
+    sim.raise_intc_event(7)
+    for _ in range(60):
+        sim.step("pru0")
+    assert sim.cores["pru0"].sleeping
+
+
+def test_slp_wakes_from_iep_compare(sim):
+    _sleeper(sim)
+    w32(sim, IEP + 0x78, 400)
+    w32(sim, IEP + 0x70, 1 << 1)
+    w32(sim, IEP + 0x00, 0x551)                     # 5 counts per cycle: hit at cycle 80
+    for _ in range(40):
+        sim.step("pru0")
+    assert sim.cores["pru0"].sleeping and sim.registers("pru0")[1] == 0
+    for _ in range(80):
+        sim.step("pru0")
+    assert sim.registers("pru0")[1] == 1
+
+
+def test_halt_stays_permanent_and_ignores_events(sim):
+    arm(sim, 7, 0)
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)
+    sim.load("pru0", "halt\nadd r1, r1, 1\nhalt")
+    sim.step("pru0")
+    sim.raise_intc_event(7)
+    for _ in range(20):
+        sim.step("pru0")
+    assert sim.cores["pru0"].halted
+    assert sim.registers("pru0")[1] == 0
+
+
+def test_run_stops_at_slp_when_nothing_can_wake_it(sim):
+    sim.load("pru0", "slp 0\nadd r1, r1, 1\nhalt")
+    steps = sim.cores["pru0"].run(1000)
+    assert steps == 1
+    assert sim.cores["pru0"].sleeping
+
+
+# ---------------------------------------------------------------------------
+# ICSSM versus ICSSG sizes
+# ---------------------------------------------------------------------------
+
+def test_icssm_has_64_events_10_channels_10_hosts(sim_icssm):
+    assert sim_icssm.intc_host_state()["events"] == 64
+    assert sim_icssm.intc_host_state()["channels"] == 10
+    assert len(sim_icssm.intc_host_state()["hosts"]) == 10
+    sim_icssm.raise_intc_event(63)
+    with pytest.raises(ValueError):
+        sim_icssm.raise_intc_event(64)
+    # CH_MAP has 16 registers (64 events / 4), REG16 does not exist.
+    w32(sim_icssm, INTC + 0x43C, 0x1F1F1F1F)        # CH_MAP_REG15 exists
+    assert r32(sim_icssm, INTC + 0x43C) == 0x1F1F1F1F
+    w32(sim_icssm, INTC + 0x440, 0x1F1F1F1F)        # REG16 does not
+    assert r32(sim_icssm, INTC + 0x440) == 0
+    # HINT_MAP has 3 registers for 10 channels; channel 10 does not exist.
+    w32(sim_icssm, INTC + 0x808, 0x1F1F1F1F)
+    assert r32(sim_icssm, INTC + 0x808) == 0x00001F1F
+    w32(sim_icssm, INTC + 0x80C, 0x1F)
+    assert r32(sim_icssm, INTC + 0x80C) == 0
+
+
+def test_icssg_has_160_events_20_channels_20_hosts(sim):
+    state = sim.intc_host_state()
+    assert (state["events"], state["channels"], len(state["hosts"])) == (160, 20, 20)
+    sim.raise_intc_event(159)
+    with pytest.raises(ValueError):
+        sim.raise_intc_event(160)
+    assert r32(sim, INTC + 0x210) == 1 << 31        # RAW_STATUS_REG4 bit 31
+
+
+def test_icssm_pru_cores_get_hosts_0_and_1_and_no_rtu(sim_icssm):
+    assert "rtu0" not in sim_icssm.cores
+    arm(sim_icssm, 7, 0)
+    arm(sim_icssm, 8, 1)
+    sim_icssm.raise_intc_event(7)
+    sim_icssm.raise_intc_event(8)
+    assert r31(sim_icssm, "pru0") >> 30 == 0b11
+    assert r31(sim_icssm, "pru1") >> 30 == 0b11
+
+
+def test_icssm_iep_compare_reaches_r31(sim_icssm):
+    arm(sim_icssm, 7, 0)
+    w32(sim_icssm, IEP + 0x78, 50)
+    w32(sim_icssm, IEP + 0x70, 1 << 1)
+    w32(sim_icssm, IEP + 0x00, 0x551)
+    sim_icssm.load("pru0", "\n".join(["nop"] * 40) + "\nhalt")
+    for _ in range(40):
+        sim_icssm.step("pru0")
+    assert r31(sim_icssm) & (1 << 30)
+
+
+def test_hard_reset_clears_intc(sim):
+    arm(sim, 7, 0)
+    sim.raise_intc_event(7)
+    assert r31(sim) >> 30
+    sim.hard_reset()
+    assert r31(sim) >> 30 == 0
+    assert r32(sim, INTC + 0x10) == 0
+
+
+def test_step_back_snapshot_restores_intc_and_sleep_state(sim):
+    from ui import server as ui_server
+    _sleeper(sim)
+    old = ui_server.sim
+    ui_server.sim = sim
+    try:
+        for _ in range(2):
+            sim.step("pru0")
+        snap = ui_server._snapshot("pru0")          # before SLP: awake
+        for _ in range(3):
+            sim.step("pru0")
+        assert sim.cores["pru0"].sleeping
+        w32(sim, PRU0_WAKEUP_EN, 0x55)
+        w32(sim, INTC + 0x2C, 7)                    # disable event 7 after the snapshot
+        sim.intc.raise_event(12)
+        ui_server._restore("pru0", snap)
+    finally:
+        ui_server.sim = old
+    assert not sim.cores["pru0"].sleeping
+    assert sim.cores["pru0"].wakeup_en == 1 << 30
+    assert r32(sim, INTC + 0x300) == 1 << 7         # event 7 enable is back
+    assert r32(sim, INTC + 0x200) == 0              # event 12 raised later is gone
+
+
+def test_mcp_tools_raise_clear_and_observe_hosts(sim_config):
+    from mcp_server.server import PRUSimulatorMCP
+    mcp = PRUSimulatorMCP(config_path=sim_config(pru_clock_mhz=200))
+    sim = mcp.sim
+    arm(sim, 40, 5)
+    assert mcp.pru_intc_raise_event(event=40) == {"ok": True, "event": 40}
+    state = mcp.pru_intc_state()
+    assert state["hosts"][5] == 1 and state["r31"]["pru0"] == 0
+    mcp.pru_intc_clear_event(event=40)
+    assert mcp.pru_intc_state()["hosts"][5] == 0
+    with pytest.raises(ValueError):
+        mcp.pru_intc_raise_event(event=160)
+    assert mcp.pru_step("pru0")["sleeping"] is False
+
+# ---------------------------------------------------------------------------
+# Event sources and bus/mode corner cases
+# ---------------------------------------------------------------------------
+
+def test_iep_capture_raises_event_7(sim):
+    arm(sim, event=7, host=0)
+    sim.iep.cap_cfg |= 1                             # enable capture slot 0
+    assert r31(sim) & (1 << 30) == 0
+    sim.iep.capture_event(0)
+    assert sim.iep.cap_valid(0)
+    assert r31(sim) & (1 << 30)
+
+
+def test_iep_tick_path_compare_raises_event_7(sim):
+    arm(sim, event=7, host=0)
+    sim.iep.compare[0] = 3
+    w32(sim, IEP + 0x70, 1 << 1)                     # CMP_CFG: CMP0 enabled
+    w32(sim, IEP + 0x00, 0x111)                      # CNT_ENABLE, DEFAULT_INC 1
+    for _ in range(2):
+        sim.iep.tick()
+    assert r31(sim) & (1 << 30) == 0
+    sim.iep.tick()                                   # count reaches 3
+    assert sim.iep.cmp_status & 1
+    assert r31(sim) & (1 << 30)
+
+
+def test_intc_byte_and_halfword_writes_keep_other_bytes(sim):
+    w32(sim, INTC + 0x400, 0x04030201)               # CH_MAP_REG0, four 5-bit fields
+    sim.memory.write(INTC + 0x401, bytes([0x07]))    # sb to byte 1 only
+    assert r32(sim, INTC + 0x400) == 0x04030701
+    sim.memory.write(INTC + 0x402, (0x0A09).to_bytes(2, "little"))   # sh to upper half
+    assert r32(sim, INTC + 0x400) == 0x0A090701
+
+
+def test_core_reset_clears_wakeup_en(sim):
+    core = sim.cores["pru0"]
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)
+    assert core.wakeup_en == 1 << 30
+    core.reset()
+    assert core.wakeup_en == 0
+
+
+def test_r31_intc_bits_visible_in_perif_and_sd_modes(sim):
+    arm(sim, event=7, host=0)
+    sim.raise_intc_event(7)
+    port = sim.cores["pru0"].io_port
+    assert r31(sim) & (1 << 30)                      # GPI mode
+    port.perif.enabled = True
+    assert r31(sim) & (1 << 30)                      # peripheral mode
+    port.perif.enabled = False
+    port.sd_filter.sd_en = True
+    assert r31(sim) & (1 << 30)                      # sigma-delta mode

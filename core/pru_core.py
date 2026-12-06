@@ -134,6 +134,11 @@ class PRUCore:
         self.vbus_memory: MemoryBus = vbus_memory if vbus_memory is not None else MemoryBus()
         self.pc: int = 0
         self.halted: bool = False
+        # SLP: the core stops issuing instructions until an R31 status input
+        # enabled in PRU_WAKEUP_EN asserts (SPRUIM2J Table 14-10066, offset
+        # 0x8 of the core's CTRL block). Unlike HALT this is not permanent.
+        self.sleeping: bool = False
+        self.wakeup_en: int = 0
         self.fault: dict | None = None
         self.instructions: list[Instruction] = []
         self.loop_state: LoopState | None = None
@@ -233,6 +238,8 @@ class PRUCore:
             self.reset_observer()
         self.pc = 0
         self.halted = False
+        self.sleeping = False
+        self.wakeup_en = 0
         self.fault = None
         self.loop_state = None
         for acc in self.accelerators.values():
@@ -266,6 +273,17 @@ class PRUCore:
         # Pre-tick: advance UART frame generator before instruction reads R31
         if self.io_port.uart_generator is not None:
             self.io_port.uart_generator.tick(self.counters.cycles)
+
+        if self.sleeping:
+            # SLP: wake when an R31 status input enabled in PRU_WAKEUP_EN is
+            # asserted (SPRUIM2J Table 14-10066: WAKEUP_EN is ANDed with the
+            # R31 status inputs).  Otherwise one idle cycle passes and no
+            # instruction issues or retires.
+            if self.io_port.read_r31() & self.wakeup_en:
+                self.sleeping = False
+            else:
+                self._advance_idle_cycle()
+                return
 
 
         # The MAC samples R28/R29 one instruction late (silicon, upstream #58).
@@ -643,7 +661,12 @@ class PRUCore:
             self.halted = True
 
         elif op == "SLP":
-            self.halted = True
+            # Sleep, then resume at the next instruction on a wake event
+            # (upstream #132).  SLP itself retires; the sleep cycles do not.
+            # The SLP immediate (0/1) selects whether the PRU is also disabled
+            # on wake in silicon; the TRM text gives no further detail, so both
+            # forms sleep until woken.
+            self.sleeping = True
 
         elif op == "ZERO":
             # ZERO &reg, length  (length in bytes)
@@ -764,7 +787,8 @@ class PRUCore:
             io_port.advance_devices(1)
         else:
             io_port._device_cycle += 1
-        self.task_ring.tick(1)
+        if self.task_ring is not None:
+            self.task_ring.tick(1)
         if self.cycle_observer is not None:
             self.cycle_observer(1)
 
@@ -773,6 +797,8 @@ class PRUCore:
         steps = 0
         while steps < max_steps:
             running = not self.halted and self.pc < len(self.instructions)
+            if running and self.sleeping and not self.wakeup_en:
+                break        # nothing is enabled to wake it: asleep for good
             if not running and not (self.task_ring is not None and self.task_ring.busy):
                 break
             if self.pc in self.breakpoints:

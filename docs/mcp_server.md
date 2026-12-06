@@ -68,6 +68,9 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 | `pru_io` | `core="pru0"` | `{gpo_pins: [int×20], gpi_pins: [int×20]}` | I/O pin state |
 | `pru_set_input` | `core="pru0"`, `pin: int`, `value: bool` | `{ok}` | Drive a GPI pin |
 | `pru_reset` | `core="pru0"` | `{ok}` | Reset core (PC=0, regs=0) |
+| `pru_intc_raise_event` | `event: int` | `{ok, event}` | Pulse a local INTC system event (7 = IEP, 16-31 = PRU events); ValueError if out of range for the target |
+| `pru_intc_clear_event` | `event: int` | `{ok, event}` | Clear an INTC event's raw status |
+| `pru_intc_state` | — | `{hosts: [0/1...], r31: {core: bits}, events, channels}` | Host interrupt outputs (hosts 2.. leave the ICSS) and R31 bits 30/31 per core |
 | `pru_breakpoint` | `core="pru0"`, `address: int` | `{id}` | Add a breakpoint |
 | `pru_status` | — | `{cores: {name: {pc, cycles, halted}}}` | Snapshot all cores |
 | `pru_run_until_multicore` | `lead="pru0"`, `follow="pru1"`, `condition="halt"`, `condition_core=""`, `max_steps=10000`, `guard_ns=0.0` | `{success, reason, lead_steps, breakpoint_core?, lead, follow}` | Run two time-paced cores until a condition (same grammar as `pru_run_until`, read on `condition_core`, default lead; `halt` = that core halted), a breakpoint on either core, or `max_steps` lead steps |

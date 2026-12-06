@@ -20,6 +20,17 @@ ICSSM is not a V3 instruction-set restriction.
 | AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
 | AM263x | V4 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
 
+The same profile carries the local INTC sizes (`intc_events`, `intc_channels`,
+`intc_hosts`):
+
+| Target family | System events | Channels | Host interrupts | R31 host wiring | Source |
+|---|---|---|---|---|---|
+| ICSSG (AM243x, AM64x) | 160 (0-63 internal, 64-159 external) | 20 | 20 | hosts 0/1 -> R31 bits 30/31 of PRU0/PRU1; hosts 10/11 -> the same bits of RTU_PRU0/1 | SPRUIM2J 6.4.7, 6.4.7.1 |
+| ICSSM (AM261x, AM263x, AM62x) | 64 | 10 | 10 | hosts 0/1 -> R31 bits 30/31 of PRU0/PRU1 (no RTU) | SPRUJB6B 7.3.7, 7.3.7.1 |
+
+AM263x and AM62x take the ICSSM INTC sizes by the same equivalence as the rest
+of this table; no AM263x or AM62x TRM was reviewed.
+
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
 PWM. No PWM peripheral is implemented by this change.
 
@@ -95,3 +106,53 @@ latency handling needed by the existing MAC model; it is outside this change.
 AM263x reserved C10 (#79), constant-table fallback rules, V3 ISA enforcement,
 new accelerator/peripheral implementations and hardware validation are outside
 this change. In particular C10 is unchanged pending AM263x silicon evidence.
+
+## Local INTC, R31 host interrupts and SLP
+
+`sim.intc` (`perif/intc.py`) models the PRU-ICSS local interrupt controller at
+C0 (`0x00020000`). Blocks publish through one interface and need no INTC
+internals:
+
+```python
+sim.intc.raise_event(n)   # pulse system event n (sets its raw status bit)
+sim.intc.clear_event(n)   # clear it
+```
+
+Modelled registers (SPRUIM2J Table 14-10471, offsets from the INTC base):
+GLOBAL_ENABLE_HINT `0x10`; STATUS_SET/CLR_INDEX `0x20`/`0x24`;
+ENABLE_SET/CLR_INDEX `0x28`/`0x2C`; HINT_ENABLE_SET/CLR_INDEX `0x34`/`0x38`;
+GLB_PRI_INTR `0x80`; RAW_STATUS_REG0-4 `0x200` (W1S); ENA_STATUS_REG0-4 `0x280`
+(enabled status, write 1 clears); ENABLE_REG0-4 `0x300` (W1S);
+ENABLE_CLR_REG0-4 `0x380` (W1C); CH_MAP_REG `0x400`; HINT_MAP_REG `0x800`;
+PRI_HINT_REGj `0x900`; POLARITY `0xD00` and TYPE `0xD80` (stored only);
+ENABLE_HINT_REG0 `0x1500`. Not modelled: nesting (GLB_NEST_LEVEL, NEST_LEVEL_REGj,
+CONTROL.NEST_MODE), priority hold, REVISION, the debug interrupt path.
+
+A host interrupt output is active when GLOBAL_ENABLE_HINT.ENABLE_HINT_ANY is set,
+its host enable is set, and an event enabled in ENABLE_REG with raw status set
+maps through CH_MAP and HINT_MAP to it. Channel and host maps reset to 0, as in
+the TRM register descriptions. Lower channel wins, then lower event number
+(6.4.7.1.2.3.2). The TRM does not say whether PRI_HINT_j/GLB_PRI_INTR depend on
+the host or global enable; the model derives them from enabled status only.
+
+R31 bits 30/31 show host interrupts 0/1 on every PRU read (10/11 on ICSSG RTU
+cores), live each cycle. An R31 write with bit 5 (`vec_valid`) set pulses system
+event `16 + R31[3:0]` (SPRUIM2J Table 6-67, `pr<k>_pru_mst_intr[x]`).
+
+Event publishers so far: IEP compare hit and capture -> event 7
+(`pr<n>_iep_tim_cap_cmp_pend`, Table 6-113) and R31 PRU events 16-31. MII_RT,
+ECAP and UART do not publish yet; they use `sim.intc.raise_event`. Harness/MCP
+entries: `Simulator.raise_intc_event`/`clear_intc_event`/`intc_host_state` and
+`pru_intc_raise_event`/`pru_intc_clear_event`/`pru_intc_state`. The host
+interrupt outputs 2.. (those that leave the ICSS) appear in `intc_host_state()["hosts"]`.
+
+**SLP** (upstream #132) no longer halts: the core stops issuing instructions
+without counting them as executed (idle cycles still advance the clocks) and
+resumes at the next instruction when `R31 & PRU_WAKEUP_EN` is non-zero.
+PRU_WAKEUP_EN is at the core's CTRL block + `0x8` (SPRUIM2J Table 14-10066, PRU0
+`0x22008`). SPRUJB6B's text does not list this register; the same offset is
+assumed on ICSSM (same PRU core). `HALT` stays permanent. `PRUCore.run()` stops
+at an SLP whose WAKEUP_EN is 0, since nothing can wake the core. The SLP
+immediate (0/1) is accepted but both forms sleep identically; the TRM text gives
+no further detail. The CONTROL.SLEEPING bit and its forced wake are not modelled
+(`core.sleeping` is the harness view).

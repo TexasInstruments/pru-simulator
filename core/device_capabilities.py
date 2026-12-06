@@ -15,6 +15,11 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    # Local INTC sizes. SPRUIM2J 6.4.7: 160 events, 20 channels, 20 hosts.
+    # SPRUJB6B 7.3.7: 64 events, 10 channels, 10 hosts.
+    intc_events: int = 160
+    intc_channels: int = 20
+    intc_hosts: int = 20
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
@@ -31,8 +36,8 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 })
 # icssg_pwm=False on AM261x: SPRUJB6B 7.3.1.2 lists the integrated PWM module
 # as not supported.
-_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
-_ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
+_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True, 160, 20, 20)
+_ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False, 64, 10, 10)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
             # AM62x: copied from AM261x, not verified on hardware
