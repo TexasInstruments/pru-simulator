@@ -149,8 +149,8 @@ class PruControlRegion(MemoryRegion):
 
     CYCLE is at 0x0c (TI PRU Software Support Package, pru_ctrl.h). Per
     SPRUIM2J (ICSSG_PRU_CYCLE) it is writable and does not wrap: a write
-    clears the count on ICSSG targets and AM62x; a count past FFFFFFFFh reads
-    back saturated.
+    clears the count on ICSSG targets, AM62x and AM335x (the last two
+    measured); a count past FFFFFFFFh reads back saturated.
 
     CONTROL.COUNTER_ENABLE (bit 3) gates the count: a write that clears it
     holds CYCLE, and setting it again resumes from the held value. That is
@@ -162,14 +162,15 @@ class PruControlRegion(MemoryRegion):
     A burst reads its words one after another, per_word_latency cycles
     apart, so when a core loads CYCLE as word k of a burst, it reads the
     count k * per_word_latency cycles after the burst's first word (measured
-    on AM62x PRU0, words 1-3; assumed on the other targets, with their own
-    per-word cost). Host reads, and a core's loads of another core's CTRL
-    window, see the addressed core's count as it stands: that core may not
-    be running, and the simulator does not advance it during the burst. The
-    other CONTROL bits are stored but have no effect, and the STALL register
-    is not modelled. The rebase offset, the held count and the gate live in
-    a hidden tail of the storage buffer so that snapshot/restore of the
-    region carries them; an all-zero tail is the reset state.
+    on AM62x and AM335x PRU0, words 1-3; assumed on the other targets, with
+    their own per-word cost). Host reads, and a core's loads of another
+    core's CTRL window, see the addressed core's count as it stands: that
+    core may not be running, and the simulator does not advance it during
+    the burst. The other CONTROL bits are stored but have no effect, and the
+    STALL register is not modelled. The rebase offset, the held count and
+    the gate live in a hidden tail of the storage buffer so that
+    snapshot/restore of the region carries them; an all-zero tail is the
+    reset state.
     """
 
     _CONTROL = 0x00
@@ -376,7 +377,7 @@ class Simulator:
                 "[device] pru1_clock_mhz has been removed: all PRU cores use one "
                 "frequency, set it with pru_clock_mhz")
         iep_clock = dev.get("iep_clock_mhz", IEP_DEFAULT_CLOCK_MHZ)
-        target = dev.get("target", "AM243x").split("#", 1)[0].strip()
+        target = self._device_target(dev)
         self.target: str = target
         self.capabilities = get_device_capabilities(target)
         core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
@@ -698,7 +699,7 @@ class Simulator:
         subdirectory; a preset inside config/ finds it alongside.
         """
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
-        target = self._get_device_config(config_path).get("target", "").strip().lower()
+        target = self._device_target(self._get_device_config(config_path)).lower()
         table = ConstantTable(AM335X_POINTER_BASES if target == "am335x"
                               else POINTER_BASES)
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
@@ -723,6 +724,15 @@ class Simulator:
                         continue
                     table.set(n, int(val, 0))
         return table
+
+    @staticmethod
+    def _device_target(dev: dict) -> str:
+        """The [device] target, without an inline comment; AM243x if unset.
+
+        Core selection, the constants file and the C29-C31 bases all read the
+        target through here, so a commented line selects them consistently.
+        """
+        return dev.get("target", "AM243x").split("#", 1)[0].strip()
 
     def _get_device_config(self, config_path: str) -> dict:
         """Read [device] section from config file."""

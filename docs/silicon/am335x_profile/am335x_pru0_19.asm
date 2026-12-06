@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_cycle_write_clears_then_counter_enable_holds_and_resumes
+; tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x04, 12-2]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -24,78 +24,10 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    ldi32 r27, 0x1000
-    sbbo &r27, r28, 12, 4
+    lbbo &r4, r28, 0x20, 16
     lbbo &r2, r28, 12, 4
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
+    lbbo &r8, r28, 0x04, 12
     lbbo &r3, r28, 12, 4
-    lbbo &r27, r28, 0, 4
-    clr r27, r27, 3
-    sbbo &r27, r28, 0, 4
-    lbbo &r4, r28, 12, 4
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    lbbo &r5, r28, 12, 4
-    set r27, r27, 3
-    sbbo &r27, r28, 0, 4
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    nop
-    lbbo &r6, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00
     sbco &r0, c24, 0xFC, 4

@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_syscfg_read_modify_write_through_c4
+; tests/test_am335x_profile.py::test_am335x_store_cost[middle1-10]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -24,13 +24,12 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    lbco &r2, c4, 4, 4
-    set r2, r2, 4
-    sbco &r2, c4, 4, 4
-    lbco &r3, c4, 4, 4
-    clr r5, r3, 4
-    sbco &r5, c4, 4, 4
-    lbco &r4, c4, 4, 4
+    lbbo &r26, r28, 8, 4
+    ldi r25, 0x100
+    lbbo &r20, r28, 12, 4
+    sbbo &r26, r28, 8, 4
+    sbbo &r26, r28, 8, 4
+    lbbo &r21, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00
     sbco &r0, c24, 0xFC, 4

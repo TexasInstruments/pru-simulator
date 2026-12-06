@@ -6,6 +6,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_cfg_costs"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -45,6 +49,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_cfg_costs"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -86,6 +94,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_constant_table_register_cost[ctbir0-store]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -126,6 +138,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_constant_table_register_cost[ctppr0-read]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -165,6 +181,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_constant_table_register_cost[ctppr0-store-x2]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -207,6 +227,10 @@
    "tests/test_am335x_profile.py::test_am335x_constant_table_register_cost[ctppr0-store]",
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[sbbo &r6, r28, 0x28, 4-3]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -247,6 +271,11 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0, 16-10]"
   ],
+  "timing": [
+   11,
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -259,7 +288,7 @@
    8,
    0,
    0,
-   16,
+   22,
    0,
    0,
    0,
@@ -287,6 +316,11 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0, 32-18]"
   ],
+  "timing": [
+   11,
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -299,7 +333,7 @@
    8,
    0,
    0,
-   16,
+   22,
    0,
    0,
    0,
@@ -326,6 +360,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0, 8-6]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -367,6 +405,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0x20, 12-8]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -406,6 +448,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0x20, 16-10]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -447,6 +493,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0x20, 4-4]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -486,6 +536,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8, r28, 0x20, 8-6]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -527,6 +581,11 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[lbbo &r8.w0, r28, 0x0c, 2-4]"
   ],
+  "timing": [
+   8,
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -566,6 +625,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[sbbo &r4, r28, 0x20, 16-9]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -607,6 +670,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[sbbo &r5, r28, 0x24, 12-7]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -647,6 +714,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ctrl_burst_cost[sbbo &r6, r28, 0x28, 8-5]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -685,7 +756,236 @@
   "target": "AM335x",
   "core": "pru0",
   "tests": [
+   "tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0, 16-3]"
+  ],
+  "timing": [
+   2,
+   3,
+   11
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   26,
+   0,
+   0,
+   0,
+   0,
+   8,
+   0,
+   0,
+   22,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_18",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0, 32-3]"
+  ],
+  "timing": [
+   2,
+   3,
+   11
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   34,
+   0,
+   0,
+   0,
+   0,
+   8,
+   0,
+   0,
+   22,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_19",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x04, 12-2]"
+  ],
+  "timing": [
+   2,
+   3,
+   10
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   24,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   20,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_20",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x08, 8-1]"
+  ],
+  "timing": [
+   2,
+   3,
+   9
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   22,
+   0,
+   0,
+   0,
+   0,
+   0,
+   18,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_21",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x0c, 4-0]"
+  ],
+  "timing": [
+   2,
+   3,
+   8
+  ],
+  "sim": [
+   0,
+   0,
+   12,
+   20,
+   0,
+   0,
+   0,
+   0,
+   16,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_22",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
    "tests/test_am335x_profile.py::test_am335x_cycle_read_cost[middle0-4]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -721,11 +1021,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_18",
+  "name": "am335x_pru0_23",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_cycle_read_cost[middle1-7]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -761,11 +1065,18 @@
   ]
  },
  {
-  "name": "am335x_pru0_19",
+  "name": "am335x_pru0_24",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_cycle_write_clears_then_counter_enable_holds_and_resumes"
+  ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6
   ],
   "sim": [
    0,
@@ -801,11 +1112,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_20",
+  "name": "am335x_pru0_25",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ddr_read_isolated[32-59]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -841,11 +1156,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_21",
+  "name": "am335x_pru0_26",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ddr_read_isolated[4-52]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -881,11 +1200,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_22",
+  "name": "am335x_pru0_27",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_ddr_read_isolated[64-67]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -921,11 +1244,19 @@
   ]
  },
  {
-  "name": "am335x_pru0_23",
+  "name": "am335x_pru0_28",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_gate_edges_and_partial_writes[pru0]"
+  ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
   ],
   "sim": [
    0,
@@ -961,11 +1292,19 @@
   ]
  },
  {
-  "name": "am335x_pru1_24",
+  "name": "am335x_pru1_29",
   "target": "AM335x",
   "core": "pru1",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_gate_edges_and_partial_writes[pru1]"
+  ],
+  "timing": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
   ],
   "sim": [
    0,
@@ -1001,12 +1340,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_25",
+  "name": "am335x_pru0_30",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_has_no_crc_and_id_1_reads_zero"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1033,206 +1373,6 @@
    0,
    0,
    0,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_26",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[other-dram-lbbo &r2, r24, 0, 32-14]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   4,
-   18,
-   0,
-   0,
-   8448,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_27",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[other-dram-lbbo &r2, r24, 0, 4-7]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   4,
-   11,
-   0,
-   0,
-   8448,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_28",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 16-10]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   4,
-   14,
-   0,
-   0,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_29",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 32-14]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   4,
-   18,
-   0,
-   0,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_30",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 4-7]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   4,
-   11,
-   0,
-   0,
-   256,
    0,
    0,
    8,
@@ -1245,7 +1385,231 @@
   "target": "AM335x",
   "core": "pru0",
   "tests": [
+   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[other-dram-lbbo &r2, r24, 0, 32-14]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   18,
+   0,
+   0,
+   8448,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_32",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[other-dram-lbbo &r2, r24, 0, 4-7]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   11,
+   0,
+   0,
+   8448,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_33",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 16-10]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   14,
+   0,
+   0,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_34",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 32-14]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   18,
+   0,
+   0,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_35",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 4-7]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   4,
+   11,
+   0,
+   0,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_36",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 64-22]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1281,11 +1645,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_32",
+  "name": "am335x_pru0_37",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-sbbo &r2, r24, 0, 32-13]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1321,11 +1689,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_33",
+  "name": "am335x_pru0_38",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-lbbo &r2, r24, 0, 16-10]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1361,11 +1733,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_34",
+  "name": "am335x_pru0_39",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-lbbo &r2, r24, 0, 32-14]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1401,11 +1777,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_35",
+  "name": "am335x_pru0_40",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-lbbo &r2, r24, 0, 4-7]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1441,11 +1821,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_36",
+  "name": "am335x_pru0_41",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-lbbo &r2, r24, 0, 64-22]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1481,11 +1865,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_37",
+  "name": "am335x_pru0_42",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-sbbo &r2, r24, 0, 32-13]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1521,12 +1909,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_38",
+  "name": "am335x_pru0_43",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_mac_multiply"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1561,12 +1950,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_39",
+  "name": "am335x_pru0_44",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_scratchpad_banks[10]"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1601,12 +1991,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_40",
+  "name": "am335x_pru0_45",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_scratchpad_banks[11]"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1641,12 +2032,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_41",
+  "name": "am335x_pru0_46",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_scratchpad_banks[12]"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1681,11 +2073,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_42",
+  "name": "am335x_pru0_47",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle0-7]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1721,11 +2117,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_43",
+  "name": "am335x_pru0_48",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle1-10]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1761,11 +2161,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_44",
+  "name": "am335x_pru0_49",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle2-13]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1801,11 +2205,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_45",
+  "name": "am335x_pru0_50",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle3-11]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1841,11 +2249,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_46",
+  "name": "am335x_pru0_51",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle4-6]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1881,11 +2293,15 @@
   ]
  },
  {
-  "name": "am335x_pru0_47",
+  "name": "am335x_pru0_52",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_store_cost[middle5-8]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -1921,12 +2337,13 @@
   ]
  },
  {
-  "name": "am335x_pru0_48",
+  "name": "am335x_pru0_53",
   "target": "AM335x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_am335x_syscfg_read_modify_write_through_c4"
   ],
+  "timing": [],
   "sim": [
    0,
    0,
@@ -1953,206 +2370,6 @@
    0,
    0,
    0,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_49",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   11,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_50",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   12,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_51",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   13,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_52",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   12,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am335x_pru0_53",
-  "target": "AM335x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   11,
-   0,
-   65536,
-   256,
    0,
    0,
    8,
@@ -2167,6 +2384,10 @@
   "tests": [
    "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
   ],
+  "timing": [
+   20,
+   21
+  ],
   "sim": [
    0,
    0,
@@ -2189,7 +2410,7 @@
    0,
    0,
    5,
-   13,
+   11,
    0,
    65536,
    256,
@@ -2206,6 +2427,10 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -2247,165 +2472,9 @@
   "tests": [
    "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
   ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   14,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am62x_pru0_57",
-  "target": "AM62x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   11,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am62x_pru0_58",
-  "target": "AM62x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   12,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am62x_pru0_59",
-  "target": "AM62x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
-  ],
-  "sim": [
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   0,
-   5,
-   14,
-   0,
-   65536,
-   256,
-   0,
-   0,
-   8,
-   139264,
-   0
-  ]
- },
- {
-  "name": "am62x_pru0_60",
-  "target": "AM62x",
-  "core": "pru0",
-  "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -2441,11 +2510,59 @@
   ]
  },
  {
-  "name": "am62x_pru0_61",
-  "target": "AM62x",
+  "name": "am335x_pru0_57",
+  "target": "AM335x",
   "core": "pru0",
   "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   12,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_58",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -2481,11 +2598,103 @@
   ]
  },
  {
-  "name": "am62x_pru0_62",
-  "target": "AM62x",
+  "name": "am335x_pru0_59",
+  "target": "AM335x",
   "core": "pru0",
   "tests": [
-   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   13,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_60",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   12,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am335x_pru0_61",
+  "target": "AM335x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am335x]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -2521,11 +2730,59 @@
   ]
  },
  {
+  "name": "am62x_pru0_62",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   11,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
   "name": "am62x_pru0_63",
   "target": "AM62x",
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,
@@ -2566,6 +2823,230 @@
   "core": "pru0",
   "tests": [
    "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   14,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_65",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   13,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_66",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   11,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_67",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   14,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_68",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
+  ],
+  "sim": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   5,
+   12,
+   0,
+   65536,
+   256,
+   0,
+   0,
+   8,
+   139264,
+   0
+  ]
+ },
+ {
+  "name": "am62x_pru0_69",
+  "target": "AM62x",
+  "core": "pru0",
+  "tests": [
+   "tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]"
+  ],
+  "timing": [
+   20,
+   21
   ],
   "sim": [
    0,

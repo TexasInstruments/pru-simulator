@@ -1,11 +1,16 @@
-am335x_pru0_21 test_am335x_ddr_read_isolated[4-52]: VARIES
+am335x_pru0_25 test_am335x_ddr_read_isolated[32-59]: VARIES
     r20: sim 10  silicon 10
-    r21: sim 62  silicon 62
-    run1 differs at [21]
+    r21: sim 69  silicon 69
+    run1 differs at ['r21']
     run2 differs at []
-am335x_pru0_22 test_am335x_ddr_read_isolated[64-67]: VARIES
+am335x_pru0_26 test_am335x_ddr_read_isolated[4-52]: VARIES
+    r20: sim 10  silicon 10
+    r21: sim 62  silicon 63   <--
+    run1 differs at ['r21']
+    run2 differs at ['r21']
+am335x_pru0_27 test_am335x_ddr_read_isolated[64-67]: VARIES
     r20: sim 10  silicon 10
     r21: sim 77  silicon 77
-    run1 differs at [21]
-    run2 differs at [21]
-docs/silicon/am335x_profile/results.jsonl: 63/65 cases: every CYCLE read identical and stable; 0/65 identical in all 30 registers
+    run1 differs at ['r21']
+    run2 differs at []
+docs/silicon/am335x_profile/results.jsonl: 67/70 cases: every CYCLE read identical and stable; 0/70 identical in all 30 registers

@@ -196,6 +196,19 @@ def test_am335x_ctrl_burst_cost(access, cost):
     assert _delta([access], ["lbbo &r4, r28, 0x20, 16"]) - 4 == cost
 
 
+# A burst reads its words 2 cycles apart: CYCLE as word k of a load (r8 + k)
+# reads 4 (the r2 CYCLE read) + 2k after r2. PRU0, 3 runs.
+@pytest.mark.parametrize("access,word", [
+    ("lbbo &r8, r28, 0x0c, 4", 0), ("lbbo &r8, r28, 0x08, 8", 1),
+    ("lbbo &r8, r28, 0x04, 12", 2), ("lbbo &r8, r28, 0, 16", 3),
+    ("lbbo &r8, r28, 0, 32", 3),
+])
+def test_am335x_ctrl_burst_samples_cycle_per_word(access, word):
+    r2, cycle = _run("pru0", ["lbbo &r4, r28, 0x20, 16", _read(2), access, _read(3)],
+                     [2, 8 + word])
+    assert cycle - r2 == 4 + 2 * word
+
+
 # ---- memory costs (delta = access cost + the 4-cycle CYCLE read) ------------
 
 @pytest.mark.parametrize("access,delta", [
@@ -265,3 +278,24 @@ def test_am335x_has_no_crc_and_id_1_reads_zero():
     assert sim.cores["pru0"].fault is None
     assert sim.registers("pru0")[2] == 0
     assert 1 in sim.cores["pru0"].unsupported_xfr
+
+
+def test_am335x_commented_target_selects_its_constants(tmp_path):
+    """An inline comment on the target line must not change the constant
+    table: the file and the C29-C31 bases follow the same target as the cores."""
+    import re
+    import shutil
+    text = (ROOT / "config" / "memory_am335x.cfg").read_text()
+    text, n = re.subn(r"(?m)^target\s*=\s*AM335x\s*$", "target = AM335x  # board profile", text)
+    assert n == 1
+    (tmp_path / "memory_am335x.cfg").write_text(text)
+    shutil.copy(ROOT / "config" / "constants_am335x.cfg", tmp_path)
+    stock, commented = Simulator(AM335X), Simulator(str(tmp_path / "memory_am335x.cfg"))
+    assert commented.target == "AM335x"
+    for core in ("pru0", "pru1"):
+        for sim in (stock, commented):
+            sim.ctrl_write(core, 2, 0x00120100)
+            sim.ctrl_write(core, 3, 0x00803000)
+        want = [stock.cores[core].constant_table.resolve(n) for n in range(32)]
+        assert [commented.cores[core].constant_table.resolve(n) for n in range(32)] == want
+        assert want[29:] == [0x49001200, 0x40300000, 0x80008000]

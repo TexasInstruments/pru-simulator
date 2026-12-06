@@ -1,15 +1,5 @@
-; tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 32-14]
-; AM335x PRU0
-
-    .sect   ".resource_table:retain", RW
-    .retain
-    .global ||pru_remoteproc_ResourceTable||
-||pru_remoteproc_ResourceTable||:
-    .bits   1,32
-    .bits   0,32
-    .bits   0,32
-    .bits   0,32
-    .bits   0,32
+; tests/test_am335x_profile.py::test_misaligned_store_cost[am62x]
+; AM62x PRU0
 
     .sect   ".text:main"
     .global ||main||
@@ -24,9 +14,10 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    ldi32 r24, 256
+    ldi r24, 0x100
+    ldi32 r23, 0x10000
     lbbo &r20, r28, 12, 4
-    lbbo &r2, r24, 0, 32
+    sbbo &r2, r23, 2, 8
     lbbo &r21, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00

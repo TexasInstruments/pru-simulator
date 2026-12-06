@@ -81,11 +81,12 @@ the AM62x board above.
 **Board:** a BeagleBone Black, PRU-ICSS at 200 MHz, Linux remoteproc, clpru 2.3.3
 `-v3`, 3 runs per program. Build with `build_cases.sh am335x`.
 
-**Result:** 63 of 65 programs match, with every CYCLE read identical to the
-simulator and across runs. The other two are isolated DDR reads, which vary by a
-few cycles from run to run. `ddr_isolated_10_runs.jsonl` has 10 more runs of
-each of the three DDR programs. The model uses the commonest cost: 48 / 55 / 63
-for 4 / 32 / 64 B.
+**Result:** 67 of 70 programs match, with every CYCLE read identical to the
+simulator and across runs; that includes CYCLE read as word 1, 2 or 3 of a burst,
+2 cycles per word as on AM62x. The other three are the isolated DDR reads, which
+vary by a few cycles from run to run, so `compare.py` exits 1 on this set.
+`ddr_isolated_10_runs.jsonl` has 10 more runs of each of the three DDR programs.
+The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
 
 **Not run:**
 - The fault tests. They check that unmodelled blocks are left unmapped.

@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_local_ram_costs[shared-lbbo &r2, r24, 0, 64-22]
+; tests/test_am335x_profile.py::test_am335x_local_ram_costs[own-dram-lbbo &r2, r24, 0, 64-22]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -24,7 +24,7 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    ldi32 r24, 65536
+    ldi32 r24, 256
     lbbo &r20, r28, 12, 4
     lbbo &r2, r24, 0, 64
     lbbo &r21, r28, 12, 4

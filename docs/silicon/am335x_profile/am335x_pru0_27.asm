@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_local_ram_costs[other-dram-lbbo &r2, r24, 0, 4-7]
+; tests/test_am335x_profile.py::test_am335x_ddr_read_isolated[64-67]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -24,9 +24,12 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    ldi32 r24, 8448
+    lbco &r26, c4, 4, 4
+    clr r26, r26, 4
+    sbco &r26, c4, 4, 4
+    ldi32 r24, 0x80000000
     lbbo &r20, r28, 12, 4
-    lbbo &r2, r24, 0, 4
+    lbbo &r2, r24, 0, 64
     lbbo &r21, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00

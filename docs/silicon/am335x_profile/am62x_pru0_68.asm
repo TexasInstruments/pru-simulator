@@ -17,7 +17,7 @@
     ldi r24, 0x100
     ldi32 r23, 0x10000
     lbbo &r20, r28, 12, 4
-    sbbo &r2, r24, 0, 4
+    sbbo &r2, r23, 0, 8
     lbbo &r21, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00

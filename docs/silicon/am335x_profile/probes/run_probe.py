@@ -5,7 +5,8 @@
 
 The probe stores NWORDS words at data RAM 0x200 and 0xC0FFEE00 at 0x1F0.
 Both are zeroed before each start. Restores the firmware name; the core is
-left offline.
+left offline. The ELF goes to a firmware file named for this process, created
+only if absent and removed afterwards.
 """
 import json
 import mmap
@@ -17,7 +18,9 @@ import time
 
 with open("/proc/device-tree/compatible", "rb") as f:
     assert b"am33xx" in f.read(), "AM335x only"
-PRUSS, NAME, FW = 0x4A300000, "4a334000.pru", "pru-sim-probe.out"
+PRUSS, NAME = 0x4A300000, "4a334000.pru"
+FW = f"pru-sim-probe-{os.getpid()}.out"
+FW_PATH = "/lib/firmware/" + FW
 elf, runs, nwords = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 rp = next(f"/sys/class/remoteproc/{d}" for d in os.listdir("/sys/class/remoteproc")
           if open(f"/sys/class/remoteproc/{d}/name").read().strip() == NAME)
@@ -29,11 +32,13 @@ def setstate(s):
 
 
 orig = open(rp + "/firmware").read().strip()
-shutil.copy(elf, "/lib/firmware/" + FW)
-fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
-m = mmap.mmap(fd, 0x2000, offset=PRUSS)
+os.close(os.open(FW_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+fd = m = None
 out = []
 try:
+    shutil.copyfile(elf, FW_PATH)
+    fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+    m = mmap.mmap(fd, 0x2000, offset=PRUSS)
     if open(rp + "/state").read().strip() == "running":
         setstate("stop")
     with open(rp + "/firmware", "w") as f:
@@ -52,7 +57,9 @@ finally:
         setstate("stop")
     with open(rp + "/firmware", "w") as f:
         f.write(orig)
-    os.remove("/lib/firmware/" + FW)
-    m.close()
-    os.close(fd)
+    os.remove(FW_PATH)
+    if m is not None:
+        m.close()
+    if fd is not None:
+        os.close(fd)
 print(json.dumps(out))

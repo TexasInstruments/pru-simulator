@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_ddr_read_isolated[32-59]
+; tests/test_am335x_profile.py::test_am335x_ctrl_burst_samples_cycle_per_word[lbbo &r8, r28, 0x08, 8-1]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -24,13 +24,10 @@
     lbbo &r27, r28, 0, 4
     set r27, r27, 3
     sbbo &r27, r28, 0, 4
-    lbco &r26, c4, 4, 4
-    clr r26, r26, 4
-    sbco &r26, c4, 4, 4
-    ldi32 r24, 0x80000000
-    lbbo &r20, r28, 12, 4
-    lbbo &r2, r24, 0, 32
-    lbbo &r21, r28, 12, 4
+    lbbo &r4, r28, 0x20, 16
+    lbbo &r2, r28, 12, 4
+    lbbo &r8, r28, 0x08, 8
+    lbbo &r3, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00
     sbco &r0, c24, 0xFC, 4
