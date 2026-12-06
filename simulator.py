@@ -30,6 +30,7 @@ from perif.peripheral_interface import PeripheralInterface
 from perif.perif_registers import PerifRegisters
 from perif.gpcfg import GpcfgRegisters, MUX_PERIF
 from perif.loopback import Loopback
+from perif.icssm_queue_manager import QueueManagerRegion
 
 _GPCFG_INDEX = {"pru0": 0, "pru1": 1}   # rtu0 has no GPCFG GP-mux (TRM)
 _MAX_CATCHUP_STEPS = 1000
@@ -197,6 +198,18 @@ class Simulator:
         if not self.capabilities.rtu:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
+
+        # ICSSM hardware queue manager (MII_RT G_CFG, 0x33000); AM261x/AM263x only.
+        self.icssm_queue_manager = None
+        if self.capabilities.icssm_queue_manager:
+            shared = next((r for r in self.memory.regions
+                           if r.name == "ICSS_SHARED"), None)
+            if shared is not None:
+                qm_strict = dev.get("icssm_queue_manager", "").split("#", 1)[0] \
+                    .strip().lower() == "strict"
+                qm_region = QueueManagerRegion(shared, strict=qm_strict)
+                self.memory.add_region(qm_region)
+                self.icssm_queue_manager = qm_region.qm
 
         # SPRUIM2J Table 6-65: these fixed entries depend on the executing
         # core. A shared sidecar cannot provide all four sets of addresses.
