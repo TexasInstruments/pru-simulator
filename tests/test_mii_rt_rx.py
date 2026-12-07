@@ -204,9 +204,10 @@ def test_r31_is_gpio_unless_gpi_mode_is_mii(sim_config):
     assert H.r31(core) == 0
 
 
-def test_firmware_reads_frame_through_r31_with_instructions(sim_config):
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_firmware_reads_frame_through_r31_with_instructions(sim_config, target):
     # Real PRU code: poll BYTE_RDY, store byte, RX_POP8 (write r31.w2 = 1).
-    sim, core = H.make(sim_config)
+    sim, core = H.make(sim_config, target)
     n = 24
     sim.mii_rt.port(0).inject_frame(H.payload(n - 4))
     asm = f"""
