@@ -195,6 +195,7 @@ def test_copy_detach_releases_pins_and_leaves_original_attached():
 
     clone.detach_device(clone.device_bus.devices[0])
 
+    assert not clone.device_bus._lease_owners
     assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
     assert original.cores["pru0"].io_port.gpo_drive_mask == 0b11
     assert len(original.device_bus.devices) == 1
@@ -210,6 +211,38 @@ def test_copy_release_all_core_outputs():
 
     assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
     assert original.cores["pru0"].io_port.gpo_drive_mask == 0b11
+
+
+def test_copy_accepts_a_lease_owner_that_deepcopy_does_not_copy():
+    original = Simulator()
+    original.lease_gpio_outputs("pru0", 0b1, "host", drive_mask=0b1)
+
+    clone = copy.deepcopy(original)
+    clone.device_bus.release_core_outputs("host")
+
+    assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
+    assert original.cores["pru0"].io_port.gpo_drive_mask == 0b1
+
+
+def test_copy_does_not_retick_a_device_when_no_pin_changed():
+    class CountsTicks(DeviceModel):
+        nets = {3: PUSH_PULL}
+        ticks = 0
+
+        def tick(self, cycle, bus):
+            self.ticks += 1
+            return 0, 0
+
+    original = Simulator()
+    original.attach_device("pru0", CountsTicks())
+    clone = copy.deepcopy(original)
+    before = original.device_bus.devices[0].ticks
+
+    for sim in (original, clone):
+        sim.set_gpio_drive_mask("pru0", 0)
+
+    assert original.device_bus.devices[0].ticks == before
+    assert clone.device_bus.devices[0].ticks == before
 
 
 def test_copy_lease_owner_is_not_counted_twice():
@@ -279,6 +312,9 @@ def test_copy_still_owns_its_ssi_emulator_block():
         SSIEmulatorRuntime(clone).load()
 
     clone._scenario_runtime.close()
+    # The clock pin, leased as an input, is an output again in the copy only.
+    assert clone.cores["pru1"].io_port.gpo_drive_mask == 0xFFFFF
+    assert mcp.sim.cores["pru1"].io_port.gpo_drive_mask == 0xFFFFE
     SSIEmulatorRuntime(clone).load()
     with pytest.raises(ValueError, match="another SSI emulator"):
         SSIEmulatorRuntime(mcp.sim).load()
