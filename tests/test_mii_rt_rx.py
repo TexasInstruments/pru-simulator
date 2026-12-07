@@ -679,3 +679,21 @@ def test_l2_byte_swap_swaps_each_byte_pair(sim_config, target):
     for i in range(0, 28, 2):
         want[i], want[i + 1] = want[i + 1], want[i]
     assert img_s[:28] == bytes(want)
+
+
+# --------------------------------------------------------------------------
+# R31 routing across GPI mode changes
+# --------------------------------------------------------------------------
+
+def test_mii_mode_owns_r31_when_sigma_delta_enable_is_still_latched(sim_config):
+    # One GPI mode at a time, selected by GPCFG: an R30[25] left set by earlier
+    # sigma-delta code must not keep R31 away from the receiver.
+    sim, core = H.make(sim_config)
+    sim.gpcfg_write("pru0", 3)                       # sigma-delta mode
+    core.io_port.write_r30(1 << 25)                  # sd_en latched
+    sim.gpcfg_write("pru0", H.GPCFG_MII)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    H.run(core, 100)
+    assert H.r31(core) & H.RX_SOF                    # read path
+    H.cmd(core, H.SOF_CLR)
+    assert not H.r31(core) & H.RX_SOF                # command path

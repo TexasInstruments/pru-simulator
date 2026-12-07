@@ -216,27 +216,28 @@ class IOPort:
     # ------------------------------------------------------------------
 
     def read_r31(self) -> int:
-        """Return R31 value: Peripheral status if perif mode active, else SD
-        status if sd_en active, else GPI masked to 20 bits."""
+        """Return R31 value: Peripheral status or MII RX status if GPCFG selects
+        that mode, else SD status if sd_en active, else GPI masked to 20 bits."""
         if self.perif is not None and self.perif.enabled:
             return self.perif.get_r31_status()
-        if self.sd_filter is not None and self.sd_filter.sd_en:
-            return self.sd_filter.get_r31_status()
+        # Before sd_en: that latch can outlive a GPCFG change to MII mode.
         if self.mii_rx is not None and self.mii_rx.enabled:
             return self.mii_rx.get_r31_status()
+        if self.sd_filter is not None and self.sd_filter.sd_en:
+            return self.sd_filter.get_r31_status()
         return self.gpi & _MASK_20
 
     def write_r31(self, value: int) -> None:
-        """Process R31 write as a Peripheral command (if perif mode active),
-        else as an SD command (if SD mode active)."""
+        """Process R31 write as a Peripheral or MII RX command (if GPCFG selects
+        that mode), else as an SD command (if SD mode active)."""
         if self.perif is not None and self.perif.enabled:
             self.perif.process_r31_command(value)
             return
-        if self.sd_filter is not None and self.sd_filter.sd_en:
-            self.sd_filter.process_r31_command(value)
-            return
         if self.mii_rx is not None and self.mii_rx.enabled:
             self.mii_rx.process_r31_command(value)
+            return
+        if self.sd_filter is not None and self.sd_filter.sd_en:
+            self.sd_filter.process_r31_command(value)
 
     def set_gpi_pin(self, pin: int, value: bool) -> None:
         """Set or clear a single GPI pin (0-19).
