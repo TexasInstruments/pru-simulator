@@ -368,7 +368,10 @@ class RxPath:
             now = self.cycle_time_ns(cycles)
         else:
             now = Fraction(cycles) * 1000 / 200
-        self.port.advance_to(Fraction(now))
+        # Both ports: what passes on the unselected one is gone, so a later
+        # RX_MUX_SEL change cannot replay it (on_port_event drops it here).
+        for port in self.ports:
+            port.advance_to(Fraction(now), self)
 
     # -- snapshots ------------------------------------------------------------------
     def snapshot(self) -> dict:

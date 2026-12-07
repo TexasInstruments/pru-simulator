@@ -1,9 +1,10 @@
 """One MII receive port: a frame injector on the simulator's time base.
 
-A port owns a timeline of byte arrivals built by ``inject_frame`` and delivers
-them, in time order, to the RX paths whose RX_MUX_SEL selects it
-(SPRUIM2J 6.4.11.2.6.3.1, receive multiplexer).  Time is kept in nanoseconds
-as exact Fractions; the cores' cycle counters are converted by the caller.
+A port owns a timeline of byte arrivals built by ``inject_frame``.  Each RX
+path reads that timeline in time order up to its own core's time and keeps the
+bytes only while its RX_MUX_SEL selects the port (SPRUIM2J 6.4.11.2.6.3.1,
+receive multiplexer).  Time is kept in nanoseconds as exact Fractions; the
+cores' cycle counters are converted by the caller.
 """
 
 from __future__ import annotations
@@ -65,8 +66,8 @@ class MiiPort:
         self.sinks: list = []
         self.injected: list[InjectedFrame] = []
         self._events: list[_Event] = []
-        self._cursor = 0
-        self.now_ns = Fraction(0)          # time the port was last advanced to
+        self._cursors: dict = {}           # sink -> events already delivered to it
+        self.now_ns = Fraction(0)          # furthest time any sink has reached
         self._busy_until = Fraction(0)     # end of the last scheduled frame
 
     # -- configuration ------------------------------------------------------
@@ -156,28 +157,30 @@ class MiiPort:
         return frame
 
     # -- time ---------------------------------------------------------------
-    def advance_to(self, now_ns: Fraction) -> None:
-        """Deliver every event whose time (plus the 120 ns R31 sync delay)
-        has been reached.  Time never runs backwards."""
+    def advance_to(self, now_ns: Fraction, sink) -> None:
+        """Deliver to *sink* every event whose time (plus the 120 ns R31 sync
+        delay) *sink* has reached at its time *now_ns*.  Other sinks are not
+        touched: their cores may be behind."""
         if now_ns > self.now_ns:
             self.now_ns = now_ns
-        limit = self.now_ns - SYNC_DELAY_NS
+        limit = now_ns - SYNC_DELAY_NS
         events = self._events
-        while self._cursor < len(events) and events[self._cursor].time_ns <= limit:
-            ev = events[self._cursor]
-            self._cursor += 1
-            for sink in self.sinks:
-                sink.on_port_event(self, ev)
+        i = self._cursors.get(sink, 0)
+        while i < len(events) and events[i].time_ns <= limit:
+            ev = events[i]
+            i += 1
+            self._cursors[sink] = i
+            sink.on_port_event(self, ev)
 
     def rewind(self) -> None:
         """Forget queued frames and return to time zero (core reset)."""
         self._events.clear()
-        self._cursor = 0
+        self._cursors.clear()
         self.injected.clear()
         self.now_ns = Fraction(0)
         self._busy_until = Fraction(0)
 
     @property
     def idle(self) -> bool:
-        """True when every injected frame has been fully delivered."""
-        return self._cursor >= len(self._events)
+        """True when every injected frame has been delivered to every sink."""
+        return all(self._cursors.get(s, 0) >= len(self._events) for s in self.sinks)

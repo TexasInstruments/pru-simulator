@@ -697,3 +697,44 @@ def test_mii_mode_owns_r31_when_sigma_delta_enable_is_still_latched(sim_config):
     assert H.r31(core) & H.RX_SOF                    # read path
     H.cmd(core, H.SOF_CLR)
     assert not H.r31(core) & H.RX_SOF                # command path
+
+
+# --------------------------------------------------------------------------
+# Each receiver sees the wire on its own core's time
+# --------------------------------------------------------------------------
+
+def add_pru1(sim, rxcfg=H.RX_ENABLE | H.CUT_PRE):
+    """Configure PRU1 on an existing simulator (port 0 unless MUX_SEL is set)."""
+    core = sim.cores["pru1"]
+    assert core.load_asm(H.SPIN) == []
+    core.reset()
+    sim.gpcfg_write("pru1", H.GPCFG_MII)
+    H.write_word(sim, H.MII_RT_CFG + 4, rxcfg)
+    return core
+
+
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_lagging_core_does_not_see_bytes_from_its_future(sim_config, target):
+    sim, pru0 = H.make(sim_config, target)
+    pru1 = add_pru1(sim)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    H.run(pru0, 3000)                                # only PRU0 moves in time
+    assert H.r31(pru0) & H.RX_SOF
+    assert H.r31(pru1) == 0
+    assert 47 not in sim.intc.raised                 # PRU1_RX_SOF
+    data, _ = H.collect_r31(pru1, limit=20_000)      # arrives on PRU1's time
+    assert data[:60] == H.payload(60)
+
+
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_mux_switch_does_not_replay_a_frame_that_already_passed(sim_config, target):
+    sim, core = H.make(sim_config, target)
+    sim.mii_rt.port(1).inject_frame(b"\x02" * 60)
+    H.run(core, 3000)                                # passes while port 0 is selected
+    H.write_word(sim, H.MII_RT_CFG, H.RX_ENABLE | H.CUT_PRE | H.MUX_SEL)
+    H.run(core, 100)
+    assert H.r31(core) == 0
+    assert 35 not in sim.intc.raised                 # PRU0_RX_SOF
+    sim.mii_rt.port(1).inject_frame(b"\x03" * 60)
+    data, _ = H.collect_r31(core, limit=20_000)
+    assert data[:60] == b"\x03" * 60
