@@ -368,6 +368,10 @@ class RxPath:
                     for _ in range(n):
                         if self.l1:
                             self.l1.popleft()
+        # This runs after every instruction: no time conversion on an idle wire.
+        port0, port1 = self.ports
+        if not (port0.has_pending(self) or port1.has_pending(self)):
+            return
         # Both ports: what passes on the unselected one is gone, so a later
         # RX_MUX_SEL change cannot replay it (on_port_event drops it here).
         now = self.time_ns()

@@ -67,7 +67,6 @@ class MiiPort:
         self.injected: list[InjectedFrame] = []
         self._events: list[_Event] = []
         self._cursors: dict = {}           # sink -> events already delivered to it
-        self.now_ns = Fraction(0)          # furthest time any sink has reached
         self._busy_until = Fraction(0)     # end of the last scheduled frame
 
     # -- configuration ------------------------------------------------------
@@ -76,6 +75,11 @@ class MiiPort:
         if mbps not in BYTE_NS:
             raise ValueError(f"unsupported link speed {mbps}; use 10, 100 or 1000")
         self.speed = mbps
+
+    @property
+    def now_ns(self) -> Fraction:
+        """The furthest time any sink has reached; computed only when asked."""
+        return max((s.time_ns() for s in self.sinks), default=Fraction(0))
 
     @property
     def byte_ns(self) -> Fraction:
@@ -161,8 +165,6 @@ class MiiPort:
         """Deliver to *sink* every event whose time (plus the 120 ns R31 sync
         delay) *sink* has reached at its time *now_ns*.  Other sinks are not
         touched: their cores may be behind."""
-        if now_ns > self.now_ns:
-            self.now_ns = now_ns
         limit = now_ns - SYNC_DELAY_NS
         events = self._events
         i = self._cursors.get(sink, 0)
@@ -171,6 +173,10 @@ class MiiPort:
             i += 1
             self._cursors[sink] = i
             sink.on_port_event(self, ev)
+
+    def has_pending(self, sink) -> bool:
+        """True when some queued event has not reached *sink* yet."""
+        return self._cursors.get(sink, 0) < len(self._events)
 
     def skip_to(self, now_ns: Fraction, sink) -> None:
         """Let *sink* miss everything that had reached it by *now_ns*."""
@@ -186,7 +192,6 @@ class MiiPort:
         self._events.clear()
         self._cursors.clear()
         self.injected.clear()
-        self.now_ns = Fraction(0)
         self._busy_until = Fraction(0)
 
     @property

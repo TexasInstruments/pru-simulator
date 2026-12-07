@@ -780,3 +780,19 @@ def test_hard_reset_drops_queued_frames(sim_config):
     H.run(core, 3000)
     assert H.r31(core) == 0
     assert sim.mii_rt.port(0).injected == []
+
+
+# --------------------------------------------------------------------------
+# Cost when the wire is idle
+# --------------------------------------------------------------------------
+
+def test_idle_wire_does_no_time_conversion_per_instruction(sim_config):
+    sim, core = H.make(sim_config)
+    path = sim.mii_rt.rx[0]
+    convert, calls = path.cycle_time_ns, []
+    path.cycle_time_ns = lambda cycles: calls.append(cycles) or convert(cycles)
+    H.run(core, 200)
+    assert calls == []
+    # The port still knows the present: a frame injected now starts now.
+    frame = sim.mii_rt.port(0).inject_frame(H.payload(60))
+    assert frame.start_ns == core.counters.cycles * 5      # 200 MHz
