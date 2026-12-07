@@ -888,3 +888,33 @@ def test_step_back_restores_the_frame_counters(sim_config, monkeypatch):
     assert (path.frames_seen, path.l2_done_count) == (0, 0)
     H.run(core, 200)
     assert path.frames_seen == 1                     # counted once, not twice
+
+
+# --------------------------------------------------------------------------
+# Port idle
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_port_goes_idle_when_only_one_pru_runs(sim_config, target):
+    sim, core = H.make(sim_config, target)
+    port = sim.mii_rt.port(0)
+    assert port.idle
+    port.inject_frame(H.payload(60))
+    assert not port.idle
+    H.run(core, 200)                                 # part way through the frame
+    assert not port.idle
+    H.run(core, 5000)
+    assert port.idle
+
+
+def test_idle_port_still_holds_the_frame_for_a_lagging_receiver(sim_config):
+    sim, pru0 = H.make(sim_config)
+    pru1 = add_pru1(sim)
+    port = sim.mii_rt.port(0)
+    port.inject_frame(H.payload(60))
+    H.run(pru0, 5000)
+    assert port.idle
+    assert port.has_pending(sim.mii_rt.rx[1])
+    data, _ = H.collect_r31(pru1, limit=20_000)
+    assert data[:60] == H.payload(60)
+    assert not port.has_pending(sim.mii_rt.rx[1])

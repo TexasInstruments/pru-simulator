@@ -203,5 +203,11 @@ class MiiPort:
 
     @property
     def idle(self) -> bool:
-        """True when every injected frame has been delivered to every sink."""
-        return all(self._cursors.get(s, 0) >= len(self._events) for s in self.sinks)
+        """True when the wire has gone quiet: the receiver furthest along has
+        been given every queued event.
+
+        A receiver whose core is behind, or is not being run at all, does not
+        hold this False; it still gets those events on its own time (see
+        ``has_pending``).  A port with no sinks is idle.
+        """
+        return not self.sinks or any(not self.has_pending(s) for s in self.sinks)
