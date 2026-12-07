@@ -151,8 +151,12 @@ without counting them as executed (idle cycles still advance the clocks) and
 resumes at the next instruction when `R31 & PRU_WAKEUP_EN` is non-zero.
 PRU_WAKEUP_EN is at the core's CTRL block + `0x8` (SPRUIM2J Table 14-10066, PRU0
 `0x22008`). SPRUJB6B's text does not list this register; the same offset is
-assumed on ICSSM (same PRU core). `HALT` stays permanent. `PRUCore.run()` stops
-at an SLP whose WAKEUP_EN is 0, since nothing can wake the core. The SLP
+assumed on ICSSM (same PRU core). `HALT` stays permanent. `PRUCore.run()`, the
+dashboard Run and the run-until/export tools waiting for a halt stop at an SLP
+the core cannot resume from by itself (`core.asleep_for_good`: WAKEUP_EN is 0, or
+SLP was the last instruction), after any pending task-ring copy has drained.
+Another core can still write PRU_WAKEUP_EN, so multicore runs stop for this only
+when no stepped core can still execute. The SLP
 immediate (0/1) is accepted but both forms sleep identically; the TRM text gives
 no further detail. The CONTROL.SLEEPING bit and its forced wake are not modelled
 (`core.sleeping` is the harness view).

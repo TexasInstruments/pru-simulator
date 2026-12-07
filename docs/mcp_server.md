@@ -62,7 +62,7 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 |------|-----------|---------|-------------|
 | `pru_load` | `source: str`, `core="pru0"` | `{success, errors, line_count}` | Assemble and load source |
 | `pru_step` | `core="pru0"`, `count=1` | `{pc, cycles, halted, instruction_text}` | Execute N instructions |
-| `pru_run_until` | `core="pru0"`, `condition="halt"`, `max_steps=10000` | `{pc, cycles, reason}` | Run to HALT or limit |
+| `pru_run_until` | `core="pru0"`, `condition="halt"`, `max_steps=10000` | `{pc, cycles, reason}` | Run to HALT or limit; with `halt`, reason `sleeping` means the core executed an SLP it cannot resume from by itself (WAKEUP_EN is 0, or SLP was the last instruction) |
 | `pru_registers` | `core="pru0"` | `{r0..r31: hex, carry: bool}` | Read all 32 GPRs + carry |
 | `pru_memory` | `addr: int`, `length: int` | `{hex_dump, ascii}` | Read memory (hex + ASCII) |
 | `pru_io` | `core="pru0"` | `{gpo_pins: [int×20], gpi_pins: [int×20]}` | I/O pin state |
@@ -73,7 +73,7 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 | `pru_intc_state` | — | `{hosts: [0/1...], r31: {core: bits}, events, channels}` | Host interrupt outputs (hosts 2.. leave the ICSS) and R31 bits 30/31 per core |
 | `pru_breakpoint` | `core="pru0"`, `address: int` | `{id}` | Add a breakpoint |
 | `pru_status` | — | `{cores: {name: {pc, cycles, halted}}}` | Snapshot all cores |
-| `pru_run_until_multicore` | `lead="pru0"`, `follow="pru1"`, `condition="halt"`, `condition_core=""`, `max_steps=10000`, `guard_ns=0.0` | `{success, reason, lead_steps, breakpoint_core?, lead, follow}` | Run two time-paced cores until a condition (same grammar as `pru_run_until`, read on `condition_core`, default lead; `halt` = that core halted), a breakpoint on either core, or `max_steps` lead steps |
+| `pru_run_until_multicore` | `lead="pru0"`, `follow="pru1"`, `condition="halt"`, `condition_core=""`, `max_steps=10000`, `guard_ns=0.0` | `{success, reason, lead_steps, breakpoint_core?, lead, follow}` | Run two time-paced cores until a condition (same grammar as `pru_run_until`, read on `condition_core`, default lead; `halt` = that core halted; reason `sleeping` if it cannot resume from an SLP by itself and neither stepped core can still execute), a breakpoint on either core, or `max_steps` lead steps |
 | `pru_disassemble` | `core="pru0"`, `address=-1`, `before=5`, `after=10` | `{core, pc, program_length, instructions: [{address, text, opcode, line, label?, is_pc, breakpoint}]}` | Instructions around `address` (default PC), clamped to the program; works after ELF load |
 | `pru_breakpoint_list` | `core=""` | `{breakpoints: {core: [addr]}}` | List breakpoints (all cores if empty) |
 | `pru_breakpoint_remove` | `core="pru0"`, `address` | `{removed, breakpoints}` | Remove one breakpoint |

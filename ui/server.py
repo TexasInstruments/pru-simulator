@@ -957,7 +957,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 error = None
                 try:
                     steps = 0
-                    while steps < max_steps and not pru.halted and pru.pc < len(pru.instructions):
+                    while (steps < max_steps and not pru.halted and pru.pc < len(pru.instructions)
+                           and not pru.asleep_for_good):
                         pru.step()
                         steps += 1
                         if capture and _capture_due(pru, steps, stride):
@@ -1022,7 +1023,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         partner_bp = [p.pc in p.breakpoints for p in partner_prus]
                         if any(partner_bp):
                             break
-                        if lead_pru.halted or lead_pru.pc >= len(lead_pru.instructions):
+                        # A sleeping core may be armed by one that still runs.
+                        if (lead_pru.halted or lead_pru.pc >= len(lead_pru.instructions)
+                                or not any(p.can_execute for p in [lead_pru, *partner_prus])):
                             break
                 except ValueError as ve:
                     error = {"type": "error", "errors": [str(ve)]}
@@ -1196,7 +1199,8 @@ async def websocket_endpoint(websocket: WebSocket):
                                         if sim.cores[name].pc in sim.cores[name].breakpoints}
                     if _execution_owner is websocket and (breakpoint_cores or any(
                             sim.cores[name].halted or sim.cores[name].pc >= len(sim.cores[name].instructions)
-                            for name in stepped)):
+                            for name in stepped)
+                            or not any(sim.cores[name].can_execute for name in stepped)):
                         _stop_execution()
                 _publish_updates(websocket, captured_cores, breakpoint_cores,
                                  throttle=action in {"run", "run_multicore"} and _execution_owner is websocket)

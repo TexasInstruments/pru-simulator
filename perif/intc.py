@@ -313,6 +313,11 @@ class Intc:
             out.append((word >> ((byte_off & 0x3) * 8)) & 0xFF)
         return bytes(out)
 
+    def _is_set_or_clear(self, offset: int) -> bool:
+        return any(self._reg_span(offset, base, self._words) is not None
+                   for base in (RAW_STATUS_BASE, ENA_STATUS_BASE,
+                                ENABLE_BASE, ENABLE_CLR_BASE))
+
     def write(self, offset: int, data: bytes) -> None:
         words: dict[int, list[int | None]] = {}
         for i, b in enumerate(data):
@@ -320,7 +325,9 @@ class Intc:
             words.setdefault(byte_off & ~0x3, [None] * 4)[byte_off & 0x3] = b
         for w, parts in words.items():
             if any(p is None for p in parts):
-                cur = self.read32(w)
+                # In the set/clear registers a 1 is a command, so unwritten
+                # lanes are 0; the other registers keep their stored bytes.
+                cur = 0 if self._is_set_or_clear(w) else self.read32(w)
                 parts = [p if p is not None else (cur >> (8 * k)) & 0xFF
                          for k, p in enumerate(parts)]
             self.write32(w, parts[0] | parts[1] << 8 | parts[2] << 16 | parts[3] << 24)

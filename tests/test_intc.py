@@ -549,3 +549,222 @@ def test_r31_intc_bits_visible_in_perif_and_sd_modes(sim):
     port.perif.enabled = False
     port.sd_filter.sd_en = True
     assert r31(sim) & (1 << 30)                      # sigma-delta mode
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (PR 135)
+# ---------------------------------------------------------------------------
+
+def test_run_drains_the_task_ring_of_a_sleeping_rtu():
+    from tests.test_task_ring_accelerator import (
+        SETUP_ASM, fill_source_table, make_core, make_memory, ptr)
+    bus = make_memory()
+    fill_source_table(bus)
+    core = make_core(SETUP_ASM + """
+    ldi32 r2, 0x00030009
+    xout 0x72, &r2, 4
+    slp 0
+    halt
+""", bus=bus)
+    core.run(max_steps=1000)
+    assert core.sleeping and not core.halted
+    assert core.task_ring.busy is False
+    assert core.task_ring.wrt_ptr == ptr(2)
+
+
+def test_sleeping_core_wakes_on_sigma_delta_valid(sim):
+    w32(sim, PRU0_WAKEUP_EN, 1 << 28)               # R31[28]: SD data valid
+    sim.load("pru0", "ldi32 r30, 0x02000000\nslp 1\nldi r1, 1\nhalt")   # sd_en
+    for _ in range(3):
+        sim.step("pru0")
+    core = sim.cores["pru0"]
+    assert core.sleeping and not r31(sim) & (1 << 28)
+    sim.step("pru0", 5000)
+    assert core.halted and sim.registers("pru0")[1] == 1
+
+
+@pytest.mark.parametrize("offset,data,left", [
+    (0x380, b"\x01", 0x01010100),
+    (0x382, b"\x01\x00", 0x01000101),
+])
+@pytest.mark.parametrize("base", [0x000, -0x100])    # ENABLE_CLR, ENA_STATUS
+@pytest.mark.parametrize("reg", [0, 1, 4])           # REG0, REG1, last ICSSG one
+def test_partial_write_one_to_clear_touches_only_written_lanes(
+        sim, reg, base, offset, data, left):
+    all_four = 0x01010101                            # bits 0, 8, 16, 24
+    word = 4 * reg
+    w32(sim, INTC + 0x200 + word, all_four)          # raw
+    w32(sim, INTC + 0x300 + word, all_four)          # enable
+    sim.memory.write(INTC + offset + base + word, data)
+    cleared = (0x300 if base == 0 else 0x200) + word
+    kept = (0x200 if base == 0 else 0x300) + word
+    assert r32(sim, INTC + cleared) == left
+    assert r32(sim, INTC + kept) == all_four
+
+
+ASLEEP = "ldi r1, 1\nslp 0\nldi r1, 2\nhalt"        # WAKEUP_EN stays 0
+
+
+def _mcp(sim_config):
+    from mcp_server.server import PRUSimulatorMCP
+    return PRUSimulatorMCP(config_path=sim_config(pru_clock_mhz=200))
+
+
+@pytest.mark.parametrize("source", [ASLEEP, "ldi r1, 1\nslp 0"])
+def test_mcp_run_until_halt_stops_at_a_sleep_with_no_wake(sim_config, source):
+    mcp = _mcp(sim_config)
+    assert mcp.pru_load(source, "pru0")["success"]
+    result = mcp.pru_run_until("pru0", max_steps=500)
+    assert result["reason"] == "sleeping" and result["condition_met"] is False
+    assert result["cycles"] == 2
+
+
+def test_mcp_run_until_cycles_still_counts_sleep_cycles(sim_config):
+    mcp = _mcp(sim_config)
+    mcp.pru_load(ASLEEP, "pru0")
+    assert mcp.pru_run_until("pru0", "cycles>50", max_steps=500)["reason"] == (
+        "condition_met")
+
+
+def test_mcp_run_until_halt_keeps_waiting_when_a_wake_is_enabled(sim_config):
+    mcp = _mcp(sim_config)
+    mcp.pru_load(ASLEEP, "pru0")
+    w32(mcp.sim, PRU0_WAKEUP_EN, 1 << 30)
+    assert mcp.pru_run_until("pru0", max_steps=50)["reason"] == "max_steps"
+
+
+def test_mcp_run_until_halt_stops_when_slp_was_the_last_instruction(sim_config):
+    mcp = _mcp(sim_config)
+    mcp.pru_load("ldi r1, 1\nslp 0", "pru0")
+    w32(mcp.sim, PRU0_WAKEUP_EN, 1 << 30)            # enabled, nothing to resume
+    result = mcp.pru_run_until("pru0", max_steps=50)
+    assert result["reason"] == "sleeping" and result["cycles"] == 2
+
+
+@pytest.mark.parametrize("condition_core", ["pru0", "pru1"])
+def test_mcp_multicore_halt_reports_sleeping(sim_config, condition_core):
+    mcp = _mcp(sim_config)
+    for core in ("pru0", "pru1"):
+        mcp.pru_load("slp 0\nhalt", core)           # asleep for good too
+    mcp.pru_load(ASLEEP, condition_core)
+    result = mcp.pru_run_until_multicore(
+        "pru0", "pru1", condition_core=condition_core, max_steps=500)
+    assert result["reason"] == "sleeping" and result["success"] is False
+    assert result["lead_steps"] < 10
+
+
+def test_mcp_multicore_reports_sleeping_on_the_last_allowed_step(sim_config):
+    mcp = _mcp(sim_config)
+    mcp.pru_load(ASLEEP, "pru0")
+    mcp.pru_load("halt", "pru1")
+    result = mcp.pru_run_until_multicore("pru0", "pru1", max_steps=2)
+    assert result["reason"] == "sleeping" and result["lead_steps"] == 2
+
+
+# One PRU sleeps with R31 bit 30 already asserted; the other enables its wake later.
+ARM_OTHER = """
+    ldi r1, 20
+wait:
+    sub r1, r1, 1
+    qbne wait, r1, 0
+    ldi32 r2, {wakeup_en}
+    ldi32 r3, 0x40000000
+    sbbo &r3, r2, 0, 4
+loop:
+    jmp loop
+"""
+SLEEPER = "slp 0\nldi r1, 7\nhalt"
+
+
+def _load_cross_core_wake(sim, sleeper="pru1"):
+    other = "pru0" if sleeper == "pru1" else "pru1"
+    wakeup_en = {"pru0": PRU0_WAKEUP_EN, "pru1": 0x00024008}[sleeper]
+    arm(sim, 16, 0)
+    sim.raise_intc_event(16)
+    sim.load(other, ARM_OTHER.format(wakeup_en=wakeup_en))
+    sim.load(sleeper, SLEEPER)
+    assert r31(sim, sleeper) & (1 << 30)
+
+
+@pytest.mark.parametrize("lead,follow", [("pru0", "pru1"), ("pru1", "pru0")])
+def test_mcp_multicore_waits_for_another_core_to_arm_the_wake(
+        sim_config, lead, follow):
+    mcp = _mcp(sim_config)
+    _load_cross_core_wake(mcp.sim)
+    result = mcp.pru_run_until_multicore(
+        lead, follow, condition_core="pru1", max_steps=500)
+    assert result["reason"] == "halted" and result["success"] is True
+    assert mcp.sim.registers("pru1")[1] == 7
+
+
+def test_vcd_export_stops_at_a_sleep_with_no_wake(sim, tmp_path):
+    from mcp_server.vcd_export import export_pin_waveform
+    sim.load("pru0", ASLEEP)
+    result = export_pin_waveform(sim, "pru0", str(tmp_path / "w.vcd"), max_steps=500)
+    assert result["stop_reason"] == "sleeping" and result["complete"] is False
+    assert result["steps_executed"] == 2
+
+
+def test_headless_runner_cycle_condition_counts_sleep_cycles(tmp_path):
+    from tests.test_headless_runner import invoke
+    source = tmp_path / "sleep.asm"
+    source.write_text(ASLEEP + "\n", encoding="utf-8")
+    _, payload = invoke("--assembly", source, "--core", "pru0", "--max-steps", 500,
+                        "--until", "cycles>=50")
+    assert payload["reason"] == "condition_met"
+
+
+def test_headless_runner_stops_at_a_sleep_with_no_wake(tmp_path):
+    from tests.test_headless_runner import invoke
+    source = tmp_path / "sleep.asm"
+    source.write_text(ASLEEP + "\n", encoding="utf-8")
+    _, payload = invoke("--assembly", source, "--core", "pru0", "--max-steps", 500)
+    assert payload["reason"] == "condition_unmet"
+    assert payload["state"]["steps"] == 2
+
+
+@pytest.mark.parametrize("action", ["run", "run_multicore"])
+def test_dashboard_run_stops_at_a_sleep_with_no_wake(sim, monkeypatch, action):
+    from fastapi.testclient import TestClient
+    from ui import server as ui_server
+    monkeypatch.setattr(ui_server, "sim", sim)
+    monkeypatch.setattr(ui_server, "_execution_cores",
+                        ["pru0"] if action == "run" else ["pru0", "pru1"])
+    ui_server._clear_history()
+    sim.load("pru0", ASLEEP)
+    sim.load("pru1", "slp 0\nhalt")                 # neither core halts
+    with TestClient(ui_server.app).websocket_connect("/ws") as ws:
+        _dashboard_run(ws, action, "pru0", ["pru1"], 500)
+        assert ui_server._execution_owner is None   # the dashboard stops asking
+    assert sim.cores["pru0"].counters.cycles == 2
+
+
+def _dashboard_run(ws, action, core, partners, max_steps):
+    ws.send_json({"action": "start_execution", "mode": "run", "request_id": 1})
+    ws.send_json({"action": action, "core": core, "partners": partners,
+                  "max_steps": max_steps, "managed": True})
+    ws.send_json({"action": "marker"})              # answered after the run
+    while ws.receive_json().get("tag") != "ws":
+        pass
+
+
+# The dashboard leads with pru0.  Sleeper as lead: one batch must reach the wake.
+# Sleeper as follower: a batch that ends before the wake is enabled must leave the
+# dashboard running.
+@pytest.mark.parametrize("sleeper,max_steps,halts", [
+    ("pru0", 500, True), ("pru1", 5, False)])
+def test_dashboard_multicore_run_waits_for_a_cross_core_wake(
+        sim, monkeypatch, sleeper, max_steps, halts):
+    from fastapi.testclient import TestClient
+    from ui import server as ui_server
+    monkeypatch.setattr(ui_server, "sim", sim)
+    monkeypatch.setattr(ui_server, "_execution_cores", ["pru0", "pru1"])
+    ui_server._clear_history()
+    _load_cross_core_wake(sim, sleeper)
+    with TestClient(ui_server.app).websocket_connect("/ws") as ws:
+        _dashboard_run(ws, "run_multicore", "pru0", ["pru1"], max_steps)
+        if halts:
+            assert sim.cores[sleeper].halted
+        else:
+            assert sim.cores[sleeper].sleeping
+            assert ui_server._execution_owner is not None

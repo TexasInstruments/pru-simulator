@@ -283,6 +283,10 @@ class PRUCore:
                 self.sleeping = False
             else:
                 self._advance_idle_cycle()
+                # The sigma-delta filter keeps sampling while the core sleeps;
+                # its R31 status can be the wake source.
+                if self.io_port.sd_filter is not None:
+                    self.io_port.sd_filter.tick()
                 return
 
 
@@ -792,13 +796,31 @@ class PRUCore:
         if self.cycle_observer is not None:
             self.cycle_observer(1)
 
+    @property
+    def asleep_for_good(self) -> bool:
+        """Asleep after SLP, unable to resume by itself, no ring copy pending.
+
+        Either no R31 input is enabled in PRU_WAKEUP_EN, or the SLP was the
+        last instruction.  Another core can still write PRU_WAKEUP_EN, so
+        multicore run loops also check ``can_execute`` on the cores they step.
+        """
+        return (self.sleeping and not self.halted
+                and (not self.wakeup_en or self.pc >= len(self.instructions))
+                and not (self.task_ring is not None and self.task_ring.busy))
+
+    @property
+    def can_execute(self) -> bool:
+        """True while stepping this core can still issue an instruction."""
+        return not (self.halted or self.pc >= len(self.instructions)
+                    or self.asleep_for_good)
+
     def run(self, max_steps: int = 100_000) -> int:
         """Run until halted or max_steps reached. Returns steps executed."""
         steps = 0
         while steps < max_steps:
             running = not self.halted and self.pc < len(self.instructions)
-            if running and self.sleeping and not self.wakeup_en:
-                break        # nothing is enabled to wake it: asleep for good
+            if self.asleep_for_good:
+                break
             if not running and not (self.task_ring is not None and self.task_ring.busy):
                 break
             if self.pc in self.breakpoints:

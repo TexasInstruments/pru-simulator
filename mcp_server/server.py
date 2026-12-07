@@ -334,9 +334,13 @@ class PRUSimulatorMCP:
         pru_step_multicore does. ``condition`` uses the pru_run_until grammar
         (halt, cycles>N, reg:rN==V, mem:ADDR!=V, pin:/gpi:/gpo:N==V) and is
         evaluated on ``condition_core`` (default: lead); ``halt`` means that
-        core halted. Stops at a breakpoint on either core (breakpoint_core).
+        core halted. The run stops with reason ``sleeping`` once that core
+        cannot resume by itself after an SLP (WAKEUP_EN is 0, or SLP was the
+        last instruction) and neither stepped core can still execute; while the
+        other one runs it may still write PRU_WAKEUP_EN. Stops at a breakpoint
+        on either core (breakpoint_core).
         ``max_steps`` counts lead steps. reason: halted, condition_met,
-        breakpoint, max_steps, lead_halted (lead cannot advance), core_fault,
+        sleeping, breakpoint, max_steps, lead_halted (lead cannot advance), core_fault,
         or a pacing reason.
         """
         _require_int("max_steps", max_steps)
@@ -357,6 +361,7 @@ class PRUSimulatorMCP:
         met = self._condition_checker(condition_core, condition)
         met_reason = "halted" if condition == "halt" else "condition_met"
         lead_core = self.sim.cores[lead]
+        halt_core = self.sim.cores[condition_core] if condition == "halt" else None
 
         def result(reason: str, lead_steps: int, breakpoint_core: str | None = None):
             out = {
@@ -373,6 +378,10 @@ class PRUSimulatorMCP:
         follow_core = self.sim.cores[follow]
         follow_hit: list = []
 
+        def stuck_asleep() -> bool:
+            return (halt_core is not None and halt_core.asleep_for_good
+                    and not (lead_core.can_execute or follow_core.can_execute))
+
         def follow_stop(_name: str) -> bool:
             # The follow core runs many instructions per lead step (a slow lead
             # instruction lets it run ahead), so check it before each one.
@@ -387,6 +396,8 @@ class PRUSimulatorMCP:
         for _ in range(max_steps):
             if met():
                 return result(met_reason, lead_steps)
+            if stuck_asleep():
+                return result("sleeping", lead_steps)
             for name in (lead, follow):
                 core = self.sim.cores[name]
                 if core.pc in core.breakpoints:
@@ -408,6 +419,8 @@ class PRUSimulatorMCP:
                 return result("lead_halted", lead_steps)
         if met():
             return result(met_reason, lead_steps)
+        if stuck_asleep():
+            return result("sleeping", lead_steps)
         return result("max_steps", lead_steps)
 
     def pru_run_until(self, core: str = "pru0", condition: str = "halt",
@@ -418,6 +431,9 @@ class PRUSimulatorMCP:
         (32-bit little-endian), and ``pin:N==V``/``gpi:N==V``/``gpo:N==V``.
         ``pin`` is an alias for GPI; input and output predicates are never ORed.
         A positive ``max_cycles`` is an inclusive budget measured from this call.
+        With ``halt``, an SLP the core cannot resume from by itself (WAKEUP_EN
+        is 0, or SLP was the last instruction) stops the run with reason
+        ``sleeping`` (the condition is not met).
         """
         _require_int("max_steps", max_steps)
         _require_int("max_cycles", max_cycles)
@@ -434,6 +450,9 @@ class PRUSimulatorMCP:
         for _ in range(max_steps):
             if condition_met():
                 reason = "halted" if condition == "halt" else "condition_met"
+                break
+            if condition == "halt" and c.asleep_for_good:
+                reason = "sleeping"
                 break
             if c.pc in c.breakpoints:
                 reason = "breakpoint"
