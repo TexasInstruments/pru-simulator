@@ -390,10 +390,18 @@ class RxPath:
         keys = ("flags", "l1", "overflow", "pending_pops", "now_cycles", "bank",
                 "status", "meta", "ptr", "blocked", "state", "seen_frame",
                 "pre_bytes", "count", "frame_bytes", "truncated", "discard",
-                "pending_ev", "pre_capture")
-        return copy.deepcopy({k: getattr(self, k) for k in keys})
+                "killed", "pending_ev", "pre_capture", "frames_seen",
+                "l2_done_count")
+        snap = copy.deepcopy({k: getattr(self, k) for k in keys})
+        # How far this path has read each port: the queued frames stay on the
+        # wire, so rewinding the cursors delivers the same bytes again.
+        snap["cursors"] = [port.cursor(self) for port in self.ports]
+        return snap
 
     def restore(self, snap: dict) -> None:
         import copy
-        for k, v in copy.deepcopy(snap).items():
+        snap = copy.deepcopy(snap)
+        for port, index in zip(self.ports, snap.pop("cursors")):
+            port.set_cursor(self, index)
+        for k, v in snap.items():
             setattr(self, k, v)

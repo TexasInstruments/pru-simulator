@@ -796,3 +796,41 @@ def test_idle_wire_does_no_time_conversion_per_instruction(sim_config):
     # The port still knows the present: a frame injected now starts now.
     frame = sim.mii_rt.port(0).inject_frame(H.payload(60))
     assert frame.start_ns == core.counters.cycles * 5      # 200 MHz
+
+
+# --------------------------------------------------------------------------
+# UI step-back
+# --------------------------------------------------------------------------
+
+def test_step_back_receives_the_same_bytes_again(sim_config, monkeypatch):
+    from ui import server
+    sim, core = H.make(sim_config)
+    monkeypatch.setattr(server, "sim", sim)
+    path = sim.mii_rt.rx[0]
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    H.run(core, 200)                                 # a few bytes into the frame
+    snap = server._snapshot("pru0")
+    before = H.r31(core)
+    H.run(core, 2000)
+    after, fifo = H.r31(core), [entry[0] for entry in path.l1]
+    server._restore("pru0", snap)
+    assert H.r31(core) == before
+    H.run(core, 2000)
+    assert H.r31(core) == after
+    assert [entry[0] for entry in path.l1] == fifo
+
+
+def test_step_back_across_eof_keeps_an_rx_reset_frame_aborted(sim_config, monkeypatch):
+    from ui import server
+    sim, core = H.make(sim_config)
+    monkeypatch.setattr(server, "sim", sim)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    H.run(core, 200)
+    H.cmd(core, H.RESET)                             # abort mid-frame
+    snap = server._snapshot("pru0")
+    H.run(core, 2000)                                # the aborted frame ends
+    assert H.r31(core) == 0
+    server._restore("pru0", snap)
+    assert sim.mii_rt.rx[0].killed                   # still inside the aborted frame
+    H.run(core, 2000)
+    assert H.r31(core) == 0                          # no second EOF, no runt error

@@ -174,6 +174,13 @@ class MiiPort:
             self._cursors[sink] = i
             sink.on_port_event(self, ev)
 
+    def cursor(self, sink) -> int:
+        """How many events *sink* has consumed (for step-back snapshots)."""
+        return self._cursors.get(sink, 0)
+
+    def set_cursor(self, sink, index: int) -> None:
+        self._cursors[sink] = index
+
     def has_pending(self, sink) -> bool:
         """True when some queued event has not reached *sink* yet."""
         return self._cursors.get(sink, 0) < len(self._events)
