@@ -700,6 +700,18 @@ def test_mii_mode_owns_r31_when_sigma_delta_enable_is_still_latched(sim_config):
     assert not H.r31(core) & H.RX_SOF                # command path
 
 
+def test_mii_command_is_not_also_taken_as_a_sigma_delta_command(sim_config, monkeypatch):
+    # R31 bit 23 is RX_ERROR_CLR here and "reinit" in sigma-delta mode.
+    sim, core = H.make(sim_config)
+    sim.gpcfg_write("pru0", 3)
+    core.io_port.write_r30(1 << 25)
+    sim.gpcfg_write("pru0", H.GPCFG_MII)
+    taken = []
+    monkeypatch.setattr(core.io_port.sd_filter, "process_r31_command", taken.append)
+    H.cmd(core, H.ERROR_CLR)
+    assert taken == []
+
+
 # --------------------------------------------------------------------------
 # Each receiver sees the wire on its own core's time
 # --------------------------------------------------------------------------
@@ -765,6 +777,29 @@ def test_reset_core_does_not_receive_frames_that_passed_before_the_reset(sim_con
     assert H.r31(pru1) == 0
 
 
+@pytest.mark.parametrize("port", [0, 1])
+def test_reset_core_still_receives_a_frame_that_had_not_arrived(sim_config, port):
+    sim, pru0 = H.make(sim_config)
+    mux = H.MUX_SEL if port else 0
+    pru1 = add_pru1(sim, H.RX_ENABLE | H.CUT_PRE | mux)
+    H.run(pru0, 1000)
+    sim.mii_rt.port(port).inject_frame(H.payload(60))   # starts at the present
+    sim.reset("pru1")
+    data, _ = H.collect_r31(pru1, limit=20_000)
+    assert data[:60] == H.payload(60)
+
+
+def test_core_reset_also_passes_over_the_unselected_port(sim_config):
+    sim, pru0 = H.make(sim_config)
+    pru1 = add_pru1(sim)                             # port 0
+    sim.mii_rt.port(1).inject_frame(H.payload(60))
+    H.run(pru0, 3000)                                # passes before the reset
+    sim.reset("pru1")
+    H.write_word(sim, H.MII_RT_CFG + 4, H.RX_ENABLE | H.CUT_PRE | H.MUX_SEL)
+    H.run(pru1, 100)
+    assert H.r31(pru1) == 0
+
+
 def test_frame_injected_after_a_core_reset_arrives_without_delay(sim_config):
     sim, core = H.make(sim_config)
     H.run(core, 50_000)
@@ -803,12 +838,14 @@ def test_idle_wire_does_no_time_conversion_per_instruction(sim_config):
 # UI step-back
 # --------------------------------------------------------------------------
 
-def test_step_back_receives_the_same_bytes_again(sim_config, monkeypatch):
+@pytest.mark.parametrize("port", [0, 1])
+def test_step_back_receives_the_same_bytes_again(sim_config, monkeypatch, port):
     from ui import server
-    sim, core = H.make(sim_config)
+    mux = H.MUX_SEL if port else 0
+    sim, core = H.make(sim_config, rxcfg=H.RX_ENABLE | H.CUT_PRE | mux)
     monkeypatch.setattr(server, "sim", sim)
     path = sim.mii_rt.rx[0]
-    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    sim.mii_rt.port(port).inject_frame(H.payload(60))
     H.run(core, 200)                                 # a few bytes into the frame
     snap = server._snapshot("pru0")
     before = H.r31(core)
@@ -835,3 +872,19 @@ def test_step_back_across_eof_keeps_an_rx_reset_frame_aborted(sim_config, monkey
     assert sim.mii_rt.rx[0].killed                   # still inside the aborted frame
     H.run(core, 2000)
     assert H.r31(core) == 0                          # no second EOF, no runt error
+
+
+def test_step_back_restores_the_frame_counters(sim_config, monkeypatch):
+    from ui import server
+    sim, core = H.make(sim_config)
+    monkeypatch.setattr(server, "sim", sim)
+    path = sim.mii_rt.rx[0]
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    snap = server._snapshot("pru0")                  # before SOF
+    H.run(core, 200)
+    path.l2_done()
+    assert (path.frames_seen, path.l2_done_count) == (1, 1)
+    server._restore("pru0", snap)
+    assert (path.frames_seen, path.l2_done_count) == (0, 0)
+    H.run(core, 200)
+    assert path.frames_seen == 1                     # counted once, not twice
