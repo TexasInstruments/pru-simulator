@@ -49,12 +49,21 @@ test that drives it with deliberately broken firmware and requires a fault.
 from __future__ import annotations
 
 import abc
+import functools
 
 OPEN_DRAIN = "open_drain"
 PUSH_PULL = "push_pull"
 
 _MASK_20 = (1 << 20) - 1
 DEVICE_HISTORY_LIMIT = 256
+
+
+def _find_root(parent: dict, node):
+    """Union-find lookup with path compression over *parent*."""
+    parent.setdefault(node, node)
+    if parent[node] != node:
+        parent[node] = _find_root(parent, parent[node])
+    return parent[node]
 
 
 class DeviceModel(abc.ABC):
@@ -542,13 +551,9 @@ class DeviceBus:
     def _shared_components(self):
         if self._component_finder is not None:
             return self._component_finder
-        parent: dict[tuple[str, int], tuple[str, int]] = {}
-
-        def find(node):
-            parent.setdefault(node, node)
-            if parent[node] != node:
-                parent[node] = find(parent[node])
-            return parent[node]
+        # A partial rather than a closure, so deepcopy copies the cache too.
+        find = functools.partial(_find_root, {})
+        parent = find.args[0]
 
         for a, b in self._wires:
             ra, rb = find(a), find(b)
