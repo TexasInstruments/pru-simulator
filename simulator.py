@@ -328,6 +328,11 @@ class Simulator:
             if name in self._perif:
                 self._perif[name].cycle_time_ns = (
                     lambda cycles, _name=name: self.iep.core_time_ns(_name, cycles))
+            # Same shared timeline for the receiver: a core reset must not take
+            # it back to time zero while the wire and the other PRU run on.
+            if core.io_port.mii_rx is not None:
+                core.io_port.mii_rx.cycle_time_ns = (
+                    lambda cycles, _name=name: self.iep.core_time_ns(_name, cycles))
 
         # Loopback: PRU0 TX channel-N -> PRU1 RX channel-N.
         self._loopback = Loopback(self._perif["pru0"], self._perif["pru1"])
@@ -774,11 +779,14 @@ class Simulator:
         (TX/RX FIFOs, overrun/underrun, RX valid/overflow, busy, line history),
         so the UI's status bits start clean.  Configuration entered in the UI --
         perif config registers, GPCFG mux, loopback parameters -- is kept.
+        Frames queued on the MII ports are dropped (a single-core reset keeps
+        them).
         """
         self.iep.hardware_reset()
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
+        self.mii_rt.reset_ports()
         self.xfr.reset()
 
     def uart_inject(

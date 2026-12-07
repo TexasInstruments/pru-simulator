@@ -111,7 +111,9 @@ preamble-count checks, and the `MII_RT_RXCFG0/1`, `MII_RT_RX_FRMS0/1`,
 `MII_RT_RX_PCNT0/1` and `ICSS_G_CFG` registers at `0x32000` / `0x33000`. It is
 driven from the host with `sim.mii_rt.port(n).inject_frame(...)` and publishes
 RX_SOF / RX_SFD / RX_CRC / RX_EOF / RX_ERR / RX_OVERFLOW through
-`sim.intc.raise_event`. Not modelled: TX, auto-forwarding, ERROR_NIBBLE,
+`sim.intc.raise_event`. Each receiver reads the wire up to its own core's time.
+Resetting one core keeps the queued frames; `hard_reset` drops them.
+Not modelled: TX, auto-forwarding, ERROR_NIBBLE,
 RX_ERR32, the SFD/ERR raw modes and the RX classifier. R31 is routed to the
 receiver only while `GPCFG` PRU_GP_MUX_SEL is 2h (MII). `RX_BYTE_SWAP0/1`
 swaps the byte pair in R31 and in the RX L2 banks (Table 6-145); the L2 mapping

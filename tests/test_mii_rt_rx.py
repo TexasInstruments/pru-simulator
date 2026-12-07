@@ -738,3 +738,45 @@ def test_mux_switch_does_not_replay_a_frame_that_already_passed(sim_config, targ
     sim.mii_rt.port(1).inject_frame(b"\x03" * 60)
     data, _ = H.collect_r31(core, limit=20_000)
     assert data[:60] == b"\x03" * 60
+
+
+# --------------------------------------------------------------------------
+# Core reset and hardware reset
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_resetting_one_core_keeps_the_other_cores_frames(sim_config, target):
+    sim, pru0 = H.make(sim_config, target)
+    add_pru1(sim)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    sim.reset("pru1")                                # both select port 0
+    data, _ = H.collect_r31(pru0, limit=20_000)
+    assert data[:60] == H.payload(60)
+
+
+def test_reset_core_does_not_receive_frames_that_passed_before_the_reset(sim_config):
+    sim, pru0 = H.make(sim_config)
+    pru1 = add_pru1(sim)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    H.run(pru0, 3000)
+    sim.reset("pru1")                                # PRU1 restarts at the present
+    H.run(pru1, 3000)
+    assert H.r31(pru1) == 0
+
+
+def test_frame_injected_after_a_core_reset_arrives_without_delay(sim_config):
+    sim, core = H.make(sim_config)
+    H.run(core, 50_000)
+    sim.reset("pru0")
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    data, _ = H.collect_r31(core, limit=5_000)       # 72 wire bytes are ~1200 cycles
+    assert data[:60] == H.payload(60)
+
+
+def test_hard_reset_drops_queued_frames(sim_config):
+    sim, core = H.make(sim_config)
+    sim.mii_rt.port(0).inject_frame(H.payload(60))
+    sim.hard_reset()
+    H.run(core, 3000)
+    assert H.r31(core) == 0
+    assert sim.mii_rt.port(0).injected == []

@@ -89,7 +89,11 @@ class RxPath:
         self._idle_frame_state()
         self.frames_seen = 0
         self.l2_done_count = 0
-        self.port.rewind()              # core cycles restart at 0: queued frames drop
+        # The wire is outside the core: queued frames stay, for this path and the
+        # other one.  What passed while this core was behind is not replayed.
+        now = self.time_ns()
+        for port in self.ports:
+            port.skip_to(now, self)
 
     def _idle_frame_state(self) -> None:
         self.state = "idle"             # idle | pre | data
@@ -364,14 +368,17 @@ class RxPath:
                     for _ in range(n):
                         if self.l1:
                             self.l1.popleft()
-        if self.cycle_time_ns is not None:
-            now = self.cycle_time_ns(cycles)
-        else:
-            now = Fraction(cycles) * 1000 / 200
         # Both ports: what passes on the unselected one is gone, so a later
         # RX_MUX_SEL change cannot replay it (on_port_event drops it here).
+        now = self.time_ns()
         for port in self.ports:
-            port.advance_to(Fraction(now), self)
+            port.advance_to(now, self)
+
+    def time_ns(self) -> Fraction:
+        """This receiver's present, from its core's cycle count."""
+        if self.cycle_time_ns is None:
+            return Fraction(self.now_cycles) * 1000 / 200
+        return Fraction(self.cycle_time_ns(self.now_cycles))
 
     # -- snapshots ------------------------------------------------------------------
     def snapshot(self) -> dict:

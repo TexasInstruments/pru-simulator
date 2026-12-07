@@ -172,8 +172,17 @@ class MiiPort:
             self._cursors[sink] = i
             sink.on_port_event(self, ev)
 
+    def skip_to(self, now_ns: Fraction, sink) -> None:
+        """Let *sink* miss everything that had reached it by *now_ns*."""
+        limit = now_ns - SYNC_DELAY_NS
+        events = self._events
+        i = self._cursors.get(sink, 0)
+        while i < len(events) and events[i].time_ns <= limit:
+            i += 1
+        self._cursors[sink] = i
+
     def rewind(self) -> None:
-        """Forget queued frames and return to time zero (core reset)."""
+        """Forget queued frames and return to time zero (hardware reset)."""
         self._events.clear()
         self._cursors.clear()
         self.injected.clear()
