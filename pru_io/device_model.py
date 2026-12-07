@@ -49,6 +49,7 @@ test that drives it with deliberately broken firmware and requires a fault.
 from __future__ import annotations
 
 import abc
+import copy
 import functools
 
 OPEN_DRAIN = "open_drain"
@@ -179,6 +180,42 @@ class DeviceBus:
         self._wires: set[tuple[tuple[str, int], tuple[str, int]]] = set()
         self._last_endpoint: str | None = None
         self._component_finder = None
+
+    def __deepcopy__(self, memo: dict) -> "DeviceBus":
+        """Copy the bus and move every ``id()`` reference to the copied object."""
+        clone = type(self).__new__(type(self))
+        memo[id(self)] = clone
+        clone.__dict__.update(copy.deepcopy(self.__dict__, memo))
+        # An object that deepcopy returns unchanged has no memo entry.
+        clone._rekey({id(obj): id(memo.get(id(obj), obj))
+                      for obj in (*self.devices, *self._lease_owners.values())})
+        return clone
+
+    def _rekey(self, ids: dict[int, int]) -> None:
+        """Replace old object ids with new ones; ids not in *ids* are kept."""
+        def moved(table: dict) -> dict:
+            return {ids.get(key, key): value for key, value in table.items()}
+
+        self._device_ports = moved(self._device_ports)
+        self._last_drives = moved(self._last_drives)
+        self._last_inputs = moved(self._last_inputs)
+        self._lease_owners = moved(self._lease_owners)
+        self._lease_owner_pins = moved(self._lease_owner_pins)
+        for lease in self._output_leases.values():
+            lease["owners"] = {ids.get(owner, owner) for owner in lease["owners"]}
+        # _resolve_pin orders equal drivers by id, so sort again after the move.
+        self._active_conflicts = {
+            net: tuple(sorted(
+                ((name, value, mode, ids.get(device, device))
+                 for name, value, mode, device in identity),
+                key=lambda d: (d[0], d[1], d[2], d[3] or 0)))
+            for net, identity in self._active_conflicts.items()
+        }
+        for record in self.contention_records:
+            for driver in record["drivers"]:
+                if "device_id" in driver:
+                    driver["device_id"] = ids.get(driver["device_id"],
+                                                  driver["device_id"])
 
     @property
     def active(self) -> bool:

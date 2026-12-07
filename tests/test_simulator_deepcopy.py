@@ -15,7 +15,9 @@ import types
 import pytest
 
 from mcp_server.server import PRUSimulatorMCP
+from pru_io.device_model import PUSH_PULL, DeviceBus, DeviceModel
 from pru_io.scenarios import SCENARIOS, apply_scenario
+from pru_io.ssi_runtime import SSIEmulatorRuntime
 from simulator import Simulator
 
 GPCFG0 = 0x00026008
@@ -109,6 +111,177 @@ def test_copy_loopback_samples_its_own_source():
 
     assert clone._perif["pru1"].channels[0].rx_line_source(10.0) == 1
     assert original._perif["pru1"].channels[0].rx_line_source(10.0) == 0
+
+
+# ----------------------------------------------------------------------
+# Attached devices and lease owners are looked up by object identity.
+# ----------------------------------------------------------------------
+
+def _i2c_address_then_ack() -> str:
+    """SCL on r30.t0, SDA on r30.t1: START, write address 0x23, ACK clock."""
+    lines = ["set r30, r30, 0", "set r30, r30, 1",
+             "clr r30, r30, 1", "clr r30, r30, 0"]
+    for bit in range(7, -1, -1):
+        level = "set" if (0x23 << 1) >> bit & 1 else "clr"
+        lines += [f"{level} r30, r30, 1", "set r30, r30, 0", "clr r30, r30, 0"]
+    lines += ["set r30, r30, 1", "set r30, r30, 0", "mov r5, r31",
+              "clr r30, r30, 0", "halt"]
+    return "\n".join(lines)
+
+
+def _with_tca9538() -> PRUSimulatorMCP:
+    mcp = PRUSimulatorMCP()
+    assert mcp.pru_load(_i2c_address_then_ack())["success"]
+    mcp.pru_device_attach("tca9538", "pru0")
+    return mcp
+
+
+@pytest.mark.parametrize("wired", [False, True])
+def test_budgeted_run_matches_unbudgeted_with_a_device(wired):
+    plain, budgeted = _with_tca9538(), _with_tca9538()
+    if wired:
+        for mcp in (plain, budgeted):
+            mcp.sim.add_gpio_wire("pru0", 5, "pru1", 5)
+
+    expected = plain.pru_run_until()
+    result = budgeted.pru_run_until(max_cycles=1000)
+
+    assert result == expected
+    assert result["reason"] == "halted"
+    assert budgeted.sim.device_state() == plain.sim.device_state()
+    assert budgeted.pru_registers() == plain.pru_registers()
+
+
+def test_copy_knows_which_core_each_device_is_on():
+    original = _with_tca9538().sim
+
+    clone = copy.deepcopy(original)
+
+    assert clone.device_bus.core_for_device(clone.device_bus.devices[0]) == "pru0"
+    assert clone.device_state() == original.device_state()
+
+
+def test_copy_advances_its_time_driven_devices():
+    original = _configured("SSI encoder (single core)")
+    clone = copy.deepcopy(original)
+
+    original.step("pru0", 2000)
+    clone.step("pru0", 2000)
+
+    assert clone.device_state() == original.device_state()
+    assert clone.registers("pru0") == original.registers("pru0")
+
+
+def test_standalone_bus_copy_keeps_device_drives():
+    class PullsLow(DeviceModel):
+        nets = {3: PUSH_PULL}
+        time_driven = True
+
+        def tick(self, cycle, bus):
+            return 1 << 3, 0
+
+    original = DeviceBus()
+    original.attach(PullsLow())
+    original.advance_cycles(None, 1)
+    clone = copy.deepcopy(original)
+
+    assert original.settle(2, 0) & (1 << 3) == 0
+    assert clone.settle(2, 0) & (1 << 3) == 0
+
+
+def test_copy_detach_releases_pins_and_leaves_original_attached():
+    original = _with_tca9538().sim
+    clone = copy.deepcopy(original)
+
+    clone.detach_device(clone.device_bus.devices[0])
+
+    assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
+    assert original.cores["pru0"].io_port.gpo_drive_mask == 0b11
+    assert len(original.device_bus.devices) == 1
+    original.detach_device(original.device_bus.devices[0])
+    assert original.cores["pru0"].io_port.gpo_drive_mask == 0
+
+
+def test_copy_release_all_core_outputs():
+    original = _with_tca9538().sim
+    clone = copy.deepcopy(original)
+
+    clone.device_bus.release_all_core_outputs()
+
+    assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
+    assert original.cores["pru0"].io_port.gpo_drive_mask == 0b11
+
+
+def test_copy_lease_owner_is_not_counted_twice():
+    original = _with_tca9538().sim
+    clone = copy.deepcopy(original)
+    device = clone.device_bus.devices[0]
+
+    clone.lease_gpio_outputs("pru0", 0b11, device, drive_mask=0b11)
+    clone.device_bus.release_core_outputs(device)
+
+    assert clone.cores["pru0"].io_port.gpo_drive_mask == 0
+
+
+def test_copy_keeps_contention_history_per_device():
+    mcp = PRUSimulatorMCP()
+    mcp.pru_device_attach("ssi_encoder", "pru0")
+    original = mcp.sim
+    assert not original.load("pru0", "nop\nhalt")
+    original.set_gpio_drive_mask("pru0", (1 << 20) - 1)
+    original.step("pru0", 1)  # the encoder starts driving data against the core
+    bus = original.device_bus
+    assert len(bus.contentions) == 1
+    clone = copy.deepcopy(original)
+
+    # The same conflict is still active, so it must not be reported again.
+    clone.set_gpio_drive_mask("pru0", (1 << 20) - 1)
+
+    assert clone.device_bus.contentions == bus.contentions
+    assert len(clone.device_bus.contentions_for_device(
+        clone.device_bus.devices[0])) == 1
+    assert len(bus.contentions_for_device(bus.devices[0])) == 1
+
+
+def test_copy_does_not_repeat_a_conflict_between_like_named_devices():
+    class Drives(DeviceModel):
+        nets = {3: PUSH_PULL}
+
+        def __init__(self):
+            self.level = 0
+
+        def tick(self, cycle, bus):
+            return 1 << 3, self.level << 3
+
+    original = DeviceBus()
+    # Attach in descending id order, the reverse of how copies are laid out.
+    for device in sorted((Drives(), Drives()), key=id, reverse=True):
+        device.level = 1
+        original.attach(device)
+    original.set_pru_drive_mask(1 << 3)
+    original.settle(1, 0)
+    assert len(original.contentions) == 1
+
+    # Equal drivers are ordered by id(), which differs from copy to copy.
+    clones = [copy.deepcopy(original) for _ in range(50)]
+    for clone in clones:
+        clone.settle(1, 0)
+
+    assert all(clone.contentions == original.contentions for clone in clones)
+
+
+def test_copy_still_owns_its_ssi_emulator_block():
+    mcp = PRUSimulatorMCP()
+    apply_scenario(mcp.sim, "SSI (encoder PRU + reader)", mcp)
+    clone = copy.deepcopy(mcp.sim)
+
+    with pytest.raises(ValueError, match="another SSI emulator"):
+        SSIEmulatorRuntime(clone).load()
+
+    clone._scenario_runtime.close()
+    SSIEmulatorRuntime(clone).load()
+    with pytest.raises(ValueError, match="another SSI emulator"):
+        SSIEmulatorRuntime(mcp.sim).load()
 
 
 # ----------------------------------------------------------------------
