@@ -24,7 +24,7 @@ Behaviour (offsets are relative to the G_CFG base, 0x33000):
   and the count reads 0 after 1023 pops with 1025 entries still queued.
   Pop on empty is the only reliable empty indication.
 * The peek register at 0xE00 + 4q returns the head without popping, for
-  q < 16 only (higher queues read 0).
+  q < 16 only.  Higher queues have none: 0xE40 onwards is the count block.
 * A 32-bit write of q to 0xF40 resets queue q (queue emptied, count 0).
 
 Not modelled: concurrent access arbitration between the PRUs and the R5F
@@ -32,6 +32,13 @@ Not modelled: concurrent access arbitration between the PRUs and the R5F
 and 1-cycle write like the other ICSS-local registers (silicon pop is about 7
 PRU cycles, push about 6), and every other word of the G_CFG block (reads 0,
 writes dropped; not measured on silicon).
+
+Host inspection (``Simulator.memory_read``: memory panels, run conditions,
+memory tools) does not pop; it shows the head at a push/pop address.  This is a
+simulator convenience: on AM261x silicon a debugger read of that address pops.
+
+``Simulator.hard_reset`` empties all queues (simulator reset behaviour; the
+effect of a device reset on the queue manager was not measured).
 
 Entry diagnostics.  The model records, and in strict mode raises on, pushes of
 an entry that is zero, has bits above 15, is not 4-byte aligned, lies outside
@@ -42,6 +49,7 @@ and are not checked here.
 """
 
 import struct
+from functools import partial
 
 from mem.regions import MemoryRegion
 
@@ -76,8 +84,29 @@ class QueueManager:
         self._q = [[] for _ in range(NUM_QUEUES)]   # entries, FIFO order
         self._head = [0] * NUM_QUEUES               # head as the QM tracks it
         self._cnt = [0] * NUM_QUEUES
-        self._queued = {}                           # entry -> queue
+        self._queued = {}                           # entry -> queues holding it
         self.diagnostics: list[str] = []
+
+    def snapshot(self) -> dict:
+        """State held outside shared RAM, for the dashboard's step-back."""
+        return {"q": [list(q) for q in self._q], "head": list(self._head),
+                "cnt": list(self._cnt),
+                "queued": {e: list(qs) for e, qs in self._queued.items()},
+                "diagnostics": list(self.diagnostics)}
+
+    def restore(self, snap: dict) -> None:
+        self._q = [list(q) for q in snap["q"]]
+        self._head = list(snap["head"])
+        self._cnt = list(snap["cnt"])
+        self._queued = {e: list(qs) for e, qs in snap["queued"].items()}
+        self.diagnostics[:] = snap["diagnostics"]
+
+    def _release(self, e: int, qi: int) -> None:
+        """Forget one occurrence of entry *e* in queue *qi*."""
+        queues = self._queued[e]
+        queues.remove(qi)
+        if not queues:
+            del self._queued[e]
 
     def _diag(self, msg: str) -> None:
         if self.strict:
@@ -95,14 +124,14 @@ class QueueManager:
         if e >= self.shared_size:
             self._diag(f"push q{qi} {e:#x}: outside the shared RAM")
         if e in self._queued:
-            self._diag(f"push q{qi} {e:#x}: already queued in q{self._queued[e]}")
+            self._diag(f"push q{qi} {e:#x}: already queued in q{self._queued[e][0]}")
         q = self._q[qi]
         if q:
             self._wr(q[-1] & ~3, e)      # link into word 0 of the previous tail
         else:
             self._head[qi] = e
         q.append(e)
-        self._queued[e] = qi
+        self._queued.setdefault(e, []).append(qi)
         self._cnt[qi] = min(self._cnt[qi] + 1, COUNT_MAX)
 
     def pop(self, qi: int) -> int:
@@ -110,24 +139,26 @@ class QueueManager:
         if not q:
             return 0
         r = self._head[qi]
-        q.pop(0)
-        self._queued.pop(r, None)
+        # r differs from the listed entry only after a link was rewritten.
+        self._release(q.pop(0), qi)
         # follow word 0 of the popped entry to the next head
         self._head[qi] = (self._rd(r & ~3) & 0xFFFF) if q else 0
         self._cnt[qi] = max(self._cnt[qi] - 1, 0)
         return r
 
+    def head(self, qi: int) -> int:
+        """What the next pop of *qi* returns, without popping (any queue)."""
+        return self._head[qi] if self._q[qi] else 0
+
     def peek(self, qi: int) -> int:
-        if qi >= PEEK_QUEUES or not self._q[qi]:
-            return 0
-        return self._head[qi]
+        return self.head(qi) if qi < PEEK_QUEUES else 0
 
     def count(self, qi: int) -> int:
         return self._cnt[qi]
 
     def reset_queue(self, qi: int) -> None:
         for e in self._q[qi]:
-            self._queued.pop(e, None)
+            self._release(e, qi)
         self._q[qi] = []
         self._head[qi] = 0
         self._cnt[qi] = 0
@@ -140,27 +171,33 @@ class QueueManager:
         return list(self._q[qi])
 
 
+def _shared_read32(region: MemoryRegion, off: int) -> int:
+    if 0 <= off <= region.size - 4:
+        return struct.unpack_from("<I", region._data, off)[0]
+    return 0
+
+
+def _shared_write32(region: MemoryRegion, off: int, value: int) -> None:
+    if 0 <= off <= region.size - 4:
+        struct.pack_into("<I", region._data, off, value & 0xFFFFFFFF)
+
+
 class QueueManagerRegion(MemoryRegion):
     """MII_RT G_CFG window at 0x33000 backed by a QueueManager."""
 
     def __init__(self, shared_region: MemoryRegion, strict: bool = False):
         super().__init__("ICSSM_QUEUE_MANAGER", QM_BASE, QM_SIZE, 2, 1, 0)
         self._sh = shared_region
+        # partial, not closures: deepcopy of the simulator must rebind these to
+        # the copied shared RAM.
+        self.qm = QueueManager(partial(_shared_read32, shared_region),
+                               partial(_shared_write32, shared_region),
+                               shared_region.size, strict)
 
-        def rd(off):
-            if 0 <= off <= self._sh.size - 4:
-                return struct.unpack_from("<I", self._sh._data, off)[0]
-            return 0
-
-        def wr(off, v):
-            if 0 <= off <= self._sh.size - 4:
-                struct.pack_into("<I", self._sh._data, off, v & 0xFFFFFFFF)
-
-        self.qm = QueueManager(rd, wr, shared_region.size, strict)
-
-    def _word_read(self, off: int) -> int:
+    def _word_read(self, off: int, pop: bool = True) -> int:
         if PUSH_POP_OFFSET <= off < PUSH_POP_OFFSET + 4 * NUM_QUEUES:
-            return self.qm.pop((off - PUSH_POP_OFFSET) // 4)
+            qi = (off - PUSH_POP_OFFSET) // 4
+            return self.qm.pop(qi) if pop else self.qm.head(qi)
         if PEEK_OFFSET <= off < PEEK_OFFSET + 4 * PEEK_QUEUES:
             return self.qm.peek((off - PEEK_OFFSET) // 4)
         if COUNT_OFFSET <= off < COUNT_OFFSET + 4 * NUM_QUEUES:
@@ -168,12 +205,18 @@ class QueueManagerRegion(MemoryRegion):
         return 0
 
     def read(self, addr: int, length: int) -> bytes:
+        return self._read(addr, length, pop=True)
+
+    def inspect(self, addr: int, length: int) -> bytes:
+        return self._read(addr, length, pop=False)
+
+    def _read(self, addr: int, length: int, pop: bool) -> bytes:
         self._check_bounds(addr, length)
         out = bytearray()
         a = addr
         while a < addr + length:
             w = a & ~3
-            b = struct.pack("<I", self._word_read(w - self.base_addr))
+            b = struct.pack("<I", self._word_read(w - self.base_addr, pop))
             out += b[a - w: min(4, a - w + (addr + length - a))]
             a = w + 4
         return bytes(out[:length])
@@ -192,4 +235,4 @@ class QueueManagerRegion(MemoryRegion):
             self.qm._diag(f"non-word write to queue {(o - PUSH_POP_OFFSET) // 4}")
 
     def calc_read_stalls(self, addr: int, length: int, *, requester=None) -> int:
-        return self.read_latency + (length // 4 - 1 if length > 4 else 0)
+        return self.read_latency + self._word_count(addr, length) - 1

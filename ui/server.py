@@ -213,6 +213,8 @@ def _snapshot(core: str) -> dict:
         "loopback": sim._loopback.snapshot(),
         "mem": [bytes(r._data) for r in sim.memory.regions],
         "iep": sim.iep.snapshot(),
+        "icssm_qm": (sim.icssm_queue_manager.snapshot()
+                     if sim.icssm_queue_manager is not None else None),
         "paced_pending": copy.deepcopy(sim._paced_pending),
     }
 
@@ -258,6 +260,8 @@ def _restore(core: str, snap: dict) -> None:
         if i < len(sim.memory.regions):
             sim.memory.regions[i]._data[:] = region_data
     sim._paced_pending = copy.deepcopy(snap.get("paced_pending", {}))
+    if snap.get("icssm_qm") is not None and sim.icssm_queue_manager is not None:
+        sim.icssm_queue_manager.restore(snap["icssm_qm"])
     if snap.get("iep") is not None:
         sim.iep.restore(snap["iep"])
         _apply_iep_override()

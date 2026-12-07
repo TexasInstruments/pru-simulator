@@ -5,6 +5,7 @@ come from silicon measurements on an LP-AM261 (October 2026).  Addresses and
 expectations are typed out, not read from the model.
 """
 
+import copy
 import os
 
 import pytest
@@ -372,3 +373,186 @@ def test_access_latency_read_2_write_1_burst_adds_cycles():
     assert r.calc_read_stalls(a, 8) == 3
     assert r.calc_read_stalls(a, 16) == 5
     assert r.write_latency == 1
+
+
+# --------------------------------------------------------------------------
+# Review follow-ups (PR 136)
+
+PRU_SEQUENCE = f"""
+    ldi32 r10, 0x{G + 0xD00 + 4 * 2:X}
+    ldi32 r11, 0x{G + 0xE00 + 4 * 2:X}
+    ldi32 r12, 0x{G + 0xF40:X}
+    ldi32 r2, 0x4000
+    sbbo &r2, r10, 0, 4
+    ldi32 r2, 0x4008
+    sbbo &r2, r10, 0, 4
+    lbbo &r3, r11, 0, 4
+    lbbo &r4, r10, 0, 4
+    lbbo &r5, r10, 0, 4
+    lbbo &r6, r10, 0, 4
+    ldi32 r2, 0x4010
+    sbbo &r2, r10, 0, 4
+    ldi32 r2, 2
+    sbbo &r2, r12, 0, 4
+    lbbo &r7, r10, 0, 4
+    halt
+"""
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+@pytest.mark.parametrize("target", ["am261x", "am263x"])
+def test_firmware_push_peek_pop_reset_from_either_pru(target, core):
+    sim = Simulator(CFG[target])
+    assert sim.load(core, PRU_SEQUENCE) == []
+    c = sim.cores[core]
+    for _ in range(128):
+        sim.step(core)
+        if c.halted:
+            break
+    assert c.halted
+    # peek, pop, pop, pop on empty, pop after reset
+    assert [c.registers.read_full(i) for i in range(3, 8)] == [
+        0x4000, 0x4000, 0x4008, 0, 0]
+
+
+def test_queues_16_and_up_have_no_peek_register(bus):
+    # 0xE00 + 4*20 is not a peek of q20: it is the count register of q4.
+    bus.push(4, 0x4000)
+    bus.push(4, 0x4008)
+    bus.push(20, 0x5000)
+    assert bus.rd32(peek_addr(20)) == 2
+    assert bus.cnt(20) == 1 and bus.pop(20) == 0x5000
+
+
+def test_host_inspection_does_not_pop():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    b.push(3, 0x4000)
+    b.push(3, 0x4008)
+    for _ in range(3):
+        assert sim.memory_read(push_addr(3), 4) == (0x4000).to_bytes(4, "little")
+    sim.memory_read(G + 0xD00, 128)                 # a dump of all 32 queues
+    assert b.cnt(3) == 2
+    assert b.pop(3) == 0x4000 and b.pop(3) == 0x4008
+    assert sim.memory_read(push_addr(3), 4) == bytes(4)
+
+
+def test_host_inspection_shows_the_head_of_a_queue_above_15():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    b.push(20, 0x4000)
+    assert sim.memory_read(push_addr(20), 4) == (0x4000).to_bytes(4, "little")
+    assert b.cnt(20) == 1 and b.pop(20) == 0x4000
+
+
+def test_ui_step_back_restores_queue_state(monkeypatch):
+    from ui import server
+
+    sim = Simulator(CFG["am261x"])
+    monkeypatch.setattr(server, "sim", sim)
+    server._clear_history()
+    b = Bus(sim)
+    b.push(2, 0x4000)
+    server._record_step("pru0")
+    b.push(2, 0x4008)
+    b.push(2, 0)                                    # leaves a diagnostic
+    assert server._step_back("pru0")
+    assert b.cnt(2) == 1
+    assert sim.icssm_queue_manager.diagnostics == []
+    b.push(3, 0x4008)                               # no longer owned by q2
+    assert sim.icssm_queue_manager.diagnostics == []
+    assert b.pop(2) == 0x4000 and b.pop(2) == 0
+
+    server._record_step("pru0")
+    assert b.pop(3) == 0x4008
+    assert server._step_back("pru0")
+    assert b.pop(3) == 0x4008
+    server._clear_history()
+
+
+def test_hard_reset_empties_the_queues():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    b.push(2, 0x4000)
+    b.push(2, 0)                                    # leaves a diagnostic
+    sim.hard_reset()
+    assert b.cnt(2) == 0 and b.peek(2) == 0 and b.pop(2) == 0
+    assert sim.icssm_queue_manager.diagnostics == []
+    b.push(2, 0x4000)                               # not "already queued"
+    assert sim.icssm_queue_manager.diagnostics == []
+
+
+def test_popping_one_of_two_occurrences_keeps_the_other_tracked():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    diags = sim.icssm_queue_manager.diagnostics
+    b.push(2, 0x4000)
+    b.push(3, 0x4000)
+    assert b.pop(3) == 0x4000
+    diags.clear()
+    b.push(4, 0x4000)                               # still sits in q2
+    assert len(diags) == 1 and "already queued in q2" in diags[0]
+
+
+def test_reset_keeps_occurrences_in_other_queues_tracked():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    diags = sim.icssm_queue_manager.diagnostics
+    b.push(2, 0x4000)
+    b.push(3, 0x4000)
+    b.wr32(G + 0xF40, 3)
+    diags.clear()
+    b.push(4, 0x4000)
+    assert len(diags) == 1 and "already queued in q2" in diags[0]
+
+
+def test_redirected_link_leaves_no_stale_ownership():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    b.push(1, 0x4000)
+    b.push(1, 0x4008)
+    b.push(1, 0x4010)
+    b.wr32(SHARED + 0x4008, 0x4018)
+    assert [b.pop(1) for _ in range(3)] == [0x4000, 0x4008, 0x4018]
+    for e in (0x4000, 0x4008, 0x4010):
+        b.push(2, e)
+    assert sim.icssm_queue_manager.diagnostics == []
+
+
+@pytest.mark.parametrize("offset,length,stalls", [
+    (0, 5, 3), (1, 4, 3), (2, 2, 2), (3, 2, 3), (2, 8, 4)])
+def test_read_stalls_count_the_register_words_touched(offset, length, stalls):
+    r = _qm_region(Simulator(CFG["am261x"]))
+    assert r.calc_read_stalls(push_addr(0) + offset, length) == stalls
+
+
+def test_refused_push_leaves_the_live_shared_ram_alone():
+    # A cycle budget runs each instruction on a deepcopy of the simulator first.
+    from mcp_server.server import PRUSimulatorMCP
+    mcp = PRUSimulatorMCP(config_path=CFG["am261x"])
+    sim = mcp.sim
+    b = Bus(sim)
+    b.push(2, 0x4000)
+    assert mcp.pru_load(f"""
+    ldi32 r10, 0x{push_addr(2):X}
+    ldi32 r2, 0x4008
+    sbbo &r2, r10, 0, 4
+    halt
+""", "pru0")["success"]
+    core = sim.cores["pru0"]
+    while core.instructions[core.pc].opcode != "SBBO":
+        sim.step("pru0")
+    result = mcp.pru_run_until("pru0", max_steps=5, max_cycles=1)
+    assert result["reason"] == "budget_exceeded"
+    assert b.cnt(2) == 1
+    assert b.rd32(SHARED + 0x4000) == 0             # no link word written
+
+
+def test_a_copy_of_the_simulator_links_in_its_own_shared_ram():
+    sim = Simulator(CFG["am261x"])
+    b = Bus(sim)
+    b.push(2, 0x4000)
+    other = Bus(copy.deepcopy(sim))
+    other.push(2, 0x4008)
+    assert other.rd32(SHARED + 0x4000) == 0x4008
+    assert b.rd32(SHARED + 0x4000) == 0

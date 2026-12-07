@@ -43,6 +43,10 @@ class MemoryBus:
         stalls = region.calc_read_stalls(addr, length, requester=requester)
         return data, stalls
 
+    def inspect(self, addr: int, length: int) -> bytes:
+        """Read without side effects and without timing (host observers)."""
+        return self._find_region(addr).inspect(addr, length)
+
     def write(self, addr: int, data: bytes) -> int:
         """Write *data* to *addr*.
 

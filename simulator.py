@@ -584,9 +584,12 @@ class Simulator:
         return [pru.registers.read_full(i) for i in range(32)]
 
     def memory_read(self, addr: int, length: int) -> bytes:
-        """Read *length* bytes from the shared memory bus at *addr*."""
-        data, _stalls = self.memory.read(addr, length)
-        return data
+        """Read *length* bytes from the shared memory bus at *addr*.
+
+        This is host inspection: it has no side effects (it does not pop a
+        hardware queue).  Use ``self.memory.read`` for a real bus read.
+        """
+        return self.memory.inspect(addr, length)
 
     def io(self, core: str) -> dict:
         """Return I/O pin state for *core*.
@@ -775,6 +778,8 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
+        if self.icssm_queue_manager is not None:
+            self.icssm_queue_manager.reset_all()
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
