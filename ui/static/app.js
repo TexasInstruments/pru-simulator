@@ -18,6 +18,7 @@ let simRunning = false;
 let simTimer = null;
 let _flashTimer = null;
 let clientBreakpoints = new Set();
+let pendingBreakpointCore = null;
 let _lastSourceKey = '';
 let captureStride = null;   // Signal Graph sample interval requested by the loaded example
 let sharedExecution = {running:false, owner:false, mode:null};
@@ -513,7 +514,9 @@ async function reconnectWhenReady() {
 function sendAction(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
+    return true;
   }
+  return false;
 }
 
 function receiveExecution(state) {
@@ -637,10 +640,17 @@ function updateSpad(spad) {
 // any of those addresses currently have a rendered source line (e.g. after a
 // reload changed the instruction set) so a "stuck" breakpoint always has a
 // visible way to remove it.
-function renderBpBar(prefix, core, breakpoints) {
+function renderBpBar(prefix, core, breakpoints, loading = false) {
   const listEl = document.getElementById(`${prefix}bp-chip-list`);
   if (!listEl) return;
   listEl.innerHTML = "";
+  if (loading) {
+    const empty = document.createElement("span");
+    empty.className = "bp-empty";
+    empty.textContent = "loading…";
+    listEl.appendChild(empty);
+    return;
+  }
   const addrs = [...breakpoints].sort((a, b) => a - b);
   if (addrs.length === 0) {
     const empty = document.createElement("span");
@@ -675,8 +685,10 @@ function wireBpBar(prefix, coreOf) {
   const addBtn  = document.getElementById(`${prefix}bp-add-btn`);
   const clrBtn  = document.getElementById(`${prefix}bp-clear-btn`);
   const doAdd = () => {
+    const targetCore = coreOf();
+    if (typeof pendingBreakpointCore === 'string' && targetCore === pendingBreakpointCore) return;
     const addr = _parseBpAddr(input.value);
-    if (!isNaN(addr)) sendAction({ action: "toggle_breakpoint", core: coreOf(), addr });
+    if (!isNaN(addr)) sendAction({ action: "toggle_breakpoint", core: targetCore, addr });
     input.value = "";
   };
   if (addBtn) addBtn.addEventListener("click", doAdd);
@@ -756,7 +768,8 @@ function updateSource(instructions, pc, labels) {
     currentLine.scrollIntoView({ block: "nearest", behavior: "auto" });
   }
 
-  renderBpBar("", currentCore, clientBreakpoints);
+  const bpPending = typeof pendingBreakpointCore === 'string' && currentCore === pendingBreakpointCore;
+  renderBpBar("", currentCore, clientBreakpoints, bpPending);
 }
 
 // ---- I/O Pins: one block per PRU core ----------------------------------------
@@ -2543,15 +2556,19 @@ fileInput.addEventListener("change", e => {
       if (!availableCores.includes(core)) return;
       const bytes = new Uint8Array(ev.target.result);
       const b64 = btoa(String.fromCharCode(...bytes));
+      if (!sendAction({action: "load_elf", core, data: b64})) {
+        showErrors(["Not connected to simulator server"]);
+        return;
+      }
       if (core === currentCore) {
         prevRegisters = mcFreshRegs(); sourceList.innerHTML = ""; _lastSourceKey = '';
         clientBreakpoints = new Set();
-        if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints);
+        pendingBreakpointCore = currentCore;
+        if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints, true);
       }
       mcLastSourceKey[core] = '';
       mcBreakpoints[core] = new Set();
       delete coreStates[core];
-      sendAction({action: "load_elf", core, data: b64});
     };
     reader.readAsArrayBuffer(file);
   } else {
@@ -4413,7 +4430,8 @@ function applyCoreSelection(next, fromSession = false) {
     selectEditorCore(currentCore);
     prevRegisters = mcFreshRegs(); _lastSourceKey = '';
     clientBreakpoints = new Set();
-    if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints);
+    pendingBreakpointCore = currentCore;
+    if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints, true);
     sourceList.replaceChildren(); initSpadState();
     devicePanelCore = currentCore;
     updateCtableForCore();
@@ -4421,8 +4439,9 @@ function applyCoreSelection(next, fromSession = false) {
   persistCoreSelection();
   if (panesChanged) renderCorePanes();
   syncDeviceCoreSelect();
+  const pendingBp = typeof pendingBreakpointCore === 'string' ? pendingBreakpointCore : null;
   for (const state of Object.values(coreStates)) {
-    paintCoreState(state, true, !(focusChanged && state.core === currentCore));
+    paintCoreState(state, true, state.core !== pendingBp);
   }
   updateCoresControl();
   for (const core of new Set([...next.used, devicePanelCore])) sendAction({action:'get_state',core});
@@ -4568,6 +4587,9 @@ function paintCoreState(state, fromCache = false, syncBreakpoints = true) {
 function updateCoreState(state) {
   if (!availableCores.includes(state.core)) return;
   coreStates[state.core] = state;
+  if (typeof pendingBreakpointCore === 'string' && state.core === pendingBreakpointCore) {
+    pendingBreakpointCore = null;
+  }
   paintCoreState(state, !!state.view_only);
   updateCoresControl();
 }
@@ -4631,6 +4653,7 @@ connect();
 
 // Breakpoint toggle via double-click on any source line (event delegation)
 sourceList.addEventListener("dblclick", (e) => {
+  if (typeof pendingBreakpointCore === 'string' && currentCore === pendingBreakpointCore) return;
   const li = e.target.closest("li[id^='src-line-']");
   if (!li) return;
   const addr = parseInt(li.id.replace("src-line-", ""), 10);
@@ -4646,6 +4669,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === " ") {
     e.preventDefault();
+    if (typeof pendingBreakpointCore === 'string' && currentCore === pendingBreakpointCore) return;
     const pcLine = sourceList.querySelector('li.current-pc');
     if (!pcLine) return;
     const addr = parseInt(pcLine.id.replace('src-line-', ''), 10);

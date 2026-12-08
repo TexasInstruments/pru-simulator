@@ -866,7 +866,14 @@ async def websocket_endpoint(websocket: WebSocket):
                     pru.breakpoints.add(addr)
                 await _send_state(websocket, core)
             elif action == "remove_breakpoint":
-                addr = int(msg.get("addr", 0))
+                addr = msg.get("addr")
+                if isinstance(addr, bool) or not isinstance(addr, int) or addr < 0:
+                    await websocket.send_json({
+                        "type": "error",
+                        "tag": "ws",
+                        "errors": ["remove_breakpoint requires a non-negative integer addr"],
+                    })
+                    continue
                 sim.cores[core].breakpoints.discard(addr)
                 await _send_state(websocket, core)
             elif action == "clear_breakpoints":
