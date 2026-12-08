@@ -540,7 +540,7 @@ function receiveExecution(state) {
 
 // ---- UI update ------------------------------------------------------------
 
-function updateUI(state, fromCache = false) {
+function updateUI(state, fromCache = false, syncBreakpoints = true) {
   // Counters / header
   cntCycles.textContent   = state.cycles;
   cntStalls.textContent   = state.stall_cycles;
@@ -549,7 +549,7 @@ function updateUI(state, fromCache = false) {
   cntPc.textContent       = state.pc;
 
   // Sync breakpoints from server
-  if (state.breakpoints) clientBreakpoints = new Set(state.breakpoints);
+  if (syncBreakpoints && state.breakpoints) clientBreakpoints = new Set(state.breakpoints);
 
   // XFR shift button state
   if (state.xfr_shift_en !== undefined) {
@@ -657,7 +657,7 @@ function renderBpBar(prefix, core, breakpoints) {
     const btn = document.createElement("button");
     btn.textContent = "×";
     btn.title = `Clear breakpoint at ${addr}`;
-    btn.addEventListener("click", () => sendAction({ action: "toggle_breakpoint", core, addr }));
+    btn.addEventListener("click", () => sendAction({ action: "remove_breakpoint", core, addr }));
     chip.appendChild(label);
     chip.appendChild(btn);
     listEl.appendChild(chip);
@@ -2543,6 +2543,14 @@ fileInput.addEventListener("change", e => {
       if (!availableCores.includes(core)) return;
       const bytes = new Uint8Array(ev.target.result);
       const b64 = btoa(String.fromCharCode(...bytes));
+      if (core === currentCore) {
+        prevRegisters = mcFreshRegs(); sourceList.innerHTML = ""; _lastSourceKey = '';
+        clientBreakpoints = new Set();
+        if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints);
+      }
+      mcLastSourceKey[core] = '';
+      mcBreakpoints[core] = new Set();
+      delete coreStates[core];
       sendAction({action: "load_elf", core, data: b64});
     };
     reader.readAsArrayBuffer(file);
@@ -4413,7 +4421,9 @@ function applyCoreSelection(next, fromSession = false) {
   persistCoreSelection();
   if (panesChanged) renderCorePanes();
   syncDeviceCoreSelect();
-  for (const state of Object.values(coreStates)) paintCoreState(state, true);
+  for (const state of Object.values(coreStates)) {
+    paintCoreState(state, true, !(focusChanged && state.core === currentCore));
+  }
   updateCoresControl();
   for (const core of new Set([...next.used, devicePanelCore])) sendAction({action:'get_state',core});
 }
@@ -4534,12 +4544,12 @@ function renderCorePanes() {
   document.getElementById('carry-row').hidden = coreSelection.shown.length > 1;
 }
 
-function paintCoreState(state, fromCache = false) {
+function paintCoreState(state, fromCache = false, syncBreakpoints = true) {
   const core = state.core;
-  if (core === currentCore) updateUI(state, fromCache);
+  if (core === currentCore) updateUI(state, fromCache, syncBreakpoints);
   else {
     if (coreSelection.shown.includes(core)) {
-      mcBreakpoints[core] = new Set(state.breakpoints || []);
+      if (syncBreakpoints) mcBreakpoints[core] = new Set(state.breakpoints || []);
       updateMCRegisters(core, state.registers);
       updateMCSource(core, state.instructions, state.pc, state.labels || {});
     }

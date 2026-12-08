@@ -140,16 +140,82 @@ test('#56: UART Reset inputs restores the form and clears feedback without a ser
   assert.equal(d.get('uart-inj-status').textContent, '');
 });
 
-test('#66: focusing another core clears stale focused breakpoints before its state arrives', () => {
+test('#66: focusing another core clears stale breakpoints and does not restore cached ones before fresh state arrives', () => {
   const d = dashboard();
-  const rendered = [];
-  d.context.renderBpBar = (prefix, core, bps) => rendered.push({ prefix, core, bps: [...bps] });
-  d.loadFunction('syncGpioLoopback');
-  d.loadFunction('applyCoreSelection');
+  Object.assign(d.context, {
+    cntCycles: d.get('cnt-cycles'),
+    cntStalls: d.get('cnt-stalls'),
+    cntInstrs: d.get('cnt-instrs'),
+    cntIpc: d.get('cnt-ipc'),
+    cntPc: d.get('cnt-pc'),
+    mcBreakpoints: { pru0: new Set(), pru1: new Set() },
+    updateRegisters() {}, syncSpadBanks() {}, updateSpad() {},
+    updateSDPanel() {}, updatePerifPanel() {}, updateI2CPanel() {},
+    updateDevicePanel() {}, updatePins() {}, updateMCRegisters() {},
+    updateMCSource() {}, graphSample() {}, drawGraph() {}, memAutoOnStateChange() {},
+  });
+  d.context.sourceList.querySelectorAll = sel =>
+    sel.includes('src-line-')
+      ? d.context.sourceList.children.filter(child => String(child.id || '').startsWith('src-line-'))
+      : [];
+  for (const name of [
+    'syncGpioLoopback', 'renderBpBar', 'updateSource', 'updateUI',
+    'paintCoreState', 'updateCoreState', 'applyCoreSelection',
+  ]) d.loadFunction(name);
 
-  d.context.clientBreakpoints = new Set([2, 7]);
+  const pru1State = {
+    core: 'pru1',
+    cycles: 5, stall_cycles: 0, instruction_count: 2, ipc: 0.4, pc: 0,
+    carry: false, registers: Array(32).fill('0x00000000'), spad: {}, io: {}, labels: {},
+    instructions: [{ addr: 0, text: 'nop' }, { addr: 1, text: 'halt' }],
+    breakpoints: [1],
+  };
+  d.context.coreStates.pru1 = pru1State;
+  d.context.clientBreakpoints = new Set([0]);
+
   d.context.applyCoreSelection({ used: ['pru0', 'pru1'], shown: ['pru0', 'pru1'], focus: 'pru1' });
 
+  // Cached repaint must not restore stale destination breakpoints before fresh state arrives.
   assert.deepEqual([...d.context.clientBreakpoints], []);
-  assert.deepEqual(rendered.at(-1), { prefix: '', core: 'pru1', bps: [] });
+  const chipList = d.get('bp-chip-list');
+  assert.equal(chipList.children.length, 1);
+  assert.equal(chipList.children[0].className, 'bp-empty');
+  assert.equal(
+    d.context.sourceList.children.some(child => child.classes.has('has-bp')),
+    false,
+    'cached repaint must not mark stale breakpoints in source view',
+  );
+  assert.ok(d.sent.some(msg => msg.action === 'get_state' && msg.core === 'pru1'));
+
+  // A fresh view_only get_state reply from the server restores authoritative breakpoints.
+  d.context.updateCoreState({ ...pru1State, breakpoints: [1], view_only: true });
+  assert.deepEqual([...d.context.clientBreakpoints], [1]);
+  assert.equal(chipList.children.length, 1);
+  assert.equal(chipList.children[0].className, 'bp-chip');
+  assert.equal(
+    d.context.sourceList.children.find(child => child.id === 'src-line-1').classes.has('has-bp'),
+    true,
+  );
+
+  // Clicking the chip remove button sends idempotent remove_breakpoint (never toggle_breakpoint).
+  const removeBtn = chipList.children[0].children[1];
+  d.sent.length = 0;
+  removeBtn.listeners.click();
+  removeBtn.listeners.click();
+  assert.deepEqual(
+    d.sent.map(msg => ({ ...msg })),
+    [
+      { action: 'remove_breakpoint', core: 'pru1', addr: 1 },
+      { action: 'remove_breakpoint', core: 'pru1', addr: 1 },
+    ],
+  );
+
+  // Fresh state after a program load clears breakpoints in the bar and source markers.
+  d.context.updateCoreState({ ...pru1State, breakpoints: [], view_only: false });
+  assert.deepEqual([...d.context.clientBreakpoints], []);
+  assert.equal(chipList.children[0].className, 'bp-empty');
+  assert.equal(
+    d.context.sourceList.children.find(child => child.id === 'src-line-1').classes.has('has-bp'),
+    false,
+  );
 });
