@@ -311,6 +311,9 @@ class Simulator:
         )
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
+        # Host injections start at the shared present, which any core can move.
+        for port in self.mii_rt.ports:
+            port.clock = lambda: self.iep.now_ns
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep

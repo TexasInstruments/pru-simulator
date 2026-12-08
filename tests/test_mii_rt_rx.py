@@ -985,3 +985,22 @@ def test_mux_switch_back_before_eof_ends_the_frame_with_a_crc_error(sim_config):
     data += drain(core, 3000)
     assert len(data) < 64
     assert H.r31(core) & H.RX_EOF and H.r31(core) & H.ERROR_CRC
+
+
+# --------------------------------------------------------------------------
+# Injection time when a core without a receiver is ahead
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("pru,port", [(0, 0), (1, 1)])
+def test_pru_reset_keeps_a_frame_injected_while_an_rtu_is_ahead(sim_config, pru, port):
+    mux = H.MUX_SEL if port else 0
+    sim, core = H.make(sim_config, "am243x", pru=pru,
+                       rxcfg=H.RX_ENABLE | H.CUT_PRE | mux)
+    rtu = sim.cores[f"rtu{pru}"]
+    assert rtu.load_asm(H.SPIN) == []
+    H.run(rtu, 50_000)                               # only the RTU moves
+    frame = sim.mii_rt.port(port).inject_frame(H.payload(60))
+    assert frame.start_ns == sim.iep.now_ns
+    sim.reset(f"pru{pru}")
+    data, _ = H.collect_r31(core, limit=20_000)
+    assert data[:60] == H.payload(60)

@@ -64,6 +64,7 @@ class MiiPort:
         self.index = index
         self.speed = speed
         self.sinks: list = []
+        self.clock = None                  # () -> ns, set by an owner with one
         self.injected: list[InjectedFrame] = []
         self._events: list[_Event] = []
         self._cursors: dict = {}           # sink -> events already delivered to it
@@ -78,8 +79,13 @@ class MiiPort:
 
     @property
     def now_ns(self) -> Fraction:
-        """The furthest time any sink has reached; computed only when asked."""
-        return max((s.time_ns() for s in self.sinks), default=Fraction(0))
+        """The present, for scheduling injections; computed only when asked.
+
+        The furthest time any sink has reached, or the owner's ``clock`` if
+        that is later: a core with no receiver (an RTU) can be ahead of both.
+        """
+        now = max((s.time_ns() for s in self.sinks), default=Fraction(0))
+        return now if self.clock is None else max(now, self.clock())
 
     @property
     def byte_ns(self) -> Fraction:
