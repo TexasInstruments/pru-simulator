@@ -918,3 +918,70 @@ def test_idle_port_still_holds_the_frame_for_a_lagging_receiver(sim_config):
     data, _ = H.collect_r31(pru1, limit=20_000)
     assert data[:60] == H.payload(60)
     assert not port.has_pending(sim.mii_rt.rx[1])
+
+
+# --------------------------------------------------------------------------
+# RX_MUX_SEL changes while a frame is in progress
+# --------------------------------------------------------------------------
+
+def drain(core, cycles):
+    """Pop R31 bytes for *cycles* core cycles; return what arrived."""
+    out = bytearray()
+    end = core.counters.cycles + cycles
+    while core.counters.cycles < end:
+        core.step()
+        if H.r31(core) & H.BYTE_RDY:
+            out.append(H.r31(core) & 0xFF)
+            H.cmd(core, H.POP8)
+            H.run(core, 2)
+    return bytes(out)
+
+
+def select_port(sim, port):
+    mux = H.MUX_SEL if port else 0
+    H.write_word(sim, H.MII_RT_CFG, H.RX_ENABLE | H.CUT_PRE | mux)
+
+
+@pytest.mark.parametrize("target", H.TARGETS)
+def test_mux_switch_does_not_splice_the_other_ports_frame(sim_config, target):
+    sim, core = H.make(sim_config, target)
+    sim.mii_rt.port(0).inject_frame(b"\x02" * 60)
+    sim.mii_rt.port(1).inject_frame(b"\x03" * 60)   # overlaps port 0
+    before = drain(core, 400)                       # both SOFs have passed
+    assert before and set(before) == {0x02}
+    select_port(sim, 1)
+    after = drain(core, 3000)                       # both frames end
+    assert 0x03 not in after
+    assert not H.r31(core) & H.RX_EOF
+    assert 42 not in sim.intc.raised                # PRU0_RX_EOF
+    sim.mii_rt.port(1).inject_frame(H.payload(60))  # the next one is whole
+    data, flags = H.collect_r31(core, limit=20_000)
+    assert data[:60] == H.payload(60) and len(data) == 64
+    assert not flags & (H.ERROR_CRC | H.RX_ERROR)
+
+
+def test_mux_switch_back_does_not_join_two_frames_of_one_port(sim_config):
+    sim, core = H.make(sim_config)
+    port = sim.mii_rt.port(0)
+    port.inject_frame(b"\x02" * 60)
+    second = port.inject_frame(b"\x03" * 60)
+    drain(core, 400)
+    select_port(sim, 1)                              # first frame ends unseen
+    H.run_until(core, lambda: core.counters.cycles * 5 > second.start_ns + 800)
+    select_port(sim, 0)                              # middle of the second one
+    assert 0x03 not in drain(core, 3000)
+    assert not H.r31(core) & H.RX_EOF
+    assert 42 not in sim.intc.raised                 # PRU0_RX_EOF
+
+
+
+def test_mux_switch_back_before_eof_ends_the_frame_with_a_crc_error(sim_config):
+    sim, core = H.make(sim_config)
+    sim.mii_rt.port(0).inject_frame(b"\x02" * 60)
+    data = drain(core, 400)
+    select_port(sim, 1)
+    H.run(core, 200)                                 # a few bytes are missed
+    select_port(sim, 0)
+    data += drain(core, 3000)
+    assert len(data) < 64
+    assert H.r31(core) & H.RX_EOF and H.r31(core) & H.ERROR_CRC

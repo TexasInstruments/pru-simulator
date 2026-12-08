@@ -27,6 +27,10 @@ note says otherwise):
   R31[15:0] and in the RX L2 data banks.  For the L2 banks the TRM gives only
   the halfword notation RXL2[15:8]/[7:0]; the model maps that onto the two
   bytes at buffer offsets 2k and 2k+1 (an assumption, not checked on silicon).
+* A frame takes bytes and its EOF only from the port that gave its SOF.  After
+  an RX_MUX_SEL change the new port is ignored until its next SOF.  A frame
+  whose EOF passes while its port is deselected is dropped with no EOF; one
+  reselected before its EOF resumes with the missed bytes absent.
 """
 
 from __future__ import annotations
@@ -98,6 +102,7 @@ class RxPath:
     def _idle_frame_state(self) -> None:
         self.state = "idle"             # idle | pre | data
         self.seen_frame = False
+        self.frame_port = None          # port whose SOF started this frame
         self.pre_bytes = 0
         self.count = 0                  # bytes after SFD so far, FCS included
         self.frame_bytes = bytearray()
@@ -116,14 +121,17 @@ class RxPath:
     # -- port side ------------------------------------------------------------
     def on_port_event(self, port, ev) -> None:
         if port is not self.port:
+            if ev.kind == "eof" and port.index == self.frame_port:
+                self._idle_frame_state()    # ended while deselected
             return
         if ev.kind == "sof":
             if self.rxcfg & K.RXCFG_RX_ENABLE:
                 self._sof()
+                self.frame_port = port.index
             else:
                 self._idle_frame_state()   # RX disabled: this frame is not seen
-        elif not self.seen_frame:
-            return                          # enabled mid-frame: not ours
+        elif port.index != self.frame_port:
+            return                          # no SOF taken from this port
         elif ev.kind == "byte":
             self._byte(ev.value, ev.err)
         else:
@@ -389,7 +397,7 @@ class RxPath:
         import copy
         keys = ("flags", "l1", "overflow", "pending_pops", "now_cycles", "bank",
                 "status", "meta", "ptr", "blocked", "state", "seen_frame",
-                "pre_bytes", "count", "frame_bytes", "truncated", "discard",
+                "frame_port", "pre_bytes", "count", "frame_bytes", "truncated", "discard",
                 "killed", "pending_ev", "pre_capture", "frames_seen",
                 "l2_done_count")
         snap = copy.deepcopy({k: getattr(self, k) for k in keys})
