@@ -168,6 +168,39 @@ def test_breakpoint_list_remove_clear():
         mcp.pru_breakpoint_remove(address="1")
 
 
+def test_pru_load_clears_breakpoints_only_on_loaded_core():
+    """Loading a new program clears breakpoints on that core only (#66, #103)."""
+    mcp = two_core(lead_src="ldi r0, 1\nldi r1, 2\nhalt",
+                   follow_src="ldi r2, 3\nldi r3, 4\nhalt")
+    mcp.pru_breakpoint(core="pru0", address=1)
+    mcp.pru_breakpoint(core="pru1", address=1)
+
+    # Resetting the core keeps breakpoints for re-running the same program.
+    mcp.pru_reset("pru0")
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": [1]}
+
+    # Loading a new program on pru0 clears pru0's breakpoints without touching pru1.
+    assert mcp.pru_load("ldi r0, 10\nldi r1, 20\nhalt", core="pru0")["success"]
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": []}
+    assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
+
+    # Running the newly loaded program on pru0 reaches halt instead of stale PC 1.
+    result = mcp.pru_run_until(core="pru0")
+    assert result["reason"] == "halted" and result["condition_met"] is True
+    assert mcp.sim.cores["pru0"].registers.read_full(0) == 10
+    assert mcp.sim.cores["pru0"].registers.read_full(1) == 20
+
+    # A failed load leaves the target core's existing breakpoints intact.
+    assert not mcp.pru_load("ldi r1\n", core="pru1")["success"]
+    assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
+
+    # Loading an ELF via Simulator.load_elf clears breakpoints on that core only.
+    mcp.pru_breakpoint(core="pru0", address=2)
+    assert mcp.sim.load_elf("pru0", ELF_FIXTURE.read_bytes()) == []
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": []}
+    assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
+
+
 # ---- pru_config / pru_peripherals -------------------------------------------
 
 def test_pru_config():

@@ -746,6 +746,60 @@ def test_a_failed_load_keeps_the_faulting_program_and_its_fault(load):
     assert core.halted
 
 
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda core: core.load_asm("ldi r0, 10\nldi r1, 20\nhalt"),
+        lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+    ],
+    ids=["load_asm", "load_binary"],
+)
+def test_loading_a_program_clears_the_previous_programs_breakpoints(load):
+    """Breakpoints belong to the loaded program's addresses, so a load clears them."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.update({1, 2})
+
+    assert load(core) == []
+    assert core.breakpoints == set()
+
+    # Running the newly loaded program must not stop at the old breakpoint address.
+    core.reset()
+    core.run()
+    assert core.halted
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda core: core.load_asm("ldi r1\n"),
+        lambda core: core.load_binary(["not a word"], b"", 0),
+        lambda core: core.load_binary([], b"x", 0xF0000000),
+    ],
+    ids=["load_asm", "bad_disassembly", "unmapped_data"],
+)
+def test_a_failed_load_keeps_the_previous_programs_breakpoints(load):
+    """A load that fails installs nothing, so existing breakpoints stay in place."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.update({1, 2})
+
+    assert load(core) != []
+    assert core.breakpoints == {1, 2}
+
+
+def test_reset_preserves_breakpoints_for_the_loaded_program():
+    """Resetting execution keeps breakpoints on the currently loaded program."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.add(1)
+
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+    core.reset()
+    assert core.breakpoints == {1}
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+
 # ---------------------------------------------------------------------------
 # load_asm error handling
 # ---------------------------------------------------------------------------

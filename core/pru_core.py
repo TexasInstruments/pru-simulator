@@ -187,13 +187,15 @@ class PRUCore:
 
         Loading installs instructions only: halted, pc, loop state and
         registers are left as they were, so reset() the core before running a
-        newly loaded program. A successful load drops the recorded fault; a
-        failed parse leaves the previous program and its fault in place.
+        newly loaded program. A successful load drops the recorded fault and
+        breakpoints; a failed parse leaves the previous program, its fault and
+        its breakpoints in place.
         """
         errors: list[str] = []
         try:
             self.instructions = self._parser.parse_text(source, include_paths)
             self.fault = None  # a fault belongs to the program that raised it
+            self.breakpoints.clear()  # breakpoints belong to the loaded program
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         return errors
@@ -206,8 +208,9 @@ class PRUCore:
 
         Loading installs instructions only: halted, pc, loop state and
         registers are left as they were, so reset() the core before running a
-        newly loaded program. A successful load drops the recorded fault; a
-        failed load leaves the previous program and its fault in place.
+        newly loaded program. A successful load drops the recorded fault and
+        breakpoints; a failed load leaves the previous program, its fault and
+        its breakpoints in place.
         """
         from .disassembler import disassemble
         errors: list[str] = []
@@ -220,6 +223,7 @@ class PRUCore:
             # Store symbols as labels (name → addr) for the frontend
             self._parser.labels = {name: addr for addr, name in syms.items()}
             self.fault = None
+            self.breakpoints.clear()
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         return errors

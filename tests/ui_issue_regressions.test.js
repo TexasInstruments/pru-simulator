@@ -139,3 +139,17 @@ test('#56: UART Reset inputs restores the form and clears feedback without a ser
   reset.listeners.click();
   assert.equal(d.get('uart-inj-status').textContent, '');
 });
+
+test('#66: focusing another core clears stale focused breakpoints before its state arrives', () => {
+  const d = dashboard();
+  const rendered = [];
+  d.context.renderBpBar = (prefix, core, bps) => rendered.push({ prefix, core, bps: [...bps] });
+  d.loadFunction('syncGpioLoopback');
+  d.loadFunction('applyCoreSelection');
+
+  d.context.clientBreakpoints = new Set([2, 7]);
+  d.context.applyCoreSelection({ used: ['pru0', 'pru1'], shown: ['pru0', 'pru1'], focus: 'pru1' });
+
+  assert.deepEqual([...d.context.clientBreakpoints], []);
+  assert.deepEqual(rendered.at(-1), { prefix: '', core: 'pru1', bps: [] });
+});

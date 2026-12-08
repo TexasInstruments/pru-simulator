@@ -4404,6 +4404,8 @@ function applyCoreSelection(next, fromSession = false) {
     // Inspection must not detach a running device or change execution membership.
     selectEditorCore(currentCore);
     prevRegisters = mcFreshRegs(); _lastSourceKey = '';
+    clientBreakpoints = new Set();
+    if (typeof renderBpBar === 'function') renderBpBar("", currentCore, clientBreakpoints);
     sourceList.replaceChildren(); initSpadState();
     devicePanelCore = currentCore;
     updateCtableForCore();
