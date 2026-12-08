@@ -738,6 +738,10 @@ class PRUCore:
             io_port.advance_devices(elapsed_cycles)
         else:
             io_port._device_cycle += elapsed_cycles
+        # MII_RT RX path: sees the cycle count after this instruction, so the
+        # next R31 read observes everything that arrived by then.
+        if io_port.mii_rx is not None:
+            io_port.mii_rx.advance_cycles(self.counters.cycles)
         # XFR2TR runs independently for every elapsed core cycle, including
         # stalls.  Keep it separate from the shared device bus because it is
         # attached only to RTU_PRU0/1.
@@ -760,6 +764,8 @@ class PRUCore:
         io_port = self.io_port
         if io_port.perif is not None:
             io_port.perif.advance_cycles(self.counters.cycles)
+        if io_port.mii_rx is not None:
+            io_port.mii_rx.advance_cycles(self.counters.cycles)
         if io_port.device_bus.devices:
             io_port.advance_devices(1)
         else:
