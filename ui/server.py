@@ -175,6 +175,8 @@ def _snapshot_core(c) -> dict:
     return {
         "pc": c.pc,
         "halted": c.halted,
+        "sleeping": c.sleeping,
+        "wakeup_en": c.wakeup_en,
         "fault": dict(c.fault) if c.fault is not None else None,
         "loop_state": {"count": ls.count, "start_address": ls.start_address,
                        "end_address": ls.end_address} if ls else None,
@@ -213,6 +215,7 @@ def _snapshot(core: str) -> dict:
         "loopback": sim._loopback.snapshot(),
         "mem": [bytes(r._data) for r in sim.memory.regions],
         "iep": sim.iep.snapshot(),
+        "intc": sim.intc.snapshot(),
         "paced_pending": copy.deepcopy(sim._paced_pending),
     }
 
@@ -220,6 +223,8 @@ def _snapshot(core: str) -> dict:
 def _restore_core(c, snap: dict) -> None:
     c.pc = snap["pc"]
     c.halted = snap["halted"]
+    c.sleeping = snap.get("sleeping", False)
+    c.wakeup_en = snap.get("wakeup_en", 0)
     c.fault = dict(snap["fault"]) if snap["fault"] is not None else None
     c.loop_state = LoopState(**snap["loop_state"]) if snap["loop_state"] else None
     c.registers.regs = list(snap["regs"])
@@ -261,6 +266,8 @@ def _restore(core: str, snap: dict) -> None:
     if snap.get("iep") is not None:
         sim.iep.restore(snap["iep"])
         _apply_iep_override()
+    if snap.get("intc") is not None:
+        sim.intc.restore(snap["intc"])
     if snap.get("device_bus") is not None:
         sim.device_bus.restore(snap["device_bus"])
     if snap.get("xfr") is not None:
@@ -950,7 +957,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 error = None
                 try:
                     steps = 0
-                    while steps < max_steps and not pru.halted and pru.pc < len(pru.instructions):
+                    while (steps < max_steps and not pru.halted and pru.pc < len(pru.instructions)
+                           and not pru.asleep_for_good):
                         pru.step()
                         steps += 1
                         if capture and _capture_due(pru, steps, stride):
@@ -1015,7 +1023,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         partner_bp = [p.pc in p.breakpoints for p in partner_prus]
                         if any(partner_bp):
                             break
-                        if lead_pru.halted or lead_pru.pc >= len(lead_pru.instructions):
+                        # A sleeping core may be armed by one that still runs.
+                        if (lead_pru.halted or lead_pru.pc >= len(lead_pru.instructions)
+                                or not any(p.can_execute for p in [lead_pru, *partner_prus])):
                             break
                 except ValueError as ve:
                     error = {"type": "error", "errors": [str(ve)]}
@@ -1189,7 +1199,8 @@ async def websocket_endpoint(websocket: WebSocket):
                                         if sim.cores[name].pc in sim.cores[name].breakpoints}
                     if _execution_owner is websocket and (breakpoint_cores or any(
                             sim.cores[name].halted or sim.cores[name].pc >= len(sim.cores[name].instructions)
-                            for name in stepped)):
+                            for name in stepped)
+                            or not any(sim.cores[name].can_execute for name in stepped)):
                         _stop_execution()
                 _publish_updates(websocket, captured_cores, breakpoint_cores,
                                  throttle=action in {"run", "run_multicore"} and _execution_owner is websocket)

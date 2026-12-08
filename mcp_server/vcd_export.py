@@ -97,7 +97,7 @@ def export_pin_waveform(sim, core: str, path: str, max_steps: int = 10000,
     steps_executed = 0
     transition_count = 0
     for _ in range(max_steps):
-        if pru.halted or pru.pc >= len(pru.instructions):
+        if pru.halted or pru.pc >= len(pru.instructions) or pru.asleep_for_good:
             break
         before_cycle = pru.counters.cycles
         pru.step()
@@ -122,8 +122,10 @@ def export_pin_waveform(sim, core: str, path: str, max_steps: int = 10000,
     complete = pru.halted or pru.pc >= len(pru.instructions)
     if pru.halted:
         stop_reason = "halted"
-    elif pru.pc >= len(pru.instructions):
-        stop_reason = "end_of_program"
+    elif complete:
+        stop_reason = "end_of_program"     # also after a final SLP
+    elif pru.asleep_for_good:
+        stop_reason = "sleeping"
     else:
         stop_reason = "max_steps"
 

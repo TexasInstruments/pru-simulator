@@ -374,7 +374,8 @@ def run(args: argparse.Namespace) -> tuple[int, dict]:
         if condition_met():
             reason = "halted" if args.until == "halt" else "condition_met"
             break
-        if after["halted"]:
+        if after["halted"] or (args.until == "halt"
+                               and sim.cores[args.core].asleep_for_good):
             reason = "condition_unmet"
             break
         if (after["pc"], after["cycles"], after["instruction_count"]) == (

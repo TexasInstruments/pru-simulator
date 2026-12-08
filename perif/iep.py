@@ -77,7 +77,8 @@ core cycles. Resetting one core rebases it at the current shared time; a full
 hardware reset clears the timer registers and timeline.
 
 Not modelled: shadow mode (IEP_CMP_CFG_REG[17] SHADOW_EN), slow compensation,
-sync/EHRPWM counter reset, interrupt routing, and the pin/event routing that
+sync/EHRPWM counter reset, the per-compare event outputs (only the global
+capture/compare event, INTC system event 7, is published), and the pin/event routing that
 decides WHICH external signal drives capture event n - here the event is raised
 by the harness or by another model calling `capture_event()`. Reads of
 unimplemented offsets return zero and writes are ignored, so firmware touching
@@ -104,6 +105,8 @@ RXIPG0 = 0xB8
 RXIPG1 = 0xBC
 CMP8_REG0 = 0xC0
 
+# SPRUIM2J Table 6-113 / SPRUJB6B Table 7-67: pr<n>_iep_tim_cap_cmp_pend.
+EVENT_CAP_CMP = 7
 NUM_COMPARE = 16
 # CMP0..CMP7 are contiguous from 0x78; RXIPG0/1 occupy 0xB8/0xBC; CMP8..CMP15
 # resume at 0xC0.
@@ -186,6 +189,11 @@ class IepTimer:
             raise ValueError(f"OCP clock must be positive, got {ocp_clock_mhz}")
         self.iepclk = 0
         self._global_cfg = 0
+        # INTC publisher: callable(event) raised on a compare hit or capture
+        # (SPRUIM2J 6.4.13 "one global event output for interrupt generation
+        # triggered by any compare event"; Table 6-113 event 7,
+        # pr<n>_iep_tim_cap_cmp_pend). None until a Simulator wires an INTC.
+        self.event_sink = None
         self.reset()
 
     def reset(self) -> None:
@@ -375,6 +383,7 @@ class IepTimer:
                     distance = hit_distance(start, self.compare[j])
                     if distance is not None and distance <= length:
                         self.cmp_status |= 1 << j
+                        self._publish_event()
 
         reset_distance = (hit_distance(self.count, self.compare[0])
                           if self.cmp0_rst_cnt_en and self.cmp_enabled(0) else None)
@@ -416,6 +425,11 @@ class IepTimer:
     def cap_valid(self, n: int) -> bool:
         return bool(self.cap_status & (1 << n))
 
+    def _publish_event(self) -> None:
+        """Pulse INTC system event 7 (IEP0 capture/compare pending)."""
+        if self.event_sink is not None:
+            self.event_sink(EVENT_CAP_CMP)
+
     # -- capture ---------------------------------------------------------
     def capture_event(self, n: int) -> bool:
         """Latch the current counter into capture slot *n*.
@@ -432,6 +446,7 @@ class IepTimer:
             return False
         self.capture[n] = self.count
         self.cap_status |= 1 << n
+        self._publish_event()
         return True
 
     # -- timeline --------------------------------------------------------
@@ -445,6 +460,7 @@ class IepTimer:
         for j in range(NUM_COMPARE):
             if self.cmp_enabled(j) and self.count == self.compare[j]:
                 self.cmp_status |= 1 << j
+                self._publish_event()
                 if j == 0:
                     hit0 = True
 

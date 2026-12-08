@@ -134,6 +134,11 @@ class PRUCore:
         self.vbus_memory: MemoryBus = vbus_memory if vbus_memory is not None else MemoryBus()
         self.pc: int = 0
         self.halted: bool = False
+        # SLP: the core stops issuing instructions until an R31 status input
+        # enabled in PRU_WAKEUP_EN asserts (SPRUIM2J Table 14-10066, offset
+        # 0x8 of the core's CTRL block). Unlike HALT this is not permanent.
+        self.sleeping: bool = False
+        self.wakeup_en: int = 0
         self.fault: dict | None = None
         self.instructions: list[Instruction] = []
         self.loop_state: LoopState | None = None
@@ -233,6 +238,8 @@ class PRUCore:
             self.reset_observer()
         self.pc = 0
         self.halted = False
+        self.sleeping = False
+        self.wakeup_en = 0
         self.fault = None
         self.loop_state = None
         for acc in self.accelerators.values():
@@ -266,6 +273,21 @@ class PRUCore:
         # Pre-tick: advance UART frame generator before instruction reads R31
         if self.io_port.uart_generator is not None:
             self.io_port.uart_generator.tick(self.counters.cycles)
+
+        if self.sleeping:
+            # SLP: wake when an R31 status input enabled in PRU_WAKEUP_EN is
+            # asserted (SPRUIM2J Table 14-10066: WAKEUP_EN is ANDed with the
+            # R31 status inputs).  Otherwise one idle cycle passes and no
+            # instruction issues or retires.
+            if self.io_port.read_r31() & self.wakeup_en:
+                self.sleeping = False
+            else:
+                self._advance_idle_cycle()
+                # The sigma-delta filter keeps sampling while the core sleeps;
+                # its R31 status can be the wake source.
+                if self.io_port.sd_filter is not None:
+                    self.io_port.sd_filter.tick()
+                return
 
 
         # The MAC samples R28/R29 one instruction late (silicon, upstream #58).
@@ -643,7 +665,12 @@ class PRUCore:
             self.halted = True
 
         elif op == "SLP":
-            self.halted = True
+            # Sleep, then resume at the next instruction on a wake event
+            # (upstream #132).  SLP itself retires; the sleep cycles do not.
+            # The SLP immediate (0/1) selects whether the PRU is also disabled
+            # on wake in silicon; the TRM text gives no further detail, so both
+            # forms sleep until woken.
+            self.sleeping = True
 
         elif op == "ZERO":
             # ZERO &reg, length  (length in bytes)
@@ -764,15 +791,36 @@ class PRUCore:
             io_port.advance_devices(1)
         else:
             io_port._device_cycle += 1
-        self.task_ring.tick(1)
+        if self.task_ring is not None:
+            self.task_ring.tick(1)
         if self.cycle_observer is not None:
             self.cycle_observer(1)
+
+    @property
+    def asleep_for_good(self) -> bool:
+        """Asleep after SLP, unable to resume by itself, no ring copy pending.
+
+        Either no R31 input is enabled in PRU_WAKEUP_EN, or the SLP was the
+        last instruction.  Another core can still write PRU_WAKEUP_EN, so
+        multicore run loops also check ``can_execute`` on the cores they step.
+        """
+        return (self.sleeping and not self.halted
+                and (not self.wakeup_en or self.pc >= len(self.instructions))
+                and not (self.task_ring is not None and self.task_ring.busy))
+
+    @property
+    def can_execute(self) -> bool:
+        """True while stepping this core can still issue an instruction."""
+        return not (self.halted or self.pc >= len(self.instructions)
+                    or self.asleep_for_good)
 
     def run(self, max_steps: int = 100_000) -> int:
         """Run until halted or max_steps reached. Returns steps executed."""
         steps = 0
         while steps < max_steps:
             running = not self.halted and self.pc < len(self.instructions)
+            if self.asleep_for_good:
+                break
             if not running and not (self.task_ring is not None and self.task_ring.busy):
                 break
             if self.pc in self.breakpoints:

@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 _MASK_20 = 0x000FFFFF
 _I2C_SCL_BIT = 0
 _I2C_SDA_BIT = 1
+_R31_VEC_VALID = 1 << 5
+_EVENT_PRU_MST_INTR_BASE = 16
 
 
 class IOPort:
@@ -37,6 +39,11 @@ class IOPort:
         self._device_pin_mask = 0
         self.gpo_drive_mask: int = 0
         self._device_cycle = 0        # last cycle seen, for write-triggered settles
+        # Local INTC hookup (perif/intc.py), set by Simulator.  intc_r31()
+        # returns host-interrupt bits 30/31 for this core; event_sink(n) pulses
+        # INTC system event n for R31 event writes.
+        self.intc_r31 = None
+        self.event_sink = None
 
     # ------------------------------------------------------------------
     # R30 / GPO
@@ -216,16 +223,29 @@ class IOPort:
 
     def read_r31(self) -> int:
         """Return R31 value: Peripheral status if perif mode active, else SD
-        status if sd_en active, else GPI masked to 20 bits."""
+        status if sd_en active, else GPI masked to 20 bits.  Bits 30/31 carry
+        the local INTC host interrupts wired to this core (SPRUIM2J 6.4.7.1),
+        read live on every access."""
         if self.perif is not None and self.perif.enabled:
-            return self.perif.get_r31_status()
-        if self.sd_filter is not None and self.sd_filter.sd_en:
-            return self.sd_filter.get_r31_status()
-        return self.gpi & _MASK_20
+            value = self.perif.get_r31_status()
+        elif self.sd_filter is not None and self.sd_filter.sd_en:
+            value = self.sd_filter.get_r31_status()
+        else:
+            value = self.gpi & _MASK_20
+        if self.intc_r31 is not None:
+            value |= self.intc_r31()
+        return value
 
     def write_r31(self, value: int) -> None:
         """Process R31 write as a Peripheral command (if perif mode active),
-        else as an SD command (if SD mode active)."""
+        else as an SD command (if SD mode active).
+
+        Independently of mode, R31 bit 5 (pru<n>_r31_vec_valid) with bits 3:0
+        (pru<n>_r31_vec) pulses INTC system event 16 + vec, the
+        pr<k>_pru_mst_intr[vec] event (SPRUIM2J 6.4.5.2.2.2 Table 6-67;
+        SPRUJB6B 7.3.5.2.2.2; events 16..31 per Table 6-113 / 7-67)."""
+        if value & _R31_VEC_VALID and self.event_sink is not None:
+            self.event_sink(_EVENT_PRU_MST_INTR_BASE + (value & 0xF))
         if self.perif is not None and self.perif.enabled:
             self.perif.process_r31_command(value)
             return
