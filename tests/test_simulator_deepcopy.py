@@ -321,6 +321,23 @@ def test_copy_still_owns_its_ssi_emulator_block():
         SSIEmulatorRuntime(mcp.sim).load()
 
 
+def test_copy_can_close_an_emulator_whose_leases_were_released():
+    # The claim must name its runtime, not just be a flag: with the GPIO leases
+    # released, nothing else in the copy leads back to the runtime.
+    mcp = PRUSimulatorMCP()
+    runtime = SSIEmulatorRuntime(mcp.sim)
+    runtime.load()
+    mcp.sim.device_bus.release_core_outputs(runtime)
+    clone = copy.deepcopy(mcp.sim)
+
+    with pytest.raises(ValueError, match="another SSI emulator"):
+        SSIEmulatorRuntime(clone).load()
+    clone._ssi_emulator_owner.close()
+    SSIEmulatorRuntime(clone).load()          # the copy is free again
+    with pytest.raises(ValueError, match="another SSI emulator"):
+        SSIEmulatorRuntime(mcp.sim).load()    # the original still holds its claim
+
+
 # ----------------------------------------------------------------------
 # Guard: walks everything reachable from the simulator (attributes, slots,
 # containers including deques, closures and defaultdict factories) in the
@@ -346,6 +363,7 @@ def _children(obj):
         yield from (cell.cell_contents for cell in obj.__closure__ or ())
         yield from obj.__defaults__ or ()
         yield from (obj.__kwdefaults__ or {}).values()
+        yield from obj.__dict__.values()      # state kept on the function itself
         return
     elif isinstance(obj, (types.MethodType, types.BuiltinMethodType)):
         yield obj.__self__
@@ -353,7 +371,12 @@ def _children(obj):
         yield from (obj.func, obj.args, obj.keywords)
     yield from getattr(obj, "__dict__", {}).values()
     for cls in type(obj).__mro__:
-        for slot in cls.__dict__.get("__slots__", ()):
+        slots = cls.__dict__.get("__slots__", ())
+        for slot in (slots,) if isinstance(slots, str) else slots:
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            if slot.startswith("__") and not slot.endswith("__"):
+                slot = f"_{cls.__name__.lstrip('_')}{slot}"      # name mangling
             if hasattr(obj, slot):
                 yield getattr(obj, slot)
 
@@ -376,7 +399,8 @@ def _harmless_to_share(obj) -> bool:
     if isinstance(obj, (tuple, frozenset)):
         return all(_harmless_to_share(item) for item in obj)
     if isinstance(obj, types.FunctionType):
-        return not (obj.__closure__ or obj.__defaults__ or obj.__kwdefaults__)
+        return not (obj.__closure__ or obj.__defaults__ or obj.__kwdefaults__
+                    or obj.__dict__)
     return False
 
 
@@ -400,3 +424,58 @@ def test_copy_shares_no_mutable_state_with_original(scenario):
               if key in mine and not _harmless_to_share(obj)]
 
     assert shared == []
+
+
+# ----------------------------------------------------------------------
+# The guard itself: a shallow copy shares everything, so each hiding place
+# below must make it report something.
+# ----------------------------------------------------------------------
+
+def _shared_by_shallow_copy(original):
+    mine = _reachable(original)
+    theirs = _reachable(copy.copy(original), stop=mine.keys())
+    return [obj for key, obj in theirs.items()
+            if key in mine and not _harmless_to_share(obj)]
+
+
+def _closure():
+    state = []
+    return lambda: state
+
+
+class _StringSlot:
+    __slots__ = "callback"                  # a str, not a tuple of names
+
+
+class _PrivateSlot:
+    __slots__ = ("__callback",)
+
+
+def test_guard_sees_a_closure_in_a_string_declared_slot():
+    holder = _StringSlot()
+    holder.callback = _closure()
+    assert _shared_by_shallow_copy(holder)
+
+
+def test_guard_sees_a_closure_in_a_private_slot():
+    holder = _PrivateSlot()
+    holder._PrivateSlot__callback = _closure()
+    assert _shared_by_shallow_copy(holder)
+
+
+def _stateful_callback():
+    return 0
+
+
+def test_guard_sees_mutable_state_kept_on_a_closure_free_function():
+    _stateful_callback.calls = []            # no closure, no defaults
+    holder = types.SimpleNamespace(callback=_stateful_callback)
+    assert _shared_by_shallow_copy(holder)
+
+
+def _plain_function():
+    return 0
+
+
+def test_guard_still_allows_a_plain_module_level_function():
+    assert _harmless_to_share(_plain_function)
