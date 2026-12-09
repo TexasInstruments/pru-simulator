@@ -81,10 +81,19 @@ try:
             setstate("stop")
         print(json.dumps({"elf": os.path.basename(elf), "runs": out}), flush=True)
 finally:
-    if state() == "running":
-        setstate("stop")
-    with open(rp + "/firmware", "w") as f:
-        f.write(orig_fw)
+    # Each step on its own, so one failing cannot skip the rest: a core left
+    # crashed or running is stopped, then the firmware name is restored, and
+    # the temporary firmware file is always removed.
+    try:
+        if state() != "offline":
+            setstate("stop")
+    except OSError as e:
+        print(f"could not stop {rp}: {e}", file=sys.stderr)
+    try:
+        with open(rp + "/firmware", "w") as f:
+            f.write(orig_fw)
+    except OSError as e:
+        print(f"could not restore {rp}/firmware to {orig_fw}: {e}", file=sys.stderr)
     os.remove(FW_PATH)
     if m is not None:
         m.close()

@@ -674,7 +674,10 @@ class PRUSimulatorMCP:
         io_mode (gpio/perif/sd) and gpcfg mux_sel; sd, perif and i2c blocks
         when present (else null); perif loopback; IEP timer; MAC and CRC
         accelerators; scratchpad banks; XFR shift enable; constant table
-        C0-C31; attached device bus (only when active).
+        C0-C31; attached device bus (only when active). Where the IEP
+        registers are not mapped (AM335x), iep.registers is false and the
+        timer state (count, global_cfg, compare, capture) is null; the IEP
+        clock fields stay.
         """
         c = self.sim._get_core(core)
         sim = self.sim
@@ -682,6 +685,7 @@ class PRUSimulatorMCP:
         perif_data = sim.perif_state(core)
         mux_sel = sim.gpcfg_state(core)["mux_sel"]
         iep = sim.iep
+        iep_mapped = getattr(sim, "has_iep_registers", True)
         out = {
             "core": core,
             "io_mode": io_mode(sim, core, sd_data, perif_data, mux_sel),
@@ -692,13 +696,14 @@ class PRUSimulatorMCP:
             "i2c": sim.i2c_state(core),
             "perif_loopback": sim.loopback_state() if perif_data is not None else None,
             "iep": {
-                "count": iep.count,
+                "registers": iep_mapped,
+                "count": iep.count if iep_mapped else None,
                 "clock_mhz": float(iep.active_clock_mhz),
                 "external_mhz": float(iep.external_clock_hz / 1_000_000),
                 "core_clock": bool(iep.iepclk & iep.IEPCLK_OCP_EN),
-                "global_cfg": iep.global_cfg,
-                "compare": list(iep.compare),
-                "capture": list(iep.capture),
+                "global_cfg": iep.global_cfg if iep_mapped else None,
+                "compare": list(iep.compare) if iep_mapped else None,
+                "capture": list(iep.capture) if iep_mapped else None,
             },
             "mac": read_mac(c),
             "crc": read_crc(c),

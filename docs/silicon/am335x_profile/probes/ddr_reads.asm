@@ -1,6 +1,8 @@
 ; AM335x PRU0: DDR read cost. 32 back-to-back LBBO reads of 0x80000000 for
 ; each of 4, 32 and 64 bytes, a CYCLE read before and after each; the delta
-; (which includes one 4-cycle CYCLE read) is stored. DDR is only read.
+; (which includes one 4-cycle CYCLE read) is stored. The DDR costs quoted in
+; memory_am335x.cfg subtract it: a stored 52 is a 48-cycle load. DDR is only
+; read.
 ; Words at data RAM 0x200 onward (96), count at 0x1F4, marker at 0x1F0.
 
     .sect   ".resource_table:retain", RW

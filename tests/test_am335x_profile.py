@@ -381,3 +381,16 @@ def test_am335x_preset_copied_alone_does_not_take_am243x_constants(tmp_path):
         (ROOT / "config" / "constants_am243x.cfg").read_text())
     sim = Simulator(str(cfg))
     assert sim.cores["pru0"].constant_table.resolve(1) == 0
+
+
+def test_mcp_peripherals_report_no_iep_timer_on_am335x():
+    # The IEP registers are unmapped on AM335x, so the MCP tool reports no
+    # timer state; the IEP clock, which IEPCLK still selects, is reported.
+    from mcp_server.server import PRUSimulatorMCP
+    iep = PRUSimulatorMCP(config_path=AM335X).pru_peripherals()["iep"]
+    assert iep["registers"] is False
+    assert iep["count"] is iep["global_cfg"] is iep["compare"] is iep["capture"] is None
+    assert iep["clock_mhz"] > 0
+    other = PRUSimulatorMCP(config_path=str(ROOT / "config" / "memory_am62x.cfg"))
+    assert other.pru_peripherals()["iep"]["registers"] is True
+    assert len(other.pru_peripherals()["iep"]["compare"]) > 0

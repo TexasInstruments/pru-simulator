@@ -56,10 +56,19 @@ try:
         out.append(list(struct.unpack_from(f"<{nwords}I", m, 0x200)) if ok else None)
         setstate("stop")
 finally:
-    if open(rp + "/state").read().strip() == "running":
-        setstate("stop")
-    with open(rp + "/firmware", "w") as f:
-        f.write(orig)
+    # Each step on its own, so one failing cannot skip the rest: a core left
+    # crashed or running is stopped, then the firmware name is restored, and
+    # the temporary firmware file is always removed.
+    try:
+        if open(rp + "/state").read().strip() != "offline":
+            setstate("stop")
+    except OSError as e:
+        print(f"could not stop {rp}: {e}", file=sys.stderr)
+    try:
+        with open(rp + "/firmware", "w") as f:
+            f.write(orig)
+    except OSError as e:
+        print(f"could not restore {rp}/firmware to {orig}: {e}", file=sys.stderr)
     os.remove(FW_PATH)
     if m is not None:
         m.close()

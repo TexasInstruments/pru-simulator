@@ -606,6 +606,9 @@ class Simulator:
                 core.io_port.perif = None
             self._gpcfg.on_mux_change = None
         self.has_sd_perif = not am335x
+        # AM335x keeps the IEP model for IEPCLK and timekeeping, but its
+        # registers are unmapped, so the timer state is not reported.
+        self.has_iep_registers = not am335x
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep

@@ -23,7 +23,12 @@ registers with the simulator.
    instruction stream also runs in the simulator, and `index.json` records the
    simulator's registers, the tests that use the program, and the timing
    registers: every register a load filled from CYCLE, found by watching the
-   simulator's bus:
+   simulator's bus. That run is also checked: a program whose emitted form
+   stores or loads outside the bounds, uses the XFR2VBUS bus, or leaves C24
+   remapped is dropped and listed. These checks catch mistakes; the simulator
+   is not a sandbox, so only run programs you have read. Programs are numbered
+   by their first test, then core and source, so the names do not depend on
+   capture order:
 
        python docs/silicon/harness/gen_cases.py captured.json docs/silicon/am62x AM62x
 

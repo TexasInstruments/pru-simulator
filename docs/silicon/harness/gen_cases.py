@@ -12,6 +12,11 @@ Keeps each distinct (target, core, program) that:
   - loaded only inside the PRU-ICSS, or on AM335x from the DDR window.
 Everything else (fault tests, programs that preload memory, CTRL windows
 declared by a test's own config) checks a modelling choice, not silicon.
+The emitted program is then replayed in the simulator exactly as it will run
+on the board (prefix, CONTROL = 0), and is dropped if that replay stores or
+loads outside those bounds, uses the XFR2VBUS bus, or leaves C24 away from
+its reset mapping (the epilogue stores through C24). The simulator is not a
+sandbox: these checks catch mistakes, so only run reviewed programs.
 
 Each source is the test's program with a prefix and an epilogue:
   prefix:   r0-r29 zeroed (silicon keeps registers across a restart; the
@@ -73,17 +78,34 @@ def runs_on_silicon(x):
 
 
 def run_watching_cycle(sim, core, is_ddr=lambda a: False, limit=50_000):
-    """Run *core* to HALT; return the registers that loaded CTRL +0x0C, and
-    those of them loaded after the first read for which *is_ddr* is true."""
+    """Run *core* to HALT; return the registers that loaded CTRL +0x0C, those
+    of them loaded after the first read for which *is_ddr* is true, and every
+    access: {"reads", "writes", "vbus"}, each a list of (address, length),
+    and "error", what the simulator raised, if anything."""
     pru, cycle = sim.cores[core], CTRL[core] + 0x0C
     bus = pru.memory
     reads, orig = [], bus.read
+    seen = {"reads": [], "writes": [], "vbus": [], "error": None}
 
     def watch(addr, length, **kw):
         reads.append((addr, length))
+        seen["reads"].append((addr, length))
         return orig(addr, length, **kw)
 
-    bus.read = watch
+    def watch_write(addr, data, _orig=bus.write):
+        seen["writes"].append((addr, len(data)))
+        return _orig(addr, data)
+
+    def watch_vbus(orig_fn):
+        def f(addr, data_or_len, *a, **kw):
+            n = data_or_len if isinstance(data_or_len, int) else len(data_or_len)
+            seen["vbus"].append((addr, n))
+            return orig_fn(addr, data_or_len, *a, **kw)
+        return f
+
+    bus.read, bus.write = watch, watch_write
+    pru.vbus_memory.read = watch_vbus(pru.vbus_memory.read)
+    pru.vbus_memory.write = watch_vbus(pru.vbus_memory.write)
     timing, after_ddr, ddr_seen = set(), set(), False
     try:
         for _ in range(limit):
@@ -91,7 +113,11 @@ def run_watching_cycle(sim, core, is_ddr=lambda a: False, limit=50_000):
                 break
             instr = pru.instructions[pru.pc]
             reads.clear()
-            pru.step()
+            try:
+                pru.step()
+            except Exception as e:       # e.g. an access to an unmapped address
+                seen["error"] = str(e)
+                break
             if instr.opcode not in ("LBBO", "LBCO"):
                 continue
             ddr_now = any(is_ddr(addr) for addr, _ in reads)
@@ -105,9 +131,26 @@ def run_watching_cycle(sim, core, is_ddr=lambda a: False, limit=50_000):
                             after_ddr.add((first + b - addr) // 4)
             ddr_seen = ddr_seen or ddr_now
     finally:
-        del bus.read
-    assert pru.halted and pru.fault is None
-    return sorted(timing), sorted(after_ddr)
+        del bus.read, bus.write, pru.vbus_memory.read, pru.vbus_memory.write
+    return sorted(timing), sorted(after_ddr), seen
+
+
+def replay_problem(x, sim, seen):
+    """Why the replay of *x* must not run on a board, or None."""
+    pru = sim.cores[x["core"]]
+    if seen["vbus"]:
+        return "uses the XFR2VBUS bus"
+    if seen["error"] or not pru.halted or pru.fault is not None:
+        return "does not halt cleanly"
+    if any(a + n > 0x40000 for a, n in seen["writes"]):
+        return "stores outside the PRU-ICSS"
+    if not all(a + n <= 0x40000 or is_ddr(x, a) for a, n in seen["reads"]):
+        return "loads outside the PRU-ICSS and DDR window"
+    reset = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
+    if sim.cores[x["core"]].constant_table.resolve(24) != \
+            reset.cores[x["core"]].constant_table.resolve(24):
+        return "leaves C24 remapped, so the epilogue's stores would miss"
+    return None
 
 
 def main():
@@ -121,7 +164,11 @@ def main():
             keep.setdefault(key, x)
     os.makedirs(outdir, exist_ok=True)
     index = []
-    for i, (key, x) in enumerate(sorted(keep.items(), key=lambda kv: min(tests[kv[0]]))):
+    # Named by position: first test, then core and source to break ties, so
+    # the names do not depend on the order the programs were captured in.
+    order = sorted(keep.items(), key=lambda kv: (min(tests[kv[0]]), kv[0][1], kv[0][2]))
+    refused, i = [], 0
+    for key, x in order:
         lines = x["source"].strip().splitlines()
         assert lines[-1].strip() == "halt"
         pre = ["zero &r0, 120", f"ldi32 r0, {CTRL[x['core']]:#x}", "ldi r1, 0",
@@ -132,9 +179,14 @@ def main():
         sim = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
         sim.memory.write(CTRL[x["core"]], bytes(4))
         assert sim.load(x["core"], "\n".join(body + ["halt"])) == []
-        timing, after_ddr = run_watching_cycle(sim, x["core"], lambda a: is_ddr(x, a))
+        timing, after_ddr, seen = run_watching_cycle(sim, x["core"], lambda a: is_ddr(x, a))
+        problem = replay_problem(x, sim, seen)
+        if problem:
+            refused.append(f"{min(tests[key])}: {problem}")
+            continue
         regs = sim.registers(x["core"])
         name = f"{x['target'].lower()}_{x['core']}_{i:02d}"
+        i += 1
         asm = [f"; {t}" for t in sorted(tests[key])] + [f"; {x['target']} {x['core'].upper()}", ""]
         if x["target"] == "AM335x":
             asm.append(RSC)
@@ -155,6 +207,8 @@ def main():
                      - {t for k in keep for t in tests[k]})
     print(f"{len(index)} programs, covering {sum(len(c['tests']) for c in index)} test cases")
     print("not run on silicon:", *skipped, sep="\n  ")
+    if refused:
+        print("dropped after replay:", *refused, sep="\n  ")
 
 
 main()
