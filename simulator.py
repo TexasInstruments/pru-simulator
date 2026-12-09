@@ -44,6 +44,14 @@ _MAX_CATCHUP_STEPS = 1000
 logger = logging.getLogger(__name__)
 
 
+
+def _cycles(section, key: str, where: str, default: str | None = None) -> int:
+    """A cycle-count config value: an integer, 0 or more."""
+    value = int(section.get(key, default))
+    if value < 0:
+        raise ValueError(f"[{where}] {key} must be 0 or more, got {value}")
+    return value
+
 class SDRegisterRegion(MemoryRegion):
     """Memory region backed by SD configuration registers with write callbacks.
 
@@ -432,7 +440,7 @@ class Simulator:
             # write_latency (an explicit 0 included) wins over the device key.
             explicit_write = declared and backing.name in self._explicit_write_latency
             if "pru_ctrl_write_latency" in dev and not explicit_write:
-                backing.write_latency = int(dev["pru_ctrl_write_latency"])
+                backing.write_latency = _cycles(dev, "pru_ctrl_write_latency", "device")
             # Each word after the first of a CTRL burst: AM62x and AM335x
             # measured 2 cycles, for loads and stores alike (4 to 32 B loads,
             # 4 to 16 B stores). A declared window sets each side on its own:
@@ -443,10 +451,11 @@ class Simulator:
             explicit_write_per_word = (declared and backing.name
                                        in self._explicit_write_per_word_latency)
             if "pru_ctrl_per_word_latency" in dev:
+                per_word = _cycles(dev, "pru_ctrl_per_word_latency", "device")
                 if not explicit_per_word:
-                    backing.per_word_latency = int(dev["pru_ctrl_per_word_latency"])
+                    backing.per_word_latency = per_word
                 if not explicit_write_per_word:
-                    backing.write_per_word_latency = int(dev["pru_ctrl_per_word_latency"])
+                    backing.write_per_word_latency = per_word
             if name in self.cores:
                 # COUNTER_ENABLE gating applies on every target (measured on
                 # AM62x only); clear-on-write and the deferral are per target.
@@ -618,8 +627,8 @@ class Simulator:
                     misaligned_write_penalty=int(
                         cfg[section].get("misaligned_write_penalty", "0")),
                     per_word_latency=int(cfg[section].get("per_word_latency", "1")),
-                    write_per_word_latency=int(
-                        cfg[section].get("write_per_word_latency", "1")),
+                    write_per_word_latency=_cycles(
+                        cfg[section], "write_per_word_latency", section, "1"),
                     line_bytes=int(cfg[section].get("line_bytes", "0"), 0),
                     line_cross_fit=int(cfg[section].get("line_cross_fit", "0")),
                     line_readers=self._parse_line_readers(

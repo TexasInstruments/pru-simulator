@@ -337,3 +337,35 @@ def test_am243x_ctrl_burst_cost(config, core, size, cost):
 def test_am243x_ctrl_burst_samples_cycle_per_word(core, access, word):
     r2, cycle = _run(core, [_read(2), access, _read(3)], [2, 8 + word], config=AM243X)
     assert cycle - r2 == 6 + 2 * word
+
+
+# An empty transfer touches no word, so it pays the base latency only: with
+# 2 cycles per extra word it must not come out negative.
+@pytest.mark.parametrize("config", [AM243X, str(ROOT / "memory.cfg"), AM62X],
+                         ids=["memory_am243x", "memory", "memory_am62x"])
+def test_empty_ctrl_transfer_pays_base_latency(config):
+    sim = Simulator(config)
+    ctrl = sim._ctrl_regions["pru0"]
+    assert ctrl.calc_write_stalls(0x22008, 0) == ctrl.write_latency
+    assert ctrl.deterministic_read_stalls(0x22008, 0) == ctrl.read_latency
+
+
+@pytest.mark.parametrize("where,line", [
+    ("device", "pru_ctrl_per_word_latency = -1"),
+    ("device", "pru_ctrl_write_latency = -1"),
+    ("window", "write_per_word_latency = -2"),
+])
+def test_negative_ctrl_cycle_keys_are_refused(tmp_path, where, line):
+    text = Path(AM62X).read_text()
+    if where == "device":
+        text = text.replace("[device]\n", f"[device]\n{line}\n", 1)
+        text = text.replace("pru_ctrl_per_word_latency = 2\n", "", 1) if "per_word" in line else \
+            text.replace("pru_ctrl_write_latency = 2\n", "", 1)
+    else:
+        text += f"\n[PRU0_CTRL]\nbase = 0x00022000\nsize = 0x30\nread_latency = 3\n{line}\n"
+    cfg = tmp_path / "memory_am62x.cfg"
+    cfg.write_text(text)
+    (tmp_path / "constants_am62x.cfg").write_text(
+        (ROOT / "config" / "constants_am62x.cfg").read_text())
+    with pytest.raises(ValueError, match="must be 0 or more"):
+        Simulator(str(cfg))

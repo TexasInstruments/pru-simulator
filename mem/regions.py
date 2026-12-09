@@ -99,7 +99,8 @@ class MemoryRegion:
         """Return the jitter-free stall cycles for a read of *length* bytes at *addr*."""
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
-        stalls = self.read_latency + (words - 1) * self.per_word_latency
+        # An empty transfer touches no word: it pays the base latency only.
+        stalls = self.read_latency + max(words - 1, 0) * self.per_word_latency
         if (self.line_bytes and self.line_cross_fit and 0 < length <= self.line_bytes
                 and (not self.line_readers
                      or (requester is not None and requester.lower() in self.line_readers))):
@@ -121,7 +122,7 @@ class MemoryRegion:
         """Return the number of stall cycles for a write of *length* bytes at *addr*."""
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
-        stalls = self.write_latency + (words - 1) * self.write_per_word_latency
+        stalls = self.write_latency + max(words - 1, 0) * self.write_per_word_latency
         if addr & 3 and words >= 2:
             stalls += self.misaligned_write_penalty
         return stalls
