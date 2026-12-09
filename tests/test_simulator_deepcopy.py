@@ -5,6 +5,7 @@ refuses it when it does not fit. ``copy.deepcopy`` shares function objects,
 so a closure or lambda stored as a callback keeps acting on the original.
 """
 
+import collections
 import copy
 import enum
 import fractions
@@ -321,7 +322,11 @@ def test_copy_still_owns_its_ssi_emulator_block():
 
 
 # ----------------------------------------------------------------------
-# Guard: catches any new shared state, whichever attribute it hangs from.
+# Guard: walks everything reachable from the simulator (attributes, slots,
+# containers including deques, closures and defaultdict factories) in the
+# configurations built below, and fails if a copy shares mutable state.
+# A closure hidden in a container type not handled by _children() would
+# not be seen.
 # ----------------------------------------------------------------------
 
 _IMMUTABLE = (type(None), bool, int, float, complex, str, bytes, range, type,
@@ -333,7 +338,9 @@ def _children(obj):
     if isinstance(obj, dict):
         yield from obj.keys()
         yield from obj.values()
-    elif isinstance(obj, (list, tuple, set, frozenset)):
+        if isinstance(obj, collections.defaultdict):
+            yield obj.default_factory
+    elif isinstance(obj, (list, tuple, set, frozenset, collections.deque)):
         yield from obj
     elif isinstance(obj, types.FunctionType):
         yield from (cell.cell_contents for cell in obj.__closure__ or ())
