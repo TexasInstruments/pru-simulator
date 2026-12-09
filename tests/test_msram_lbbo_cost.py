@@ -75,3 +75,21 @@ def test_am243x_local_ram_unchanged(nbytes, cycles):
     # DRAM0 / Shared RAM measured equal to the simulator on silicon (3 / 6 / 18 cycles).
     assert _lbbo_cycles(AM243X_CFG, 0x0000, nbytes) == cycles
     assert _lbbo_cycles(AM243X_CFG, 0x10000, nbytes) == cycles
+
+
+# PR #117 review (j-martinez8): each AM261x preset must start at the clock its timings
+# were measured at, not the 200 MHz loader fallback.
+@pytest.mark.parametrize("cfg,mhz", [(AM261X_CFG, 225.0), (AM261X_200_CFG, 200.0)])
+def test_am261x_preset_starts_at_its_configured_clock(cfg, mhz):
+    sim = Simulator(cfg)
+    assert sim._pru_clock_mhz == mhz
+    for core in sim.cores.values():
+        assert core.clock_mhz == mhz
+    # ns timing follows the clock: `mhz` cycles take exactly 1 us.
+    assert sim.iep.core_time_ns("pru0", int(mhz)) == 1000
+
+
+def test_am261x_200mhz_preset_states_its_clock_explicitly():
+    # Guards against the key being dropped and the loader's 200 MHz fallback masking it.
+    with open(AM261X_200_CFG, encoding="utf-8") as f:
+        assert any(line.strip() == "pru_clock_mhz = 200" for line in f)
