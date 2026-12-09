@@ -323,12 +323,14 @@ def test_cmp0_returns_active_set_to_initial_before_same_clock_compare_reactivate
     sim.iep.write32(CMP1, 100)
     sim.iep.write32(CMP_CFG, 0x1 | 0x2 | 0x4)
     sim.iep.write32(GLOBAL_CFG, 0x11)
-    for _ in range(200):
+    for _ in range(201):
         sim.iep.tick()
-    # period 100 clocks.  tick 100: CMP0 (initial: nothing), CMP1 -> active/H.
-    # tick 200: CMP0 returns to initial (L) then CMP1 re-activates (H).
+    # CMP0_RST_CNT_EN resets the counter on the clock after the hit, so the
+    # period is 101 clocks.  tick 100: CMP0 (initial: nothing), CMP1 -> active/H.
+    # tick 101 is the reset clock (not compared); tick 201: CMP0 returns to
+    # initial (L) then CMP1 re-activates (H).
     assert [e for e in sim.pwm.edges if e[0] > 0 and e[1] == 0] == [
-        (100, 0, 1), (200, 0, 0), (200, 0, 1)]
+        (100, 0, 1), (201, 0, 0), (201, 0, 1)]
 
 
 # --------------------------------------------------------------------------
@@ -781,8 +783,10 @@ def test_assumption_toggle_of_a_z_pad_drives_h_then_alternates():
     sim.iep.write32(CMP1, 10)
     sim.iep.write32(CMP_CFG, 0x1 | 0x2 | 0x4)
     sim.iep.write32(GLOBAL_CFG, 0x11)
+    # CMP0 = 20 hits at tick 20, the counter resets at tick 21 (not compared),
+    # so CMP1 = 10 is next reached at tick 31, not 30.
     _tick(sim, 45)
-    assert [e for e in sim.pwm.edges if e[0] > 0 and e[1] == 0] == [(10, 0, 1), (30, 0, 0)]
+    assert [e for e in sim.pwm.edges if e[0] > 0 and e[1] == 0] == [(10, 0, 1), (31, 0, 0)]
 
 
 def test_pwm_efc_en_does_not_change_pad_edges_and_is_exposed_as_a_flag():
