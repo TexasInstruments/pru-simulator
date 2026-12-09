@@ -336,6 +336,7 @@ class Simulator:
         self._explicit_read_latency: set[str] = set()
         self._explicit_write_latency: set[str] = set()
         self._explicit_per_word_latency: set[str] = set()
+        self._explicit_write_per_word_latency: set[str] = set()
         self._ctrl_regions: dict[str, PruControlRegion] = {}
         self.memory = self._load_memory(config_path)
         self.constant_table = self._load_constants(config_path)
@@ -434,12 +435,18 @@ class Simulator:
                 backing.write_latency = int(dev["pru_ctrl_write_latency"])
             # Each word after the first of a CTRL burst: AM62x and AM335x
             # measured 2 cycles, for loads and stores alike (4 to 32 B loads,
-            # 4 to 16 B stores). A declared window's own per_word_latency
-            # wins for loads; the key then leaves the window alone.
+            # 4 to 16 B stores). A declared window sets each side on its own:
+            # per_word_latency for loads, write_per_word_latency for stores.
+            # The key fills whichever side the window leaves unset, so
+            # declaring per_word_latency alone does not change store costs.
             explicit_per_word = declared and backing.name in self._explicit_per_word_latency
-            if "pru_ctrl_per_word_latency" in dev and not explicit_per_word:
-                backing.per_word_latency = int(dev["pru_ctrl_per_word_latency"])
-                backing.write_per_word_latency = backing.per_word_latency
+            explicit_write_per_word = (declared and backing.name
+                                       in self._explicit_write_per_word_latency)
+            if "pru_ctrl_per_word_latency" in dev:
+                if not explicit_per_word:
+                    backing.per_word_latency = int(dev["pru_ctrl_per_word_latency"])
+                if not explicit_write_per_word:
+                    backing.write_per_word_latency = int(dev["pru_ctrl_per_word_latency"])
             if name in self.cores:
                 # COUNTER_ENABLE gating applies on every target (measured on
                 # AM62x only); clear-on-write and the deferral are per target.
@@ -599,6 +606,8 @@ class Simulator:
                     self._explicit_write_latency.add(section)
                 if "per_word_latency" in cfg[section]:
                     self._explicit_per_word_latency.add(section)
+                if "write_per_word_latency" in cfg[section]:
+                    self._explicit_write_per_word_latency.add(section)
                 bus.add_region(MemoryRegion(
                     name=section,
                     base_addr=int(cfg[section]["base"], 16),
@@ -609,6 +618,8 @@ class Simulator:
                     misaligned_write_penalty=int(
                         cfg[section].get("misaligned_write_penalty", "0")),
                     per_word_latency=int(cfg[section].get("per_word_latency", "1")),
+                    write_per_word_latency=int(
+                        cfg[section].get("write_per_word_latency", "1")),
                     line_bytes=int(cfg[section].get("line_bytes", "0"), 0),
                     line_cross_fit=int(cfg[section].get("line_cross_fit", "0")),
                     line_readers=self._parse_line_readers(
@@ -633,7 +644,8 @@ class Simulator:
         Uses constants_<target>.cfg (e.g. constants_am261x.cfg) and falls back
         to constants_am243x.cfg when the target has no file of its own.  AM243x,
         AM261x, AM263x and AM62x each have a named file (AM263x's and AM62x's carry
-        the AM261x values; AM62x is unverified on hardware).  A
+        the AM261x values; AM62x's CTRL timing is measured on silicon, its
+        constants and MS_RAM timing are still AM261x's).  A
         root-level config (memory.cfg) finds the file in its config/
         subdirectory; a preset inside config/ finds it alongside.
         """

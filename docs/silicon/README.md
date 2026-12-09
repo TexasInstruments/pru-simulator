@@ -65,9 +65,11 @@ simulator, and identical across runs (`am62x/compare.txt`).
 **Files in `am62x/`:** the sources, `index.json`, `results.jsonl` (raw r0-r29 per
 run), and `compare.txt`.
 
-**Not run:** the `write_latency` precedence tests. They bring their own config
-file and check how it is read, not silicon timing. Tests that run no PRU program are not
-captured.
+**Not run:** the declared-window precedence tests (`write_latency`,
+`per_word_latency` and `write_per_word_latency`). They bring their own config
+file and check how it is read, not silicon timing. The AM243x burst tests are
+not AM62x programs; their numbers come from an LP-AM243 (#84). Tests that run
+no PRU program are not captured.
 
 ## History
 

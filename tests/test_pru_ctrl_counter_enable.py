@@ -19,13 +19,14 @@ from simulator import Simulator
 
 ROOT = Path(__file__).resolve().parents[1]
 AM62X = str(ROOT / "config" / "memory_am62x.cfg")
+AM243X = str(ROOT / "config" / "memory_am243x.cfg")
 CTRL = {"pru0": 0x22000, "pru1": 0x24000}
 
 
-def _run(core, body, results):
+def _run(core, body, results, config=AM62X):
     """Run *body* with r28 = own CTRL, r29 = 0 and the counter on; return the
     named result registers."""
-    sim = Simulator(AM62X)
+    sim = Simulator(config)
     lines = [f"ldi32 r28, {CTRL[core]}", "ldi r29, 0",
              "lbbo &r27, r28, 0, 4", "set r27, r27, 3", "sbbo &r27, r28, 0, 4",
              *body, "halt"]
@@ -171,7 +172,9 @@ def test_held_count_and_gate_restore_with_the_region(monkeypatch):
 
 
 # Not a silicon result: gating was measured on AM62x only. This checks that
-# the model applies it on the other targets too, as assumed.
+# the model applies it on the other targets too, as assumed. On LP-AM243 the
+# counter only runs while COUNTER_ENABLE is set (#84, issuecomment-7137512617),
+# which supports hold and resume there; the edge timing is not measured.
 @pytest.mark.parametrize("preset", ["memory_am243x.cfg", "memory_am261x.cfg"])
 def test_gate_is_modelled_on_other_targets_too(preset):
     sim = Simulator(str(ROOT / "config" / preset))
@@ -199,8 +202,8 @@ def _am62x_with_declared_pru0_ctrl(tmp_path, latency_line):
     return Simulator(str(cfg))
 
 
-def _store_cycles(sim, offset):
-    assert sim.load("pru0", f"ldi32 r28, 0x22000\nsbbo &r1, r28, {offset}, 4\nhalt") == []
+def _store_cycles(sim, offset, size=4):
+    assert sim.load("pru0", f"ldi32 r28, 0x22000\nsbbo &r1, r28, {offset}, {size}\nhalt") == []
     sim.step("pru0", 2)                        # ldi32 is two instructions
     before = sim.cores["pru0"].counters.cycles
     sim.step("pru0")
@@ -220,6 +223,29 @@ def test_declared_ctrl_window_write_latency_precedence(tmp_path, latency_line, c
                                                        offset):
     sim = _am62x_with_declared_pru0_ctrl(tmp_path, latency_line)
     assert _store_cycles(sim, offset) == cycles
+
+
+# Per-word cost of a declared CTRL window: per_word_latency sets loads,
+# write_per_word_latency sets stores, and the device key (2) fills the side a
+# window leaves out. An 8 B store to CTBIR0/1 costs 3 + one extra word.
+@pytest.mark.parametrize("latency_line,cycles", [
+    (None, 5),                          # device key for both sides
+    ("per_word_latency = 3", 5),        # loads only: stores keep the key
+    ("write_per_word_latency = 4", 7),
+    ("write_per_word_latency = 0", 3),  # an explicit zero is an override
+])
+def test_declared_ctrl_window_store_per_word_precedence(tmp_path, latency_line, cycles):
+    sim = _am62x_with_declared_pru0_ctrl(tmp_path, latency_line)
+    assert _store_cycles(sim, 0x20, 8) == cycles
+
+
+def test_declared_ctrl_window_per_word_latency_sets_loads(tmp_path):
+    sim = _am62x_with_declared_pru0_ctrl(tmp_path, "per_word_latency = 3")
+    assert sim.load("pru0", "ldi32 r28, 0x22000\nlbbo &r1, r28, 0x20, 8\nhalt") == []
+    sim.step("pru0", 2)
+    before = sim.cores["pru0"].counters.cycles
+    sim.step("pru0")
+    assert sim.cores["pru0"].counters.cycles - before == 1 + 3 + 3
 
 
 # CTBIR0 (+0x20) and CTPPR0 (+0x28) live in the constant-table overlay on top
@@ -287,3 +313,27 @@ def test_ctrl_load_starting_inside_cycle_is_word_zero():
                              "ldi r3, 0x180", "loop done, r3", "nop", "done:",
                              _read(2), "lbbo &r8.w0, r28, 0x0d, 2"], [2, 8])
     assert part & 0xFFFF == ((r2 + 4) >> 8) & 0xFFFF
+
+
+# AM243x CTRL bursts, LP-AM243 PRU0 and PRU1, 15 identical runs per case
+# (#84, issuecomment-7541924953): a single CYCLE read costs 6 cycles, loads of
+# 4/8/16/24/32 B cost 6/8/12/16/20, and CYCLE as word k of a burst is sampled
+# 6 + 2k cycles after the prior read. Not measured here: stores.
+@pytest.mark.parametrize("config", [AM243X, str(ROOT / "memory.cfg")],
+                         ids=["memory_am243x", "memory"])
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+@pytest.mark.parametrize("size,cost", [(4, 6), (8, 8), (16, 12), (24, 16), (32, 20)])
+def test_am243x_ctrl_burst_cost(config, core, size, cost):
+    before, after = _run(core, [_read(2), f"lbbo &r8, r28, 0, {size}", _read(3)], [2, 3],
+                         config=config)
+    assert after - before - 6 == cost
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+@pytest.mark.parametrize("access,word", [
+    ("lbbo &r8, r28, 0x0c, 4", 0), ("lbbo &r8, r28, 0x08, 8", 1),
+    ("lbbo &r8, r28, 0x04, 12", 2), ("lbbo &r8, r28, 0, 16", 3),
+])
+def test_am243x_ctrl_burst_samples_cycle_per_word(core, access, word):
+    r2, cycle = _run(core, [_read(2), access, _read(3)], [2, 8 + word], config=AM243X)
+    assert cycle - r2 == 6 + 2 * word
