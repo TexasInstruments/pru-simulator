@@ -33,10 +33,14 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 # as not supported.
 _ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
 _ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
-# AM335x PRU-ICSS: MAC (0) and scratchpad banks 10-12 only. Measured on a
-# BeagleBone Black: MAC multiply and all three banks work; an XOUT/XIN on
-# ID 1 (CRC on ICS-M) reads back zero, like the other absent IDs.
-_AM335X_IDS = frozenset({0, 10, 11, 12})
+# AM335x PRU-ICSS: MAC (0), scratchpad banks 10-12, and 14, the PRU-to-PRU
+# direct connect. Measured on a BeagleBone Black: MAC multiply and all three
+# banks work; an XOUT/XIN on ID 1 (CRC on ICS-M) reads back zero, like the
+# other absent IDs. ID 14 is from TI's PRU Software Support Package
+# (examples/am335x/PRU_Direct_Connect0: "14 is the device_id that signifies
+# a PRU to PRU transfer"); it is present but not simulated, so transfers on
+# it still take the unsupported-transfer fallback.
+_AM335X_IDS = frozenset({0, 10, 11, 12, 14})
 _AM335X = DeviceCapabilities("V3", _AM335X_IDS, False, False, False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,

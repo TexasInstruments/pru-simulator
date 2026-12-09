@@ -27,7 +27,8 @@ registers with the simulator.
 
        python docs/silicon/harness/gen_cases.py captured.json docs/silicon/am62x AM62x
 
-3. **Run on the board** (as root, with nothing else using the PRU). Copy
+3. **Run on the board** (as root, with nothing else using the PRU: the core
+   must be offline, and `run_cases.py` refuses one that is running). Copy
    `docs/silicon/harness` and the case directory to the board, side by side, and
    run from the directory that holds both:
 
@@ -106,9 +107,16 @@ Skip a `run_cases.py` line whose glob matches nothing.
   run to run. `gen_cases.py` gives every program that loads from AM335x DDR a
   `timing_tolerance` of 4 cycles in `index.json`, the widest spread in
   `ddr_isolated_10_runs.jsonl` (10 more runs of each: 32 B 59-60, 4 B 52-53,
-  64 B 64-68). `compare.py` requires every run within that many cycles of the
-  simulator, and `compare.py am335x_profile am335x_profile/ddr_isolated_10_runs.jsonl`
-  passes too. The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
+  64 B 64-68). It applies to the CYCLE samples taken after the DDR load
+  (`"tolerant"`); the sample before it stays exact, so the tolerance bounds the
+  measured latency. The supplemental runs are checked together with the full
+  set, which `compare.py` needs to find every case:
+
+      python docs/silicon/harness/compare.py docs/silicon/am335x_profile \
+          docs/silicon/am335x_profile/results.jsonl \
+          docs/silicon/am335x_profile/ddr_isolated_10_runs.jsonl
+
+  The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
 - 6 have no CYCLE read, so `compare.py` checks only their marker: `_30` (CRC),
   `_43` (MAC), `_44`-`_46` (scratchpad) and `_53` (SYSCFG through C4). Checked
   by hand, their raw words equal the simulator's apart from r27, which holds
@@ -123,7 +131,7 @@ Skip a `run_cases.py` line whose glob matches nothing.
 The probes below cover C29-C31 on silicon instead.
 
 **`probes/`:** standalone sources, built with `clpru -v3` and `AM335x_PRU.cmd` and
-run with `run_probe.py ELF RUNS NWORDS`, plus the raw words from 3 runs:
+run with `run_probe.py ELF RUNS NWORDS` (the core must be offline), plus the raw words from 3 runs:
 - `c29_c31.asm` (18 words): each entry is read through LBCO and the candidate
   address through LBBO.
   - r2/r3 (C29) equal r4/r5 (EDMA TPCC, 0x49000000).
@@ -133,6 +141,10 @@ run with `run_probe.py ELF RUNS NWORDS`, plus the raw words from 3 runs:
   - r16-r19 repeat C31 with pointer 0x0090. Both reads gave zeros there, so
     that pair settles nothing.
   All three runs read identical words.
+- `ctbir_index.asm` (4 words): how many CTBIR block-index bits C24 and C25
+  use. Index 0x08 and 0x18 read the same word (0x800 + offset), index 0x10
+  reads offset 0, and C25 with index 0x10 reads 0x2000: four bits, not eight.
+  3 runs, identical.
 - `c29_pointer.asm` (12 words): C29 with a nonzero pointer, which `c29_c31.asm`
   leaves at 0.
   - r2/r3 (C29, pointer 0x0001) equal r4/r5 (TPCC + 0x100), not r6/r7

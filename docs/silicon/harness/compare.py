@@ -6,9 +6,11 @@
 Timing registers are the case's "timing" list in index.json: every register
 that received the CYCLE register (CTRL +0x0C) from a load in the simulator
 run, whatever the base register or constant. They must be identical to the
-simulator and identical across runs, except in a case with a
-"timing_tolerance" (AM335x DDR loads): there every run must be within that
-many cycles of the simulator. Other registers hold data the simulator does not
+simulator and identical across runs, except the "tolerant" registers of a
+case with a "timing_tolerance" (those filled after an AM335x DDR load): every
+run of those must be within that many cycles of the simulator. The case's
+other timing registers, the samples before the DDR load, stay exact, so the
+tolerance bounds the measured latency. Other registers hold data the simulator does not
 reproduce (memory contents, CONTROL's read-only status bits, the CFG reset
 value) and are only counted. A case with no timing registers (no CYCLE read)
 is checked for its marker only, and counted as such.
@@ -40,14 +42,14 @@ for path in sys.argv[2:]:
             continue
         timing = c["timing"]
         tol = c.get("timing_tolerance", 0)
+        loose = set(c.get("tolerant", [])) if tol else set()
+        exact = [i for i in timing if i not in loose]
         marker_only += not timing
         t_stable = all(x[i] == runs[0][i] for x in runs for i in timing)
         tdiff = [i for i in timing if c["sim"][i] != runs[0][i]]
-        if tol:
-            ok = all(abs(x[i] - c["sim"][i]) <= tol for x in runs for i in timing)
-            within_tol += ok and not (t_stable and not tdiff)
-        else:
-            ok = t_stable and not tdiff
+        ok = (all(x[i] == c["sim"][i] for x in runs for i in exact)
+              and all(abs(x[i] - c["sim"][i]) <= tol for x in runs for i in loose))
+        within_tol += ok and bool(loose) and not (t_stable and not tdiff)
         timing_ok += ok
         all_ok += ok and all(x == c["sim"] for x in runs)
         if not ok:

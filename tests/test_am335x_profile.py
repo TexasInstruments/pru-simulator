@@ -56,7 +56,7 @@ def _delta(access, setup=(), config=AM335X):
 def test_am335x_capabilities():
     caps = get_device_capabilities("AM335x")
     assert caps.core_version == "V3"
-    assert caps.broadside_ids == frozenset({0, 10, 11, 12})
+    assert caps.broadside_ids == frozenset({0, 10, 11, 12, 14})
     assert not (caps.rtu or caps.tx_pru or caps.icssg_pwm)
     assert set(Simulator(AM335X).cores) == {"pru0", "pru1"}
 
@@ -120,6 +120,26 @@ def test_am335x_unmodelled_blocks_fault(address):
     assert sim.cores["pru0"].fault is not None
     assert sim.cores["pru0"].fault["address"] == address
 
+
+
+# The plain CFG storage stops short of the GPCFG and IEPCLK models, so a burst
+# that would run from it into one of them is refused instead of reading stale
+# storage; each register on its own still works. Bus reads, so this model
+# check is not one of the silicon cases.
+@pytest.mark.parametrize("address,length,refused", [
+    (0x26004, 8, True),    # SYSCFG into GPCFG0
+    (0x2602C, 8, True),    # plain storage into IEPCLK
+    (0x26004, 4, False),   # SYSCFG
+    (0x26008, 8, False),   # GPCFG0 and GPCFG1
+    (0x26030, 4, False),   # IEPCLK
+])
+def test_am335x_cfg_burst_into_register_model_is_refused(address, length, refused):
+    sim = Simulator(AM335X)
+    if refused:
+        with pytest.raises(ValueError):
+            sim.memory.read(address, length)
+    else:
+        sim.memory.read(address, length)
 
 # ---- CTRL: identical to the AM62x words -------------------------------------
 
@@ -299,3 +319,53 @@ def test_am335x_commented_target_selects_its_constants(tmp_path):
         want = [stock.cores[core].constant_table.resolve(n) for n in range(32)]
         assert [commented.cores[core].constant_table.resolve(n) for n in range(32)] == want
         assert want[29:] == [0x49001200, 0x40300000, 0x80008000]
+
+
+# AM335x has no sigma-delta or Peripheral Interface: a GPCFG mux value of 1
+# or 3 and R30 bit 25 must leave R31 reading GPI, and the dashboard on GPIO.
+# On AM62x the same writes select those models (the control). Host-side
+# writes, so this model check is not one of the silicon cases.
+@pytest.mark.parametrize("mux", [1, 3])
+@pytest.mark.parametrize("config,gpi", [(AM335X, True), (AM62X, False)],
+                         ids=["am335x", "am62x"])
+def test_am335x_r31_stays_gpio_without_sd_or_perif(config, gpi, mux):
+    from core.peripheral_view import io_mode
+    sim = Simulator(config)
+    port = sim.cores["pru0"].io_port
+    port.set_gpi_pin(3, True)
+    sim.memory.write(0x26008, (mux << 26).to_bytes(4, "little"))
+    port.write_r30(1 << 25)
+    assert (port.read_r31() == 1 << 3) == gpi
+    assert (io_mode(sim, "pru0") == "gpio") == gpi
+
+
+# AM335x CTBIR block indexes are four bits: a BeagleBone Black read index 0x08
+# and 0x18 through C24 at the same address (0x800 + offset), index 0x10 at
+# offset 0, and C25 index 0x10 at 0x2000 (probes/ctbir_index.asm). The other
+# targets keep the model's eight bits (the control; not checked here).
+@pytest.mark.parametrize("config,c24,c25", [
+    (AM335X, [0x800, 0x000, 0x800], 0x2000),
+    (AM62X, [0x800, 0x1000, 0x1800], 0x3000),
+], ids=["am335x", "am62x"])
+def test_ctbir_block_index_width(config, c24, c25):
+    sim = Simulator(config)
+    table = sim.cores["pru0"].constant_table
+    got = []
+    for index in (0x08, 0x10, 0x18):
+        sim.ctrl_write("pru0", 0, index | index << 16)
+        got.append(table.resolve(24))
+        if index == 0x10:
+            assert table.resolve(25) == c25
+    assert got == c24
+
+
+# The same through LBCO. CTBIR0 and the RAM words are written from the host,
+# so this is not a silicon case; probes/ctbir_index.asm ran it on the board.
+def test_am335x_lbco_c24_uses_four_index_bits():
+    sim = Simulator(AM335X)
+    sim.memory.write(0x0080, (0x11111111).to_bytes(4, "little"))
+    sim.memory.write(0x1080, (0x22222222).to_bytes(4, "little"))
+    sim.ctrl_write("pru0", 0, 0x10)
+    assert sim.load("pru0", "lbco &r3, c24, 0x80, 4\nhalt") == []
+    sim.step("pru0", 10)
+    assert sim.registers("pru0")[3] == 0x11111111

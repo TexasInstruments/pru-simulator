@@ -49,13 +49,16 @@ def setstate(s):
 
 
 orig_fw = open(rp + "/firmware").read().strip()
+# Refuse a core that is already running: its firmware is not ours to stop.
+# Every later stop is of a core this script started.
+initial = state()
+if initial != "offline":
+    sys.exit(f"{rp} is {initial}; stop it first (echo stop > {rp}/state)")
 os.close(os.open(FW_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
 fd = m = None
 try:
     fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
     m = mmap.mmap(fd, 0x4000, offset=PRUSS)
-    if state() == "running":
-        setstate("stop")
     with open(rp + "/firmware", "w") as f:
         f.write(FW)
     for elf in elfs:

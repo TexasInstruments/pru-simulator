@@ -25,8 +25,10 @@ OUTDIR/index.json records its r0-r29, every test that ran the program, and
 "timing": the registers that received the CYCLE register (CTRL +0x0C) from a
 load, found by watching the simulator's bus, whatever the base register or
 constant. compare.py checks those. A program that loads from AM335x DDR also
-gets "timing_tolerance": DDR_TOLERANCE cycles, since those reads vary between
-runs on silicon.
+gets "timing_tolerance": DDR_TOLERANCE cycles and "tolerant": the timing
+registers filled after its first DDR load, since those reads vary between
+runs on silicon. Registers filled before it stay exact, so the tolerance
+bounds the measured latency, not each timestamp.
 """
 import json
 import os
@@ -70,8 +72,9 @@ def runs_on_silicon(x):
     return all(a + n <= 0x40000 or is_ddr(x, a) for a, n in x["reads"])
 
 
-def run_watching_cycle(sim, core, limit=50_000):
-    """Run *core* to HALT; return the registers that loaded CTRL +0x0C."""
+def run_watching_cycle(sim, core, is_ddr=lambda a: False, limit=50_000):
+    """Run *core* to HALT; return the registers that loaded CTRL +0x0C, and
+    those of them loaded after the first read for which *is_ddr* is true."""
     pru, cycle = sim.cores[core], CTRL[core] + 0x0C
     bus = pru.memory
     reads, orig = [], bus.read
@@ -81,7 +84,7 @@ def run_watching_cycle(sim, core, limit=50_000):
         return orig(addr, length, **kw)
 
     bus.read = watch
-    timing = set()
+    timing, after_ddr, ddr_seen = set(), set(), False
     try:
         for _ in range(limit):
             if pru.halted:
@@ -91,16 +94,20 @@ def run_watching_cycle(sim, core, limit=50_000):
             pru.step()
             if instr.opcode not in ("LBBO", "LBCO"):
                 continue
+            ddr_now = any(is_ddr(addr) for addr, _ in reads)
             dst = instr.operands[0]
             first = dst.index * 4 + dst.offset // 8
             for addr, length in reads:
                 if addr < cycle + 4 and cycle < addr + length:
                     for b in range(max(addr, cycle), min(addr + length, cycle + 4)):
                         timing.add((first + b - addr) // 4)
+                        if ddr_seen:
+                            after_ddr.add((first + b - addr) // 4)
+            ddr_seen = ddr_seen or ddr_now
     finally:
         del bus.read
     assert pru.halted and pru.fault is None
-    return sorted(timing)
+    return sorted(timing), sorted(after_ddr)
 
 
 def main():
@@ -125,7 +132,7 @@ def main():
         sim = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
         sim.memory.write(CTRL[x["core"]], bytes(4))
         assert sim.load(x["core"], "\n".join(body + ["halt"])) == []
-        timing = run_watching_cycle(sim, x["core"])
+        timing, after_ddr = run_watching_cycle(sim, x["core"], lambda a: is_ddr(x, a))
         regs = sim.registers(x["core"])
         name = f"{x['target'].lower()}_{x['core']}_{i:02d}"
         asm = [f"; {t}" for t in sorted(tests[key])] + [f"; {x['target']} {x['core'].upper()}", ""]
@@ -138,8 +145,9 @@ def main():
         case = {"name": name, "target": x["target"], "core": x["core"],
                 "tests": sorted(tests[key]), "timing": timing,
                 "sim": [regs[r] for r in range(30)]}
-        if any(is_ddr(x, a) for a, _ in x["reads"]):
+        if after_ddr:
             case["timing_tolerance"] = DDR_TOLERANCE
+            case["tolerant"] = after_ddr
         index.append(case)
     with open(os.path.join(outdir, "index.json"), "w") as f:
         json.dump(index, f, indent=1)

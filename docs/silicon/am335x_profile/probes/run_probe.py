@@ -32,6 +32,11 @@ def setstate(s):
 
 
 orig = open(rp + "/firmware").read().strip()
+# Refuse a core that is already running: its firmware is not ours to stop.
+# Every later stop is of a core this script started.
+initial = open(rp + "/state").read().strip()
+if initial != "offline":
+    sys.exit(f"{rp} is {initial}; stop it first (echo stop > {rp}/state)")
 os.close(os.open(FW_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
 fd = m = None
 out = []
@@ -39,8 +44,6 @@ try:
     shutil.copyfile(elf, FW_PATH)
     fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
     m = mmap.mmap(fd, 0x2000, offset=PRUSS)
-    if open(rp + "/state").read().strip() == "running":
-        setstate("stop")
     with open(rp + "/firmware", "w") as f:
         f.write(FW)
     for _ in range(runs):
