@@ -466,12 +466,31 @@ class PRUCore:
         elif op == "LOOP":
             label, count_op = instr.operands
             count = self._read_operand(count_op)
+            if isinstance(count_op, Register):
+                # PRU Assembly Instruction User Guide (SPRUIJ2), Hardware
+                # Loop Assist (LOOP): "When the loop count is set from a
+                # register, only the 16 LS bits are used (regardless of the
+                # field size)." Immediate counts are not masked. An immediate
+                # count of 0 is accepted here but cannot be assembled for
+                # silicon, whose immediate range is 1-256.
+                count &= 0xFFFF
             end_addr = self._read_operand(label)
-            self.loop_state = LoopState(
-                count=count,
-                start_address=self.pc + 1,
-                end_address=end_addr,
-            )
+            if count == 0:
+                # SPRUIJ2, Hardware Loop Assist (LOOP): "If this 16-bit value
+                # is zero, the instruction jumps directly to the end of
+                # loop." Continue at the end label instead of running the
+                # body once. The LOOP keeps its one-cycle cost and the skip
+                # adds none; that cost is an assumption, not checked on
+                # silicon. No LoopState is created and any enclosing loop's
+                # state is left intact.
+                self.pc = end_addr
+                branch_taken = True
+            else:
+                self.loop_state = LoopState(
+                    count=count,
+                    start_address=self.pc + 1,
+                    end_address=end_addr,
+                )
 
         # ---- Memory ------------------------------------------------------
         elif op == "LBBO":

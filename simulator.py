@@ -19,7 +19,8 @@ from mem.icssm_absent import (
     MODES as _ICSSG_ONLY_MODES, READ_ZERO)
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
-from perif.iep import IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ
+from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
+                       GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
     ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
@@ -214,6 +215,36 @@ class PruControlRegion(MemoryRegion):
                 offset = self._core.counters.cycles - int.from_bytes(word, "little")
             self._data[self.size:self.size + self._OFFSET_BYTES] = offset.to_bytes(
                 self._OFFSET_BYTES, "little", signed=True)
+
+
+class IepSaMxRegisterRegion(MemoryRegion):
+    """ICSSG_SA_MX_REG at ICSS CFG + 0x40 (SPRUIM2J Table 14-10186).
+
+    Bit 16 PWM_EFC_EN makes the IEP clear CMP_STATUS on the next IEP clock. The
+    word is owned by the IEP model so that it follows IEP hardware reset and
+    step-back snapshots. ICSSG only: the register does not exist on the ICSSM
+    targets, so it is not mapped there.
+    """
+
+    BASE_ADDR = 0x00026040
+
+    def __init__(self, iep: IepTimer):
+        super().__init__("ICSS_SA_MX", self.BASE_ADDR, 4, 2, 1, 0)
+        self._iep = iep
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        local = addr - self.base_addr
+        return self._iep.sa_mx.to_bytes(4, "little")[local : local + length]
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        local = addr - self.base_addr
+        value = bytearray(self._iep.sa_mx.to_bytes(4, "little"))
+        value[local : local + len(data)] = data
+        self._iep.write_sa_mx(int.from_bytes(value, "little"))
+
+
 class ConstantTableRegisterRegion(MemoryRegion):
     """CTBIR0, CTBIR1, CTPPR0, CTPPR1 of one core's CTRL block (+0x20..+0x2F).
 
@@ -426,9 +457,13 @@ class Simulator:
             clock_mhz=iep_clock,
             ocp_clock_mhz=pru_clock,
             core_clocks_mhz=core_clock_rates,
+            global_cfg_reset=(GLOBAL_CFG_RESET_AM261X if target.lower() == "am261x"
+                              else GLOBAL_CFG_RESET),
         )
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
+        if target.lower() in ("am243x", "am64x"):
+            self.memory.add_region(IepSaMxRegisterRegion(self.iep))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
