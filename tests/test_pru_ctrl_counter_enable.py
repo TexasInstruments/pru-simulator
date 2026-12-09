@@ -369,3 +369,23 @@ def test_negative_ctrl_cycle_keys_are_refused(tmp_path, where, line):
         (ROOT / "config" / "constants_am62x.cfg").read_text())
     with pytest.raises(ValueError, match="must be 0 or more"):
         Simulator(str(cfg))
+
+
+# The same through instructions: an empty LBBO/SBBO at CONTROL (length from
+# r0.b0 = 0) completes at its base latency and leaves the gate alone.
+@pytest.mark.parametrize("config", [AM62X, AM243X], ids=["memory_am62x", "memory_am243x"])
+@pytest.mark.parametrize("op", ["lbbo", "sbbo"])
+def test_empty_transfer_at_control_keeps_the_gate(config, op):
+    sim = Simulator(config)
+    assert sim.load("pru0", "\n".join([
+        "ldi32 r28, 0x22000", "ldi r0, 0", "ldi r2, 0",
+        f"{op} &r2, r28, 0, r0.b0", "halt"])) == []
+    sim.step("pru0", 3)                       # ldi32 is two instructions, then ldi x2
+    sim.step("pru0")
+    before = sim.cores["pru0"].counters.cycles
+    sim.step("pru0")
+    assert sim.cores["pru0"].fault is None
+    ctrl = sim._ctrl_regions["pru0"]
+    latency = ctrl.read_latency if op == "lbbo" else ctrl.write_latency
+    assert sim.cores["pru0"].counters.cycles - before == 1 + latency
+    assert ctrl._counting()

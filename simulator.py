@@ -230,7 +230,7 @@ class PruControlRegion(MemoryRegion):
 
     def read(self, addr: int, length: int) -> bytes:
         data = bytearray(super().read(addr, length))
-        if addr == self.base_addr + self._CONTROL:
+        if addr == self.base_addr + self._CONTROL and data:      # not an empty read
             data[0] = (data[0] & ~self._COUNTER_ENABLE & 0xFF) | (
                 self._COUNTER_ENABLE if self._counting() else 0)
         cycle_addr = self.base_addr + self._CYCLE
@@ -266,7 +266,7 @@ class PruControlRegion(MemoryRegion):
                 word = bytearray(min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little"))
                 word[start - cycle_addr:end - cycle_addr] = data[start - addr:end - addr]
                 count = int.from_bytes(word, "little")
-        if addr == self.base_addr + self._CONTROL:
+        if addr == self.base_addr + self._CONTROL and data:      # not an empty store
             self._set_tail(2, 0 if data[0] & self._COUNTER_ENABLE else 1)
         # Rebase whether CYCLE or CONTROL changed: a count held while gated off
         # resumes from where it stopped once COUNTER_ENABLE is set again.
