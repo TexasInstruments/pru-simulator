@@ -754,8 +754,8 @@ def test_a_failed_load_keeps_the_faulting_program_and_its_fault(load):
     ],
     ids=["load_asm", "load_binary"],
 )
-def test_loading_a_program_clears_the_previous_programs_breakpoints(load):
-    """Breakpoints belong to the loaded program's addresses, so a load clears them."""
+def test_loading_a_different_program_clears_the_previous_programs_breakpoints(load):
+    """Breakpoints belong to the loaded program's addresses, so a different load clears them."""
     core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
     core.breakpoints.update({1, 2})
 
@@ -766,6 +766,56 @@ def test_loading_a_program_clears_the_previous_programs_breakpoints(load):
     core.reset()
     core.run()
     assert core.halted
+
+
+@pytest.mark.parametrize(
+    ("initial_load", "reload_same"),
+    [
+        (
+            lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+            lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+        ),
+        (
+            lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+            lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+        ),
+    ],
+    ids=["load_asm", "load_binary"],
+)
+def test_reloading_the_same_program_keeps_breakpoints(initial_load, reload_same):
+    """Reloading the same instruction list preserves the core's breakpoints."""
+    mem = MemoryBus()
+    mem.add_region(MemoryRegion("DRAM0", 0x0000, 0x2000, 2, 1, 0))
+    core = PRUCore("PRU0", mem, XFRBus(), IOPort())
+    assert initial_load(core) == []
+    core.breakpoints.add(1)
+
+    assert reload_same(core) == []
+    assert core.breakpoints == {1}
+
+    core.reset()
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+
+@pytest.mark.parametrize(
+    "first_load",
+    [
+        lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+        lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+        lambda core: core.load_binary([], b"", 0),
+    ],
+    ids=["load_asm", "load_binary", "empty_binary"],
+)
+def test_first_load_clears_breakpoints_set_before_any_program(first_load):
+    """Breakpoints set on an empty core are discarded when the first program loads."""
+    mem = MemoryBus()
+    mem.add_region(MemoryRegion("DRAM0", 0x0000, 0x2000, 2, 1, 0))
+    core = PRUCore("PRU0", mem, XFRBus(), IOPort())
+    core.breakpoints.update({0, 1})
+
+    assert first_load(core) == []
+    assert core.breakpoints == set()
 
 
 @pytest.mark.parametrize(

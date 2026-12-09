@@ -862,7 +862,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 pru = sim.cores[core]
                 if addr in pru.breakpoints:
                     pru.breakpoints.discard(addr)
-                elif len(pru.breakpoints) < MAX_BREAKPOINTS:
+                elif addr >= 0 and len(pru.breakpoints) < MAX_BREAKPOINTS:
                     pru.breakpoints.add(addr)
                 await _send_state(websocket, core)
             elif action == "remove_breakpoint":

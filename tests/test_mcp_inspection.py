@@ -169,17 +169,24 @@ def test_breakpoint_list_remove_clear():
 
 
 def test_pru_load_clears_breakpoints_only_on_loaded_core():
-    """Loading a new program clears breakpoints on that core only (#66, #103)."""
-    mcp = two_core(lead_src="ldi r0, 1\nldi r1, 2\nhalt",
-                   follow_src="ldi r2, 3\nldi r3, 4\nhalt")
+    """Loading a different program clears breakpoints on that core only (#66, #103)."""
+    # Breakpoints set before the first load are discarded on first load.
+    mcp = fresh_mcp()
+    mcp.pru_breakpoint(core="pru0", address=1)
+    assert mcp.pru_load("ldi r0, 1\nldi r1, 2\nhalt", core="pru0")["success"]
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": []}
+
+    assert mcp.pru_load("ldi r2, 3\nldi r3, 4\nhalt", core="pru1")["success"]
     mcp.pru_breakpoint(core="pru0", address=1)
     mcp.pru_breakpoint(core="pru1", address=1)
 
-    # Resetting the core keeps breakpoints for re-running the same program.
+    # Resetting the core and reloading the same program keep breakpoints.
     mcp.pru_reset("pru0")
     assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": [1]}
+    assert mcp.pru_load("ldi r0, 1\nldi r1, 2\nhalt", core="pru0")["success"]
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": [1]}
 
-    # Loading a new program on pru0 clears pru0's breakpoints without touching pru1.
+    # Loading a different program on pru0 clears pru0's breakpoints without touching pru1.
     assert mcp.pru_load("ldi r0, 10\nldi r1, 20\nhalt", core="pru0")["success"]
     assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": []}
     assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
@@ -194,11 +201,17 @@ def test_pru_load_clears_breakpoints_only_on_loaded_core():
     assert not mcp.pru_load("ldi r1\n", core="pru1")["success"]
     assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
 
-    # Loading an ELF via Simulator.load_elf clears breakpoints on that core only.
+    # Loading a different ELF via Simulator.load_elf clears breakpoints on that core only;
+    # reloading the same ELF keeps them.
+    elf_bytes = ELF_FIXTURE.read_bytes()
     mcp.pru_breakpoint(core="pru0", address=2)
-    assert mcp.sim.load_elf("pru0", ELF_FIXTURE.read_bytes()) == []
+    assert mcp.sim.load_elf("pru0", elf_bytes) == []
     assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": []}
     assert mcp.pru_breakpoint_list("pru1")["breakpoints"] == {"pru1": [1]}
+
+    mcp.pru_breakpoint(core="pru0", address=2)
+    assert mcp.sim.load_elf("pru0", elf_bytes) == []
+    assert mcp.pru_breakpoint_list("pru0")["breakpoints"] == {"pru0": [2]}
 
 
 # ---- pru_config / pru_peripherals -------------------------------------------

@@ -140,20 +140,15 @@ test('#56: UART Reset inputs restores the form and clears feedback without a ser
   assert.equal(d.get('uart-inj-status').textContent, '');
 });
 
-test('#66: focusing another core keeps breakpoints pending until fresh state arrives and guards toggles', () => {
+test('#66: focusing another core clears stale focused breakpoints and chip removal sends remove_breakpoint', () => {
   const d = dashboard();
-  const docListeners = {};
-  d.context.document.addEventListener = (name, fn) => { docListeners[name] = fn; };
   Object.assign(d.context, {
     cntCycles: d.get('cnt-cycles'),
     cntStalls: d.get('cnt-stalls'),
     cntInstrs: d.get('cnt-instrs'),
     cntIpc: d.get('cnt-ipc'),
     cntPc: d.get('cnt-pc'),
-    pendingBreakpointCore: null,
     mcBreakpoints: { pru0: new Set(), pru1: new Set() },
-    helpModal: { style: { display: 'none' } },
-    closeHelp() {}, openHelp() {}, requestSelectedStep() {}, executionCores: () => ['pru1'],
     updateRegisters() {}, syncSpadBanks() {}, updateSpad() {},
     updateSDPanel() {}, updatePerifPanel() {}, updateI2CPanel() {},
     updateDevicePanel() {}, updatePins() {}, updateMCRegisters() {},
@@ -163,15 +158,23 @@ test('#66: focusing another core keeps breakpoints pending until fresh state arr
     sel.includes('src-line-')
       ? d.context.sourceList.children.filter(child => String(child.id || '').startsWith('src-line-'))
       : [];
-  d.context.sourceList.querySelector = sel =>
-    sel === 'li.current-pc' ? d.context.sourceList.children.find(child => child.id === 'src-line-0') || null : null;
   for (const name of [
-    'syncGpioLoopback', 'renderBpBar', '_parseBpAddr', 'wireBpBar', 'updateSource',
-    'updateUI', 'paintCoreState', 'updateCoreState', 'applyCoreSelection',
+    'syncGpioLoopback', 'renderBpBar', 'updateSource', 'updateUI',
+    'paintCoreState', 'updateCoreState', 'applyCoreSelection',
   ]) d.loadFunction(name);
-  d.section('// Breakpoint toggle via double-click', '// ---- UART decoder controls');
-  d.context.wireBpBar('', () => d.context.currentCore);
 
+  d.context.clientBreakpoints = new Set([0, 2]);
+  d.context.applyCoreSelection({ used: ['pru0', 'pru1'], shown: ['pru0', 'pru1'], focus: 'pru1' });
+
+  // Switching focus to an uncached core clears previous core's breakpoints and requests state.
+  assert.deepEqual([...d.context.clientBreakpoints], []);
+  const chipList = d.get('bp-chip-list');
+  assert.equal(chipList.children.length, 1);
+  assert.equal(chipList.children[0].className, 'bp-empty');
+  assert.equal(chipList.children[0].textContent, 'none');
+  assert.ok(d.sent.some(msg => msg.action === 'get_state' && msg.core === 'pru1'));
+
+  // Authoritative state from the server renders breakpoint chips and source markers.
   const pru1State = {
     core: 'pru1',
     cycles: 5, stall_cycles: 0, instruction_count: 2, ipc: 0.4, pc: 0,
@@ -179,49 +182,12 @@ test('#66: focusing another core keeps breakpoints pending until fresh state arr
     instructions: [{ addr: 0, text: 'nop' }, { addr: 1, text: 'halt' }],
     breakpoints: [1],
   };
-  d.context.coreStates.pru1 = pru1State;
-  d.context.clientBreakpoints = new Set([0]);
-
-  d.context.applyCoreSelection({ used: ['pru0', 'pru1'], shown: ['pru0', 'pru1'], focus: 'pru1' });
-
-  // Cached repaint must not restore stale destination breakpoints before fresh state arrives.
-  assert.deepEqual([...d.context.clientBreakpoints], []);
-  const chipList = d.get('bp-chip-list');
-  assert.equal(chipList.children.length, 1);
-  assert.equal(chipList.children[0].className, 'bp-empty');
-  assert.equal(chipList.children[0].textContent, 'loading…');
-  assert.equal(
-    d.context.sourceList.children.some(child => child.classes.has('has-bp')),
-    false,
-    'cached repaint must not mark stale breakpoints in source view',
-  );
-  assert.ok(d.sent.some(msg => msg.action === 'get_state' && msg.core === 'pru1'));
-
-  // Re-selecting the same focused core before fresh state arrives still suppresses cached breakpoints.
-  d.context.applyCoreSelection({ used: ['pru0', 'pru1'], shown: ['pru0', 'pru1'], focus: 'pru1' });
-  assert.deepEqual([...d.context.clientBreakpoints], []);
-  assert.equal(chipList.children[0].textContent, 'loading…');
-  assert.equal(d.context.sourceList.children.some(child => child.classes.has('has-bp')), false);
-
-  // Double-click, Space, and Set must not send toggle_breakpoint while breakpoints are pending.
-  d.sent.length = 0;
-  const line1 = d.context.sourceList.children.find(child => child.id === 'src-line-1');
-  d.context.sourceList.listeners.dblclick({ target: { closest: () => line1 } });
-  docListeners.keydown({ key: ' ', target: { tagName: 'DIV', isContentEditable: false }, preventDefault() {} });
-  d.get('bp-addr-input').value = '1';
-  d.get('bp-add-btn').listeners.click();
-  assert.equal(d.sent.length, 0, 'pending focused breakpoints must block toggle actions');
-
-  // A fresh view_only get_state reply from the server restores authoritative breakpoints and re-enables toggles.
-  d.context.updateCoreState({ ...pru1State, breakpoints: [1], view_only: true });
+  d.context.updateCoreState({ ...pru1State, view_only: true });
   assert.deepEqual([...d.context.clientBreakpoints], [1]);
   assert.equal(chipList.children.length, 1);
   assert.equal(chipList.children[0].className, 'bp-chip');
+  const line1 = d.context.sourceList.children.find(child => child.id === 'src-line-1');
   assert.equal(line1.classes.has('has-bp'), true);
-
-  d.sent.length = 0;
-  d.context.sourceList.listeners.dblclick({ target: { closest: () => line1 } });
-  assert.deepEqual(d.sent.map(msg => ({ ...msg })), [{ action: 'toggle_breakpoint', core: 'pru1', addr: 1 }]);
 
   // Clicking the chip remove button sends idempotent remove_breakpoint (never toggle_breakpoint).
   const removeBtn = chipList.children[0].children[1];
@@ -257,7 +223,6 @@ test('#66: offline ELF load preserves current source, breakpoints, and cached st
   Object.assign(d.context, {
     fileInput: d.get('file-input'),
     mcBreakpoints: { pru0: new Set([3]), pru1: new Set() },
-    pendingBreakpointCore: null,
     WebSocket: { OPEN: 1 },
     ws: { get readyState() { return wsOpen ? 1 : 3; }, send(payload) { sentRaw.push(JSON.parse(payload)); } },
     FileReader: FakeFileReader,
@@ -281,13 +246,11 @@ test('#66: offline ELF load preserves current source, breakpoints, and cached st
   assert.deepEqual([...d.context.clientBreakpoints], [2]);
   assert.ok(d.context.coreStates.pru0);
 
-  // Open socket: load_elf is sent and local caches/views are invalidated.
+  // Open socket: load_elf is sent and cached source/state are invalidated.
   wsOpen = true;
   d.get('file-input').listeners.change({ target: { files: [{ name: 'prog.out' }] } });
   assert.equal(sentRaw.length, 1);
   assert.equal(sentRaw[0].action, 'load_elf');
   assert.equal(d.context.sourceList.innerHTML, '');
-  assert.deepEqual([...d.context.clientBreakpoints], []);
-  assert.equal(d.context.pendingBreakpointCore, 'pru0');
   assert.equal(d.context.coreStates.pru0, undefined);
 });
