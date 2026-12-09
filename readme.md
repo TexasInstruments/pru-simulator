@@ -10,8 +10,13 @@ The simulator models **AM243x/AM64x** (PRU_ICSSG) and **AM261x/AM263x**
 (PRU-ICSSM), all with V4 ISA. **AM62x** is also selectable; its profile started as a
 copy of AM261x. Its CTRL window timing (CYCLE, COUNTER_ENABLE, CTRL load and store
 costs) is measured on AM62x silicon; MS_RAM timing is still AM261x's and not verified.
-**AM335x** (PRU-ICSS) is modelled from silicon measurements on a BeagleBone Black;
-L3/L4 targets other than a DDR window are not. Integrated accelerators differ by target; see
+**AM335x** (PRU-ICSS) is a community addition, not validated by TI on hardware. It is
+modelled from community silicon measurements on a BeagleBone Black; L3/L4 targets other
+than a DDR window are not modelled. Where AM335x shares hardware with the newer devices
+it reuses their models, but some peripherals differ (its IEP has a different register
+layout, with a 32-bit counter against 64-bit on later devices, so it is left unmapped), so parts of the shared
+infrastructure may behave or be programmed differently on AM335x hardware in edge cases.
+Integrated accelerators differ by target; see
 [device capabilities](docs/device_capabilities.md) for the hardware profiles,
 unsupported-transfer diagnostics and silicon evidence.
 
@@ -135,7 +140,7 @@ The simulator loads `memory.cfg` at startup. Six built-in configs are provided i
 | `memory_am263x.cfg` | AM263x | |
 | `memory_am261x.cfg` | AM261x | MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
 | `memory_am62x.cfg` | AM62x | Started from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). CTRL timing measured on AM62x silicon; MS_RAM timing not verified |
-| `memory_am335x.cfg` | AM335x | PRU-ICSS at 200 MHz, measured on a BeagleBone Black: local RAM, CFG and CTRL costs, and the isolated DDR read latency (first 1 MB of DDR mapped). IEP, INTC and L4 peripherals are not mapped |
+| `memory_am335x.cfg` | AM335x | Community addition, not validated by TI on hardware. PRU-ICSS at 200 MHz, measured on a BeagleBone Black: local RAM, CFG and CTRL costs, and the isolated DDR read latency (first 1 MB of DDR mapped). IEP, INTC and L4 peripherals are not mapped |
 
 Switch config by editing `memory.cfg` or copying one of the `config/` files over it.
 
