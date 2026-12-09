@@ -28,6 +28,12 @@ FW_PATH = "/lib/firmware/" + FW
 RESULTS, MARKER, NREGS = 0x80, 0xFC, 30
 
 core, runs, elfs = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
+# Each case is built for one SoC: an AM335x source carries a resource table,
+# an AM62x one does not. Refuse the other board's cases before starting a core.
+prefix = "am335x_" if AM335X else "am62x_"
+wrong = [e for e in elfs if not os.path.basename(e).startswith(prefix)]
+if wrong:
+    sys.exit(f"not {prefix[:-1]} cases, refusing: {' '.join(wrong)}")
 rp = next(f"/sys/class/remoteproc/{d}" for d in os.listdir("/sys/class/remoteproc")
           if open(f"/sys/class/remoteproc/{d}/name").read().strip() == NAMES[core])
 dram = 0x2000 * core

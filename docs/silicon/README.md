@@ -40,12 +40,14 @@ registers with the simulator.
    its own process, which it creates only if absent and removes afterwards.
 
 4. **Compare** (exits 1 on any mismatch, any run-to-run change in a timing
-   register, or a missing marker):
+   register, or a missing marker; a case with a `timing_tolerance` must instead
+   be within that many cycles in every run):
 
        python docs/silicon/harness/compare.py docs/silicon/am62x docs/silicon/am62x/results.jsonl
 
 **What must match:** every timing register, exactly and in every run, whatever
 load filled it (LBBO through any base register, LBCO, or one word of a burst).
+The exception is an AM335x program that loads from DDR, below.
 Other registers hold data the simulator does not reproduce, and are not
 compared:
 - memory contents;
@@ -78,15 +80,40 @@ no PRU program are not captured.
 Its AM62x programs are the misaligned-store and CTRL-burst comparisons, run on
 the AM62x board above.
 
-**Board:** a BeagleBone Black, PRU-ICSS at 200 MHz, Linux remoteproc, clpru 2.3.3
-`-v3`, 3 runs per program. Build with `build_cases.sh am335x`.
+**Boards:** the directory holds 62 AM335x programs (`am335x_*`) and 8 AM62x
+ones (`am62x_*`); each set runs on its own board, 3 runs per program, and both
+append to one `results.jsonl`. The AM335x board is a BeagleBone Black, PRU-ICSS
+at 200 MHz, Linux remoteproc, clpru 2.3.3 `-v3`. AM335x remoteproc needs a
+resource table, which `gen_cases.py` adds to the AM335x sources only, so use
+the explicit globs:
 
-**Result:** 67 of 70 programs match, with every CYCLE read identical to the
-simulator and across runs; that includes CYCLE read as word 1, 2 or 3 of a burst,
-2 cycles per word as on AM62x. The other three are the isolated DDR reads, which
-vary by a few cycles from run to run, so `compare.py` exits 1 on this set.
-`ddr_isolated_10_runs.jsonl` has 10 more runs of each of the three DDR programs.
-The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
+    # on the BeagleBone Black
+    CMD_DIR=/path/to/cmd/files sh harness/build_cases.sh am335x am335x_profile/am335x_*.asm
+    python3 harness/run_cases.py 0 3 am335x_profile/am335x_pru0_*.out >  am335x_profile/results.jsonl
+    python3 harness/run_cases.py 1 3 am335x_profile/am335x_pru1_*.out >> am335x_profile/results.jsonl
+    # on the AM62x board
+    CMD_DIR=/path/to/cmd/files sh harness/build_cases.sh am62x am335x_profile/am62x_*.asm
+    python3 harness/run_cases.py 0 3 am335x_profile/am62x_pru0_*.out >> am335x_profile/results.jsonl
+    python3 harness/run_cases.py 1 3 am335x_profile/am62x_pru1_*.out >> am335x_profile/results.jsonl
+
+Skip a `run_cases.py` line whose glob matches nothing.
+
+**Result:** all 70 programs pass and `compare.py` exits 0.
+- 61 have every CYCLE read identical to the simulator and across runs; that
+  includes CYCLE read as word 1, 2 or 3 of a burst, 2 cycles per word as on
+  AM62x.
+- 3 are the isolated DDR reads (`_25`-`_27`), which vary by a few cycles from
+  run to run. `gen_cases.py` gives every program that loads from AM335x DDR a
+  `timing_tolerance` of 4 cycles in `index.json`, the widest spread in
+  `ddr_isolated_10_runs.jsonl` (10 more runs of each: 32 B 59-60, 4 B 52-53,
+  64 B 64-68). `compare.py` requires every run within that many cycles of the
+  simulator, and `compare.py am335x_profile am335x_profile/ddr_isolated_10_runs.jsonl`
+  passes too. The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
+- 6 have no CYCLE read, so `compare.py` checks only their marker: `_30` (CRC),
+  `_43` (MAC), `_44`-`_46` (scratchpad) and `_53` (SYSCFG through C4). Checked
+  by hand, their raw words equal the simulator's apart from r27, which holds
+  CONTROL (silicon reads 0x800B, the simulator 0x8: its status bits are not
+  modelled), and, in `_53`, the SYSCFG reset value the test reads back.
 
 **Not run:**
 - The fault tests. They check that unmodelled blocks are left unmapped.
@@ -105,8 +132,16 @@ run with `run_probe.py ELF RUNS NWORDS`, plus the raw words from 3 runs:
     (DDR 0x80000000), so the pointer is applied.
   - r16-r19 repeat C31 with pointer 0x0090. Both reads gave zeros there, so
     that pair settles nothing.
-  The DDR contents differ between runs because that memory is in use by Linux.
-  Each run's two reads still agree.
+  All three runs read identical words.
+- `c29_pointer.asm` (12 words): C29 with a nonzero pointer, which `c29_c31.asm`
+  leaves at 0.
+  - r2/r3 (C29, pointer 0x0001) equal r4/r5 (TPCC + 0x100), not r6/r7
+    (TPCC + 0: 0x40014C00, 0x03224445).
+  - r8/r9 (C29, pointer 0x0010, offset 4) equal r10/r11 (TPCC + 0x1004), not
+    r12/r13 (TPCC + 4: 0x03224445, 0).
+  The matching words are zeros, so this shows that the pointer is applied, and
+  that the result is consistent with 0x49000000 + (pointer << 8); it cannot
+  tell that address from another that also reads zero. 3 runs, identical.
 - `ddr_reads.asm` (96 words): 32 back-to-back reads of 0x80000000 at each of
   4, 32 and 64 bytes. Each word is the cost of one read plus the 4-cycle CYCLE
   read around it.

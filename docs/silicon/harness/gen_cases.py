@@ -24,7 +24,9 @@ starting with CONTROL = 0 (COUNTER_ENABLE off, the silicon reset value), and
 OUTDIR/index.json records its r0-r29, every test that ran the program, and
 "timing": the registers that received the CYCLE register (CTRL +0x0C) from a
 load, found by watching the simulator's bus, whatever the base register or
-constant. compare.py checks those.
+constant. compare.py checks those. A program that loads from AM335x DDR also
+gets "timing_tolerance": DDR_TOLERANCE cycles, since those reads vary between
+runs on silicon.
 """
 import json
 import os
@@ -48,6 +50,16 @@ RSC = """    .sect   ".resource_table:retain", RW
 """
 
 
+# AM335x isolated DDR reads, 10 runs each on a BeagleBone Black
+# (am335x_profile/ddr_isolated_10_runs.jsonl): 32 B 59-60, 4 B 52-53, 64 B
+# 64-68 cycles, the widest spread being 4.
+DDR_TOLERANCE = 4
+
+
+def is_ddr(x, a):
+    return x["target"] == "AM335x" and 0x80000000 <= a < 0x80100000
+
+
 def runs_on_silicon(x):
     if os.path.dirname(os.path.abspath(x["config"])) != CONFIG_DIR:
         return False
@@ -55,8 +67,7 @@ def runs_on_silicon(x):
         return False
     if any(a + n > 0x40000 for a, n in x["writes"]):
         return False
-    ddr = lambda a: x["target"] == "AM335x" and 0x80000000 <= a < 0x80100000
-    return all(a + n <= 0x40000 or ddr(a) for a, n in x["reads"])
+    return all(a + n <= 0x40000 or is_ddr(x, a) for a, n in x["reads"])
 
 
 def run_watching_cycle(sim, core, limit=50_000):
@@ -124,9 +135,12 @@ def main():
         asm += [l if l.endswith(":") else "    " + l for l in body + post]
         with open(os.path.join(outdir, f"{name}.asm"), "w") as f:
             f.write("\n".join(asm) + "\n")
-        index.append({"name": name, "target": x["target"], "core": x["core"],
-                      "tests": sorted(tests[key]), "timing": timing,
-                      "sim": [regs[r] for r in range(30)]})
+        case = {"name": name, "target": x["target"], "core": x["core"],
+                "tests": sorted(tests[key]), "timing": timing,
+                "sim": [regs[r] for r in range(30)]}
+        if any(is_ddr(x, a) for a, _ in x["reads"]):
+            case["timing_tolerance"] = DDR_TOLERANCE
+        index.append(case)
     with open(os.path.join(outdir, "index.json"), "w") as f:
         json.dump(index, f, indent=1)
     skipped = sorted({t for k, ts in tests.items() if k not in keep for t in ts}

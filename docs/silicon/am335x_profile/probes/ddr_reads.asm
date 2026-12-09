@@ -13,6 +13,8 @@
     .bits   0,32
     .bits   0,32
 
+; Modifies: r2-r17 (the load; 64 B fills all 16), r25, r26, and r27, which
+; it advances by 4.
 DELTA .macro size
     LBBO    &r25, r28, 0xC, 4
     LBBO    &r2, r24, 0, size

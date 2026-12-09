@@ -1153,7 +1153,8 @@
    8,
    139264,
    0
-  ]
+  ],
+  "timing_tolerance": 4
  },
  {
   "name": "am335x_pru0_26",
@@ -1197,7 +1198,8 @@
    8,
    139264,
    0
-  ]
+  ],
+  "timing_tolerance": 4
  },
  {
   "name": "am335x_pru0_27",
@@ -1241,7 +1243,8 @@
    8,
    139264,
    0
-  ]
+  ],
+  "timing_tolerance": 4
  },
  {
   "name": "am335x_pru0_28",
