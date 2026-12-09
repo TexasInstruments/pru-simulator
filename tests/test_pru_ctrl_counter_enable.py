@@ -20,6 +20,7 @@ from simulator import Simulator
 ROOT = Path(__file__).resolve().parents[1]
 AM62X = str(ROOT / "config" / "memory_am62x.cfg")
 AM243X = str(ROOT / "config" / "memory_am243x.cfg")
+AM64X = str(ROOT / "config" / "memory_am64x.cfg")
 CTRL = {"pru0": 0x22000, "pru1": 0x24000}
 
 
@@ -318,9 +319,10 @@ def test_ctrl_load_starting_inside_cycle_is_word_zero():
 # AM243x CTRL bursts, LP-AM243 PRU0 and PRU1, 15 identical runs per case
 # (#84, issuecomment-7541924953): a single CYCLE read costs 6 cycles, loads of
 # 4/8/16/24/32 B cost 6/8/12/16/20, and CYCLE as word k of a burst is sampled
-# 6 + 2k cycles after the prior read. Not measured here: stores.
-@pytest.mark.parametrize("config", [AM243X, str(ROOT / "memory.cfg")],
-                         ids=["memory_am243x", "memory"])
+# 6 + 2k cycles after the prior read. Not measured here: stores. AM64x has
+# the same PRU_ICSSG, so its preset takes the same values.
+@pytest.mark.parametrize("config", [AM243X, AM64X, str(ROOT / "memory.cfg")],
+                         ids=["memory_am243x", "memory_am64x", "memory"])
 @pytest.mark.parametrize("core", ["pru0", "pru1"])
 @pytest.mark.parametrize("size,cost", [(4, 6), (8, 8), (16, 12), (24, 16), (32, 20)])
 def test_am243x_ctrl_burst_cost(config, core, size, cost):
@@ -329,13 +331,14 @@ def test_am243x_ctrl_burst_cost(config, core, size, cost):
     assert after - before - 6 == cost
 
 
+@pytest.mark.parametrize("config", [AM243X, AM64X], ids=["memory_am243x", "memory_am64x"])
 @pytest.mark.parametrize("core", ["pru0", "pru1"])
 @pytest.mark.parametrize("access,word", [
     ("lbbo &r8, r28, 0x0c, 4", 0), ("lbbo &r8, r28, 0x08, 8", 1),
     ("lbbo &r8, r28, 0x04, 12", 2), ("lbbo &r8, r28, 0, 16", 3),
 ])
-def test_am243x_ctrl_burst_samples_cycle_per_word(core, access, word):
-    r2, cycle = _run(core, [_read(2), access, _read(3)], [2, 8 + word], config=AM243X)
+def test_am243x_ctrl_burst_samples_cycle_per_word(config, core, access, word):
+    r2, cycle = _run(core, [_read(2), access, _read(3)], [2, 8 + word], config=config)
     assert cycle - r2 == 6 + 2 * word
 
 
