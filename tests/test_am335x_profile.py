@@ -369,3 +369,15 @@ def test_am335x_lbco_c24_uses_four_index_bits():
     assert sim.load("pru0", "lbco &r3, c24, 0x80, 4\nhalt") == []
     sim.step("pru0", 10)
     assert sim.registers("pru0")[3] == 0x11111111
+
+
+# A preset copied without its constants file never takes another target's
+# table: with only a constants_am243x.cfg beside it, AM335x gets the empty
+# table (as a config with no constants file always has), not AM243x's C1.
+def test_am335x_preset_copied_alone_does_not_take_am243x_constants(tmp_path):
+    cfg = tmp_path / "memory_am335x.cfg"
+    cfg.write_text(Path(AM335X).read_text())
+    (tmp_path / "constants_am243x.cfg").write_text(
+        (ROOT / "config" / "constants_am243x.cfg").read_text())
+    sim = Simulator(str(cfg))
+    assert sim.cores["pru0"].constant_table.resolve(1) == 0

@@ -698,7 +698,8 @@ class Simulator:
         """Load the C0-C31 table for the config's [device] target.
 
         Uses constants_<target>.cfg (e.g. constants_am261x.cfg) and falls back
-        to constants_am243x.cfg when the target has no file of its own.  AM243x,
+        to constants_am243x.cfg when the target has no file of its own in the
+        bundled config/ (AM64x, or an unknown name).  AM243x,
         AM261x, AM263x and AM62x each have a named file (AM263x's and AM62x's carry
         the AM261x values; AM62x's CTRL timing is measured on silicon, its
         constants and MS_RAM timing are still AM261x's).  A
@@ -710,7 +711,13 @@ class Simulator:
         table = (ConstantTable(AM335X_POINTER_BASES, AM335X_BLOCK_INDEX_MASK)
                  if target == "am335x" else ConstantTable(POINTER_BASES))
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
-        names.append("constants_am243x.cfg")
+        # A target with a table of its own in the bundled config/ never takes
+        # AM243x's in its place: with neither beside the config, it gets the
+        # empty table, as a config with no constants file always has.
+        bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
+        if not (names and target != "am243x"
+                and os.path.exists(os.path.join(bundled, names[0]))):
+            names.append("constants_am243x.cfg")
         candidates = [os.path.join(d, n) for n in names
                       for d in (os.path.join(cfg_dir, "config"), cfg_dir)]
         constants_path = next((p for p in candidates if os.path.exists(p)), None)
