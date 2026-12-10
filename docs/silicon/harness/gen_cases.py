@@ -24,8 +24,10 @@ Each source is the test's program with a prefix and an epilogue:
             data RAM, its reset value, which the simulator assumes;
   epilogue: in place of the final HALT, r0-r29 are stored to data RAM 0x80
             and 0xC0FFEE00 to 0xFC, then HALT.
-Earlier generated sources and builds (TARGET_CORE_NN.asm/.obj/.out) for the
-targets named are removed from OUTDIR first; nothing else there is touched.
+Once the whole set is built, earlier generated sources and builds
+(TARGET_CORE_NN.asm/.obj/.out) for the targets named are removed from OUTDIR
+and the new set written; nothing else there is touched, and a run that fails
+before then leaves OUTDIR as it was.
 The same instruction stream, up to the epilogue, also runs in the simulator,
 starting with CONTROL = 0 (COUNTER_ENABLE off, the silicon reset value), and
 OUTDIR/index.json records its r0-r29, every test that ran the program, and
@@ -165,24 +167,17 @@ def main():
         tests.setdefault(key, set()).add(x["test"])
         if runs_on_silicon(x):
             keep.setdefault(key, x)
-    os.makedirs(outdir, exist_ok=True)
-    # Clear this run's earlier output first, so a program dropped or
-    # renumbered since cannot be left behind for the board's globs. Only
-    # generated names for the targets being generated go; results and other
-    # files in the directory stay.
-    generated = re.compile(r"(%s)_pru[01]_\d+\.(asm|obj|out)" %
-                           "|".join(re.escape(t.lower()) for t in targets))
-    for f in os.listdir(outdir):
-        if generated.fullmatch(f):
-            os.remove(os.path.join(outdir, f))
-    index = []
+    index, sources = [], {}
     # Named by position: first test, then core and source to break ties, so
     # the names do not depend on the order the programs were captured in.
     order = sorted(keep.items(), key=lambda kv: (min(tests[kv[0]]), kv[0][1], kv[0][2]))
     refused, i = [], 0
     for key, x in order:
         lines = x["source"].strip().splitlines()
-        assert lines[-1].strip() == "halt"
+        # The epilogue replaces the final HALT, comment and all.
+        if re.split(r";|//", lines[-1])[0].strip().lower() != "halt":
+            refused.append(f"{min(tests[key])}: does not end in HALT")
+            continue
         pre = ["zero &r0, 120", f"ldi32 r0, {CTRL[x['core']]:#x}", "ldi r1, 0",
                "sbbo &r1, r0, 0x20, 4", "ldi r0, 0"]
         body = pre + lines[:-1]
@@ -204,8 +199,7 @@ def main():
             asm.append(RSC)
         asm += ['    .sect   ".text:main"', "    .global ||main||", "||main||:"]
         asm += [l if l.endswith(":") else "    " + l for l in body + post]
-        with open(os.path.join(outdir, f"{name}.asm"), "w") as f:
-            f.write("\n".join(asm) + "\n")
+        sources[f"{name}.asm"] = "\n".join(asm) + "\n"
         case = {"name": name, "target": x["target"], "core": x["core"],
                 "tests": sorted(tests[key]), "timing": timing,
                 "sim": [regs[r] for r in range(30)]}
@@ -213,6 +207,20 @@ def main():
             case["timing_tolerance"] = DDR_TOLERANCE
             case["tolerant"] = after_ddr
         index.append(case)
+    # Everything is built; only now replace the earlier output. That output's
+    # generated sources and builds for these targets go first, so a program
+    # dropped or renumbered since cannot be left behind for the board's
+    # globs. Results and other files in the directory stay. A run that fails
+    # above leaves the earlier set untouched.
+    os.makedirs(outdir, exist_ok=True)
+    generated = re.compile(r"(%s)_pru[01]_\d+\.(asm|obj|out)" %
+                           "|".join(re.escape(t.lower()) for t in targets))
+    for f in os.listdir(outdir):
+        if generated.fullmatch(f):
+            os.remove(os.path.join(outdir, f))
+    for fname, text in sources.items():
+        with open(os.path.join(outdir, fname), "w") as f:
+            f.write(text)
     with open(os.path.join(outdir, "index.json"), "w") as f:
         json.dump(index, f, indent=1)
     skipped = sorted({t for k, ts in tests.items() if k not in keep for t in ts}

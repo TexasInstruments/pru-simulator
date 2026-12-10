@@ -28,9 +28,10 @@ registers with the simulator.
    remapped is dropped and listed. These checks catch mistakes; the simulator
    is not a sandbox, so only run programs you have read. Programs are numbered
    by their first test, then core and source, so the names do not depend on
-   capture order. Before writing, it removes its earlier sources and builds
-   for the targets named, so a dropped program cannot be left for the globs
-   below:
+   capture order. Once the whole set is built, it removes its earlier sources
+   and builds for the targets named, so a dropped program cannot be left for
+   the globs below; a run that fails before that leaves the directory as it
+   was:
 
        python docs/silicon/harness/gen_cases.py captured.json docs/silicon/am62x AM62x
 
