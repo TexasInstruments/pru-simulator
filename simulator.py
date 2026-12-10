@@ -162,12 +162,13 @@ class PruControlRegion(MemoryRegion):
     apart, so when a core loads CYCLE as word k of a burst, it reads the
     count k * per_word_latency cycles after the burst's first word (measured
     on AM62x PRU0, words 1-3; assumed on the other targets, with their own
-    per-word cost, and when one core loads another's CTRL window). Host
-    reads see the count at the time of the read. The other CONTROL bits are
-    stored but have no effect, and the STALL register is not modelled. The
-    rebase offset, the held count and the gate live in a hidden tail of the
-    storage buffer so that snapshot/restore of the region carries them; an
-    all-zero tail is the reset state.
+    per-word cost). Host reads, and a core's loads of another core's CTRL
+    window, see the addressed core's count as it stands: that core may not
+    be running, and the simulator does not advance it during the burst. The
+    other CONTROL bits are stored but have no effect, and the STALL register
+    is not modelled. The rebase offset, the held count and the gate live in
+    a hidden tail of the storage buffer so that snapshot/restore of the
+    region carries them; an all-zero tail is the reset state.
     """
 
     _CONTROL = 0x00
@@ -184,8 +185,9 @@ class PruControlRegion(MemoryRegion):
                          backing.misaligned_write_penalty, backing.per_word_latency,
                          write_per_word_latency=backing.write_per_word_latency)
         self._core = core
-        # Every simulated core, to find the one issuing an access: a core may
-        # load or store another core's CTRL window.
+        # Every simulated core, to tell a core's own access from one by
+        # another core (or the host): a core may load or store another core's
+        # CTRL window.
         self._cores = tuple(cores) if cores is not None else (core,)
         self._clear_on_write = clear_on_write
         self._effect_after_first_cycle = effect_after_first_cycle
@@ -213,10 +215,12 @@ class PruControlRegion(MemoryRegion):
         addressed core's counter resets."""
         self._data[self.size:self.size + self._OFFSET_BYTES] = bytes(self._OFFSET_BYTES)
 
-    def _issuer(self, flag: str):
-        """The core executing a load (*flag* "_load_active") or store
-        ("_store_active") now, or None for a host access."""
-        return next((c for c in self._cores if getattr(c, flag, False)), None)
+    def _own_access(self, flag: str) -> bool:
+        """True while the addressed core itself is executing a load (*flag*
+        "_load_active") or store ("_store_active") of this window. False for
+        a host access and for one by another core."""
+        issuer = next((c for c in self._cores if getattr(c, flag, False)), None)
+        return issuer is self._core
 
     def _raw_count(self) -> int:
         if self._counting():
@@ -246,7 +250,7 @@ class PruControlRegion(MemoryRegion):
         start, end = max(addr, cycle_addr), min(addr + length, cycle_addr + 4)
         if start < end:
             count = self._raw_count()
-            if self._counting() and self._issuer("_load_active") is not None:
+            if self._counting() and self._own_access("_load_active"):
                 # Word position as _word_count counts words: by aligned word.
                 count += ((start >> 2) - (addr >> 2)) * self.per_word_latency
             cycle = min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little")
@@ -260,11 +264,11 @@ class PruControlRegion(MemoryRegion):
         # first cycle. The AM243x/AM64x COUNTER_ENABLE edges are assumed to
         # follow the clear. Only PRU0/PRU1 stores are deferred: an RTU store
         # takes effect at the start of the store, which is not measured.
-        # Host-side writes have no instruction cycle. The issuing core decides,
-        # not the addressed one; a store from another core is assumed to land
-        # at the same point of the addressed core's count (not measured).
-        issuer = self._issuer("_store_active")
-        store = issuer is not None and issuer.name in ("PRU0", "PRU1")
+        # Host-side writes have no instruction cycle. A store from another
+        # core takes effect at the addressed core's count as it stands: that
+        # core may not be running to reach the end of the store's first cycle.
+        store = (self._own_access("_store_active")
+                 and self._core.name in ("PRU0", "PRU1"))
         at = self._core.counters.cycles + int(store and self._effect_after_first_cycle)
         count = at - self._offset() if self._counting() else self._tail(1)
         super().write(addr, data)

@@ -394,15 +394,16 @@ def test_empty_transfer_at_control_keeps_the_gate(config, op):
     assert ctrl._counting()
 
 
-# One core loading or storing another core's CTRL window: the issuing core's
-# burst sampling and store deferral apply (assumed, not measured). PRU1 is not
-# stepped, so its count stays where the test puts it. The host write to PRU1's
-# CONTROL keeps these programs out of the silicon sets: on a board PRU1 would
-# not be counting.
-def _cross_core(config, program, pru1_cycles=1000):
+# One core loading or storing another core's CTRL window: the access sees the
+# addressed core's count as it stands, with no per-word sampling and no store
+# deferral, since that core may not be running. PRU1 is not stepped here, so
+# its count stays where the test puts it. The host write to PRU1's CONTROL
+# keeps these programs out of the silicon sets: on a board PRU1 would not be
+# counting.
+def _cross_core(config, program, pru1_cycles=1000, control=1 << 3):
     sim = Simulator(config)
-    sim.memory.write(CTRL["pru1"], (1 << 3).to_bytes(4, "little"))    # COUNTER_ENABLE
     sim.cores["pru1"].counters.cycles = pru1_cycles
+    sim.memory.write(CTRL["pru1"], control.to_bytes(4, "little"))
     lines = [f"ldi32 r28, {CTRL['pru1']}", *program, "halt"]
     assert sim.load("pru0", "\n".join(lines)) == []
     sim.step("pru0", 1_000)
@@ -415,20 +416,29 @@ def _pru1_cycle(sim):
 
 
 @pytest.mark.parametrize("config", [AM62X, AM243X], ids=["memory_am62x", "memory_am243x"])
-def test_cross_core_burst_samples_cycle_per_word(config):
-    sim = _cross_core(config, ["lbbo &r2, r28, 12, 4", "lbbo &r8, r28, 0, 16"])
+def test_cross_core_burst_reads_an_idle_core_count_unsampled(config):
+    sim = _cross_core(config, ["lbbo &r2, r28, 12, 4",
+                               "lbbo &r8, r28, 0, 16",
+                               "lbbo &r3, r28, 12, 4"])
     regs = sim.registers("pru0")
-    assert regs[2] == 1000
-    assert regs[11] - regs[2] == 3 * 2          # CYCLE as word 3, 2 cycles a word
-    assert _pru1_cycle(sim) == 1000             # a host read is not offset
+    assert regs[2] == regs[11] == regs[3] == 1000   # word 3 of the burst, then alone
+    assert _pru1_cycle(sim) == 1000
 
 
 @pytest.mark.parametrize("config", [AM62X, AM243X], ids=["memory_am62x", "memory_am243x"])
 @pytest.mark.parametrize("offset,value,after", [
-    (12, 0, 9),         # CYCLE clear lands after the store's first cycle: 1010 - 1001
-    (0, 0, 1001),       # COUNTER_ENABLE off holds the count from that same point
+    (12, 0, 10),        # CYCLE clear lands at PRU1's count when stored: 1010 - 1000
+    (0, 0, 1000),       # COUNTER_ENABLE off holds the count PRU1 had
 ])
-def test_cross_core_store_takes_effect_after_first_cycle(config, offset, value, after):
+def test_cross_core_store_takes_effect_at_the_addressed_count(config, offset, value, after):
     sim = _cross_core(config, [f"ldi r2, {value}", f"sbbo &r2, r28, {offset}, 4"])
     sim.cores["pru1"].counters.cycles = 1010
     assert _pru1_cycle(sim) == after
+
+
+@pytest.mark.parametrize("config", [AM62X, AM243X], ids=["memory_am62x", "memory_am243x"])
+def test_cross_core_reenable_resumes_from_the_held_count(config):
+    sim = _cross_core(config, ["ldi r2, 8", "sbbo &r2, r28, 0, 4"], control=0)
+    assert _pru1_cycle(sim) == 1000             # held while gated off, unchanged
+    sim.cores["pru1"].counters.cycles += 1
+    assert _pru1_cycle(sim) == 1001             # counts on PRU1's next cycle
