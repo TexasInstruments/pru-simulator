@@ -6,6 +6,7 @@ reading memory, and querying I/O state.
 
 import configparser
 import copy
+import functools
 import math
 import os
 import logging
@@ -34,9 +35,19 @@ from perif.loopback import Loopback
 
 _GPCFG_INDEX = {"pru0": 0, "pru1": 1}   # rtu0 has no GPCFG GP-mux (TRM)
 _MAX_CATCHUP_STEPS = 1000
+_PERIF_CORES = ("pru0", "pru1")          # indexed by GPCFG register number
 
 
 logger = logging.getLogger(__name__)
+
+
+# Callbacks stored on the object graph must be bound methods or
+# functools.partial objects, never closures or lambdas: deepcopy shares a
+# function object, so a copied simulator would call back into the original.
+def _forward_sd_config(filters, ch, field, value) -> None:
+    """Apply one SD register change to every filter sharing the registers."""
+    for sd_filter in filters:
+        sd_filter._on_config_change(ch, field, value)
 
 
 class SDRegisterRegion(MemoryRegion):
@@ -285,19 +296,16 @@ class Simulator:
             rtu0_sd.registers = pru0_sd.registers
 
         # Wire callback to update both cores' channel state on register writes
-        def _combined_config_change(ch, field, value):
-            pru0_sd._on_config_change(ch, field, value)
-            if rtu0_sd is not None:
-                rtu0_sd._on_config_change(ch, field, value)
-        pru0_sd.registers.on_config_change = _combined_config_change
+        pru0_sd.registers.on_config_change = functools.partial(
+            _forward_sd_config,
+            tuple(f for f in (pru0_sd, rtu0_sd) if f is not None))
 
         # ---- Peripheral Interface (3-channel SCU): PRU0 + PRU1 --------------
         # TRM: GPCFG1_REG (0x2600C) and block 0x26100 belong to PRU1, not RTU0.
         uart_clock_mhz = float(dev.get("uart_clock_mhz", "192"))
-        core_order = ["pru0", "pru1"]
         perif_bases = {"pru0": 0x260E0, "pru1": 0x26100}
         self._perif = {}
-        for name in core_order:
+        for name in _PERIF_CORES:
             core = self.cores[name]
             perif = PeripheralInterface(pru_clock_mhz=pru_clock_mhz,
                                         uart_clock_mhz=uart_clock_mhz)
@@ -309,12 +317,7 @@ class Simulator:
 
         # GPCFG mux-select register: PRU_GP_MUX_SEL == 1 enables Peripheral mode
         self._gpcfg = GpcfgRegisters()
-
-        def _on_mux_change(pru_index: int, mux_sel: int) -> None:
-            name = core_order[pru_index] if pru_index < len(core_order) else None
-            if name is not None:
-                self._perif[name].enabled = (mux_sel == MUX_PERIF)
-        self._gpcfg.on_mux_change = _on_mux_change
+        self._gpcfg.on_mux_change = self._on_mux_change
         self.memory.add_region(GpcfgRegion(self._gpcfg))
 
         # IEP0 timer. Shared by all cores on the ICSSG, like the real peripheral.
@@ -333,20 +336,11 @@ class Simulator:
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
-
-            def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
-                self.iep.observe_core_cycles(_name, _core.counters.cycles)
-
-            core.cycle_observer = observe_cycles
-
-            def reset_timeline(*, _name=name) -> None:
-                self._paced_pending.clear()
-                self.iep.rebase_core(_name)
-
-            core.reset_observer = reset_timeline
+            core.cycle_observer = functools.partial(self._observe_cycles, name)
+            core.reset_observer = functools.partial(self._reset_timeline, name)
             if name in self._perif:
-                self._perif[name].cycle_time_ns = (
-                    lambda cycles, _name=name: self.iep.core_time_ns(_name, cycles))
+                self._perif[name].cycle_time_ns = functools.partial(
+                    self._core_time_ns, name)
 
         # Loopback: PRU0 TX channel-N -> PRU1 RX channel-N.
         self._loopback = Loopback(self._perif["pru0"], self._perif["pru1"])
@@ -354,6 +348,20 @@ class Simulator:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _on_mux_change(self, pru_index: int, mux_sel: int) -> None:
+        if pru_index < len(_PERIF_CORES):
+            self._perif[_PERIF_CORES[pru_index]].enabled = (mux_sel == MUX_PERIF)
+
+    def _observe_cycles(self, name: str, elapsed_cycles: int) -> None:
+        self.iep.observe_core_cycles(name, self.cores[name].counters.cycles)
+
+    def _reset_timeline(self, name: str) -> None:
+        self._paced_pending.clear()
+        self.iep.rebase_core(name)
+
+    def _core_time_ns(self, name: str, cycles: int) -> Fraction:
+        return self.iep.core_time_ns(name, cycles)
 
     def _load_memory(self, config_path: str) -> MemoryBus:
         """Create and return a MemoryBus populated from *config_path*.

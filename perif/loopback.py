@@ -18,6 +18,8 @@ runs and step-back are reproducible.
 
 from __future__ import annotations
 
+import functools
+
 _NUM_CHANNELS = 3
 
 
@@ -42,7 +44,8 @@ class Loopback:
         # Wire (or clear) the target RX input source for this channel.
         tgt_ch = self.target.channels[channel]
         if enabled:
-            tgt_ch.rx_line_source = lambda t, ch=channel: self.sample(ch, t)
+            # partial, not a lambda: a deepcopy must sample its own source.
+            tgt_ch.rx_line_source = functools.partial(self.sample, channel)
         else:
             tgt_ch.rx_line_source = None
 
