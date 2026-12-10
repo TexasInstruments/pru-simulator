@@ -1021,18 +1021,18 @@ class PRUCore:
         return chunks
 
     def _xout_shifted(self, device_id: int, start_reg: int, length: int,
-                      start_byte: int = 0) -> None:
+                      start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
             data = self._read_registers_to_bytes(reg, count, byte)
             self.xfr.xout(device_id, offset, data)
 
     def _xin_shifted(self, device_id: int, start_reg: int, length: int,
-                     start_byte: int = 0) -> None:
+                     start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
             self._write_registers_from_bytes(reg, self.xfr.xin(device_id, offset, count), byte)
 
     def _xchg_shifted(self, device_id: int, start_reg: int, length: int,
-                      start_byte: int = 0) -> None:
+                      start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
             data = self._read_registers_to_bytes(reg, count, byte)
             old_data = self.xfr.xchg(device_id, offset, data)

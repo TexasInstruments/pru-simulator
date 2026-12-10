@@ -92,6 +92,18 @@ def test_shifted_xchg_keeps_the_start_byte(config):
 
 
 @pytest.mark.parametrize("config", CONFIGS, ids=IDS)
+@pytest.mark.parametrize("op,word,slot", [
+    ("xchg 10, &r25.b1, 1", 0x44335D11, 0xDD9D221D),
+    ("xchg 10, &r25.b1, 2", 0x449D5D11, 0xDD33221D),
+])
+def test_shifted_xchg_inside_one_word_keeps_the_start_byte(config, op, word, slot):
+    sim = _run(config, ["ldi32 r25, 0x44332211", op], PATTERN)
+    assert sim.registers("pru0")[25] == word
+    expected = {k: int.from_bytes(_pattern(k), "little") for k in range(30)}
+    expected[29] = slot
+    assert _slots(sim) == expected
+
+@pytest.mark.parametrize("config", CONFIGS, ids=IDS)
 def test_shifted_xchg_into_r0_takes_the_shift_once(config):
     bank = bytearray(PATTERN)
     bank[16:20] = (0x0A).to_bytes(4, "little")
