@@ -181,8 +181,38 @@ class PRUCore:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _program_key(instructions: list[Instruction]) -> list[tuple]:
-        return [(inst.address, inst.opcode, inst.operands) for inst in instructions]
+    def _operand_key(opcode: str, index: int, op):
+        """Normalize an operand for program-identity comparison.
+
+        Resolved labels execute identically to their target immediate address
+        except in the LBCO/SBCO constant-table slot (operand 1), where ``cN``
+        names resolve via the constant table rather than as raw addresses.
+        """
+        if opcode in ("LBCO", "SBCO") and index == 1:
+            name = op.name if isinstance(op, Label) else (op if isinstance(op, str) else None)
+            if name is not None:
+                m = re.match(r'^c(\d+)$', name, re.IGNORECASE)
+                if m:
+                    return ("cn", int(m.group(1)))
+            if isinstance(op, Immediate) and 0 <= op.value <= 31:
+                return ("cn", op.value)
+        if isinstance(op, Label) and op.resolved_addr >= 0:
+            return Immediate(op.resolved_addr)
+        return op
+
+    @classmethod
+    def _program_key(cls, instructions: list[Instruction]) -> list[tuple]:
+        return [
+            (
+                inst.address,
+                inst.opcode,
+                tuple(
+                    cls._operand_key(inst.opcode, idx, op)
+                    for idx, op in enumerate(inst.operands)
+                ),
+            )
+            for inst in instructions
+        ]
 
     def load_asm(self, source: str, include_paths: list[str] | None = None) -> list[str]:
         """Parse assembly source and load instructions.

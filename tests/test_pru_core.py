@@ -799,6 +799,78 @@ def test_reloading_the_same_program_keeps_breakpoints(initial_load, reload_same)
 
 
 @pytest.mark.parametrize(
+    ("initial_asm", "reload"),
+    [
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            lambda core: core.load_asm("ldi r0, 1\nrenamed:\njmp renamed\n"),
+        ),
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            # Binary encoding of `ldi r0, 1` (0x240001E0) and `jmp 1` (0x21000100).
+            lambda core: core.load_binary([0x240001E0, 0x21000100], b"", 0),
+        ),
+        (
+            "lbco &r1, c24, 0, 4\nhalt\n",
+            # Binary encoding of `lbco &r1, c24, 0, 4` (0x91003881) and `halt` (0x2A000000).
+            lambda core: core.load_binary([0x91003881, 0x2A000000], b"", 0),
+        ),
+    ],
+    ids=["renamed_label", "equivalent_binary_jump", "equivalent_binary_lbco"],
+)
+def test_renaming_label_or_loading_equivalent_binary_keeps_breakpoints(initial_asm, reload):
+    """Label spelling alone does not change program identity when execution matches."""
+    core = make_core(initial_asm)
+    core.breakpoints.add(1)
+
+    assert reload(core) == []
+    assert core.breakpoints == {1}
+
+
+@pytest.mark.parametrize(
+    ("initial_asm", "updated_asm"),
+    [
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            "again:\nldi r0, 1\njmp again\n",
+        ),
+        (
+            "target:\njmp target\nhalt\n",
+            "target:\njmp r0\nhalt\n",
+        ),
+        (
+            "lbco &r1, c24, 0, 4\nhalt\n",
+            "lbco &r1, c25, 0, 4\nhalt\n",
+        ),
+        (
+            "c24:\nc25:\nlbco &r1, c24, 0, 4\nhalt\n",
+            "c24:\nc25:\nlbco &r1, c25, 0, 4\nhalt\n",
+        ),
+        (
+            "foo:\nlbco &r1, foo, 0, 4\nhalt\n",
+            "lbco &r1, 0, 0, 4\nhalt\n",
+        ),
+    ],
+    ids=[
+        "moved_label_target",
+        "label_to_register_target",
+        "different_constant_table",
+        "constant_table_shadows_label",
+        "label_to_constant_table_index",
+    ],
+)
+def test_changing_label_target_register_target_or_constant_table_clears_breakpoints(
+    initial_asm, updated_asm
+):
+    """Changing the resolved target, operand kind, or constant-table entry clears breakpoints."""
+    core = make_core(initial_asm)
+    core.breakpoints.add(1)
+
+    assert core.load_asm(updated_asm) == []
+    assert core.breakpoints == set()
+
+
+@pytest.mark.parametrize(
     "first_load",
     [
         lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
