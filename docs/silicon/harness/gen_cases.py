@@ -24,6 +24,8 @@ Each source is the test's program with a prefix and an epilogue:
             data RAM, its reset value, which the simulator assumes;
   epilogue: in place of the final HALT, r0-r29 are stored to data RAM 0x80
             and 0xC0FFEE00 to 0xFC, then HALT.
+Earlier generated sources and builds (TARGET_CORE_NN.asm/.obj/.out) for the
+targets named are removed from OUTDIR first; nothing else there is touched.
 The same instruction stream, up to the epilogue, also runs in the simulator,
 starting with CONTROL = 0 (COUNTER_ENABLE off, the silicon reset value), and
 OUTDIR/index.json records its r0-r29, every test that ran the program, and
@@ -37,6 +39,7 @@ bounds the measured latency, not each timestamp.
 """
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.getcwd())          # run from the repository root
@@ -163,6 +166,15 @@ def main():
         if runs_on_silicon(x):
             keep.setdefault(key, x)
     os.makedirs(outdir, exist_ok=True)
+    # Clear this run's earlier output first, so a program dropped or
+    # renumbered since cannot be left behind for the board's globs. Only
+    # generated names for the targets being generated go; results and other
+    # files in the directory stay.
+    generated = re.compile(r"(%s)_pru[01]_\d+\.(asm|obj|out)" %
+                           "|".join(re.escape(t.lower()) for t in targets))
+    for f in os.listdir(outdir):
+        if generated.fullmatch(f):
+            os.remove(os.path.join(outdir, f))
     index = []
     # Named by position: first test, then core and source to break ties, so
     # the names do not depend on the order the programs were captured in.
