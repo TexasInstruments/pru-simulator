@@ -14,10 +14,11 @@ Everything else (fault tests, programs that preload memory, CTRL windows
 declared by a test's own config) checks a modelling choice, not silicon.
 The emitted program is then replayed in the simulator exactly as it will run
 on the board (prefix, CONTROL = 0). If any replay stores or loads outside
-those bounds, uses the XFR2VBUS bus, does not halt cleanly, or leaves C24
-away from its reset mapping (the epilogue stores through C24), or a program
-does not end in HALT, the run lists them and exits 1 without writing. The simulator is not a
-sandbox: these checks catch mistakes, so only run reviewed programs.
+those bounds, uses the XFR2VBUS bus, does not halt cleanly at its final
+HALT, or leaves C24 away from its reset mapping (the epilogue stores through
+C24), or a program does not end in HALT or defines the label main, the run
+lists them and exits 1 without writing. The simulator is not a sandbox:
+these checks catch mistakes, so only run reviewed programs.
 
 Each source is the test's program with a prefix and an epilogue:
   prefix:   r0-r29 zeroed (silicon keeps registers across a restart; the
@@ -148,6 +149,10 @@ def replay_problem(x, sim, seen):
         return "uses the XFR2VBUS bus"
     if seen["error"] or not pru.halted or pru.fault is not None:
         return "does not halt cleanly"
+    if pru.pc != len(pru.instructions) - 1:
+        # Only the final HALT becomes the epilogue; an earlier one would stop
+        # the board run before the results are stored.
+        return "halts before its final HALT"
     if any(a + n > 0x40000 for a, n in seen["writes"]):
         return "stores outside the PRU-ICSS"
     if not all(a + n <= 0x40000 or is_ddr(x, a) for a, n in seen["reads"]):
@@ -188,6 +193,9 @@ def main():
         m = re.fullmatch(r"(?:([A-Za-z_.$][\w.$]*):\s*)?halt", last, re.IGNORECASE)
         if not m:
             refused.append(f"{min(tests[key])}: does not end in HALT")
+            continue
+        if any(re.match(r"\s*(\|\|)?main(\|\|)?\s*:", l, re.IGNORECASE) for l in lines):
+            refused.append(f"{min(tests[key])}: defines the label main, the emitted entry point")
             continue
         lines = lines[:-1] + ([m.group(1) + ":"] if m.group(1) else [])
         pre = ["zero &r0, 120", f"ldi32 r0, {CTRL[x['core']]:#x}", "ldi r1, 0",
