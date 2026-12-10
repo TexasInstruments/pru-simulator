@@ -501,7 +501,11 @@ class PRUCore:
             length = self._read_operand(length_op)
             addr = self._map_data_addr(base + offset)
             try:
-                data, stalls = self.memory.read(addr, length, requester=self.name)
+                self._load_active = True
+                try:
+                    data, stalls = self.memory.read(addr, length, requester=self.name)
+                finally:
+                    self._load_active = False
                 start_reg = reg_op.index if isinstance(reg_op, Register) else 0
                 start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
                 self._write_registers_from_bytes(start_reg, data, start_byte)
@@ -520,7 +524,11 @@ class PRUCore:
             length = self._read_operand(length_op)
             addr = self._map_data_addr(base + offset)
             try:
-                data, stalls = self.memory.read(addr, length, requester=self.name)
+                self._load_active = True
+                try:
+                    data, stalls = self.memory.read(addr, length, requester=self.name)
+                finally:
+                    self._load_active = False
                 start_reg = reg_op.index if isinstance(reg_op, Register) else 0
                 start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
                 self._write_registers_from_bytes(start_reg, data, start_byte)
@@ -655,6 +663,14 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
+            elif (not self.capabilities.scratchpad_xchg
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)):
+                # The bank is read, not written: XCHG acts as XIN (AM335x).
+                if self.xfr.xfr_shift_en:
+                    self._xin_shifted(device_id, start_reg, length)
+                else:
+                    data = self.xfr.xin(device_id, start_reg * 4 + start_byte, length)
+                    self._write_registers_from_bytes(start_reg, data, start_byte)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
                 self._xchg_shifted(device_id, start_reg, length)
             else:

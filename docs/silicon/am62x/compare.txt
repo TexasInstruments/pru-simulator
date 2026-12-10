@@ -1,0 +1,2 @@
+docs/silicon/am62x/results.jsonl: 35/35 cases pass (0 of them within their DDR tolerance, not identical; 0 have no CYCLE read and are checked for their marker only); 2/35 identical in all 30 registers
+35/35 cases in index.json have results

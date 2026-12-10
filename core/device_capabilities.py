@@ -15,6 +15,9 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    # False: XCHG on scratchpad banks 10-12 loads the slot like XIN and leaves
+    # it unchanged (measured on AM335x).
+    scratchpad_xchg: bool = True
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
@@ -33,10 +36,23 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 # as not supported.
 _ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
 _ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
+# AM335x PRU-ICSS: MAC (0), scratchpad banks 10-12, and 14, the PRU-to-PRU
+# direct connect. Measured on a BeagleBone Black: MAC multiply and all three
+# banks work; an XOUT/XIN on ID 1 (CRC on ICS-M) reads back zero, like the
+# other absent IDs. ID 14 is from TI's PRU Software Support Package
+# (examples/am335x/PRU_Direct_Connect0: "14 is the device_id that signifies
+# a PRU to PRU transfer"); it is present but not simulated, so transfers on
+# it still take the unsupported-transfer fallback. XCHG on a bank returns the
+# slot's old value but does not write it, the same as XIN (BeagleBone Black,
+# 3 runs); with the shift on that is assumed, not measured.
+_AM335X_IDS = frozenset({0, 10, 11, 12, 14})
+_AM335X = DeviceCapabilities("V3", _AM335X_IDS, False, False, False,
+                             scratchpad_xchg=False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
             # AM62x: copied from AM261x, not verified on hardware
-            "am62x": _ICSSM}
+            "am62x": _ICSSM,
+            "am335x": _AM335X}
 
 
 def get_device_capabilities(target: str = "am243x") -> DeviceCapabilities:
@@ -51,5 +67,5 @@ def get_device_capabilities(target: str = "am243x") -> DeviceCapabilities:
     except KeyError:
         raise ValueError(
             f"Unknown device target {target!r}; "
-            "expected one of AM243x, AM64x, AM261x, AM263x, AM62x"
+            "expected one of AM243x, AM64x, AM261x, AM263x, AM62x, AM335x"
         ) from None

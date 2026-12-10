@@ -22,7 +22,8 @@ from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
-    ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
+    AM335X_BLOCK_INDEX_MASK, AM335X_POINTER_BASES, ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET,
+    POINTER_BASES, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
 from pru_io.device_model import DeviceBus, DeviceModel
 from pru_io.io_port import IOPort
@@ -42,6 +43,14 @@ _MAX_CATCHUP_STEPS = 1000
 
 
 logger = logging.getLogger(__name__)
+
+
+def _cycles(section, key: str, where: str, default: str | None = None) -> int:
+    """A cycle-count config value: an integer, 0 or more."""
+    value = int(section.get(key, default))
+    if value < 0:
+        raise ValueError(f"[{where}] {key} must be 0 or more, got {value}")
+    return value
 
 
 class SDRegisterRegion(MemoryRegion):
@@ -135,44 +144,124 @@ class IepClockRegisterRegion(MemoryRegion):
         self._iep.write_iepclk(int.from_bytes(value, "little"))
 
 
+class SppRegisterRegion(MemoryRegion):
+    """AM335x PRU-ICSS CFG SPP word at C4 + 0x34 (SPRUH73, PRU_ICSS_CFG SPP).
+
+    Bit 1 XFR_SHIFT_EN is the scratchpad shift enable the XFR bus already
+    models, so it reads and writes that state (measured on a BeagleBone Black,
+    docs/silicon/am335x_profile/probes/scratchpad.asm). The other bits are
+    stored.
+    """
+
+    BASE_ADDR = 0x00026034
+    _XFR_SHIFT_EN = 1 << 1
+
+    def __init__(self, xfr: XFRBus):
+        super().__init__("ICSS_SPP", self.BASE_ADDR, 4, 2, 1, 0)
+        self._xfr = xfr
+
+    def _value(self) -> int:
+        value = int.from_bytes(self._data, "little") & ~self._XFR_SHIFT_EN
+        return value | (self._XFR_SHIFT_EN if self._xfr.xfr_shift_en else 0)
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        local = addr - self.base_addr
+        return self._value().to_bytes(4, "little")[local : local + length]
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        local = addr - self.base_addr
+        value = bytearray(self._value().to_bytes(4, "little"))
+        value[local : local + len(data)] = data
+        self._data[:] = value
+        self._xfr.xfr_shift_en = bool(value[0] & self._XFR_SHIFT_EN)
+
+
 class PruControlRegion(MemoryRegion):
     """CTRL window with a CYCLE register tracking the addressed simulator core.
 
     CYCLE is at 0x0c (TI PRU Software Support Package, pru_ctrl.h). Per
     SPRUIM2J (ICSSG_PRU_CYCLE) it is writable and does not wrap: a write
-    clears the count on ICSSG targets; a count past
-    FFFFFFFFh reads back saturated. The CONTROL ENABLE/COUNTER_ENABLE gating,
-    the STALL register clearing and the other CTRL side effects are not
-    modelled: the counter follows the simulator core's cycles whenever read.
-    The rebase offset lives in a hidden tail of the storage buffer so that
-    snapshot/restore of the region carries it.
+    clears the count on ICSSG targets, AM62x and AM335x (the last two
+    measured); a count past FFFFFFFFh reads back saturated.
+
+    CONTROL.COUNTER_ENABLE (bit 3) gates the count: a write that clears it
+    holds CYCLE, and setting it again resumes from the held value. That is
+    measured on AM62x PRU0 and PRU1 only, and assumed on the other targets.
+    On AM62x the bit resets to 0; here the counter starts enabled, as it
+    always has in this simulator, so firmware that never touches CONTROL
+    still sees a running count. CONTROL reads back bit 3 as the
+    live gate, so a read-modify-write of CONTROL keeps the counter running.
+    A burst reads its words one after another, per_word_latency cycles
+    apart, so when a core loads CYCLE as word k of a burst, it reads the
+    count k * per_word_latency cycles after the burst's first word (measured
+    on AM62x and AM335x PRU0, words 1-3; assumed on the other targets, with
+    their own per-word cost). Host reads, and a core's loads of another
+    core's CTRL window, see the addressed core's count as it stands: that
+    core may not be running, and the simulator does not advance it during
+    the burst. The other CONTROL bits are stored but have no effect, and the
+    STALL register is not modelled. The rebase offset, the held count and
+    the gate live in a hidden tail of the storage buffer so that
+    snapshot/restore of the region carries them; an all-zero tail is the
+    reset state.
     """
 
+    _CONTROL = 0x00
+    _COUNTER_ENABLE = 1 << 3
     _CYCLE = 0x0C
-    _OFFSET_BYTES = 8
+    # rebase offset, the count held while gated off, nonzero when gated off
+    _OFFSET_BYTES = 24
 
     def __init__(self, core: PRUCore, backing: MemoryRegion, read_latency: int,
-                 clear_on_write: bool = False, rtu_cycle_read: bool = False):
+                 clear_on_write: bool = False, rtu_cycle_read: bool = False,
+                 effect_after_first_cycle: bool = False, cores=None):
         super().__init__(backing.name, backing.base_addr, backing.size,
                          read_latency, backing.write_latency, backing.jitter,
-                         backing.misaligned_write_penalty, backing.per_word_latency)
+                         backing.misaligned_write_penalty, backing.per_word_latency,
+                         write_per_word_latency=backing.write_per_word_latency)
         self._core = core
+        # Every simulated core, to tell a core's own access from one by
+        # another core (or the host): a core may load or store another core's
+        # CTRL window.
+        self._cores = tuple(cores) if cores is not None else (core,)
         self._clear_on_write = clear_on_write
+        self._effect_after_first_cycle = effect_after_first_cycle
         self._rtu_cycle_read = rtu_cycle_read
         # Keep ordinary CTRL storage in the standard snapshot/restore buffer.
         self._data = backing._data
         self._data.extend(bytes(self._OFFSET_BYTES))
 
+    def _tail(self, index: int) -> int:
+        at = self.size + 8 * index
+        return int.from_bytes(self._data[at:at + 8], "little", signed=True)
+
+    def _set_tail(self, index: int, value: int) -> None:
+        at = self.size + 8 * index
+        self._data[at:at + 8] = value.to_bytes(8, "little", signed=True)
+
     def _offset(self) -> int:
-        return int.from_bytes(self._data[self.size:self.size + self._OFFSET_BYTES],
-                              "little", signed=True)
+        return self._tail(0)
+
+    def _counting(self) -> bool:
+        return self._tail(2) == 0
 
     def clear_cycle_offset(self) -> None:
-        """Drop the CYCLE rebase; called when the addressed core's counter resets."""
+        """Drop the CYCLE rebase and re-enable the counter; called when the
+        addressed core's counter resets."""
         self._data[self.size:self.size + self._OFFSET_BYTES] = bytes(self._OFFSET_BYTES)
 
-    def _cycle_value(self) -> int:
-        return min(max(self._core.counters.cycles - self._offset(), 0), 0xFFFFFFFF)
+    def _own_access(self, flag: str) -> bool:
+        """True while the addressed core itself is executing a load (*flag*
+        "_load_active") or store ("_store_active") of this window. False for
+        a host access and for one by another core."""
+        issuer = next((c for c in self._cores if getattr(c, flag, False)), None)
+        return issuer is self._core
+
+    def _raw_count(self) -> int:
+        if self._counting():
+            return self._core.counters.cycles - self._offset()
+        return self._tail(1)
 
     def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
         # Overridden here, not in calc_read_stalls, so that execution and the
@@ -190,31 +279,52 @@ class PruControlRegion(MemoryRegion):
 
     def read(self, addr: int, length: int) -> bytes:
         data = bytearray(super().read(addr, length))
+        if addr == self.base_addr + self._CONTROL and data:      # not an empty read
+            data[0] = (data[0] & ~self._COUNTER_ENABLE & 0xFF) | (
+                self._COUNTER_ENABLE if self._counting() else 0)
         cycle_addr = self.base_addr + self._CYCLE
         start, end = max(addr, cycle_addr), min(addr + length, cycle_addr + 4)
         if start < end:
-            cycle = self._cycle_value().to_bytes(4, "little")
+            count = self._raw_count()
+            if self._counting() and self._own_access("_load_active"):
+                # Word position as _word_count counts words: by aligned word.
+                count += ((start >> 2) - (addr >> 2)) * self.per_word_latency
+            cycle = min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little")
             data[start - addr:end - addr] = cycle[start - cycle_addr:end - cycle_addr]
         return bytes(data)
 
     def write(self, addr: int, data: bytes) -> None:
+        # A PRU store reaches CTRL before its instruction cycle is counted.
+        # Measured: the LP-AM243 CYCLE clear (#84), and on AM62x the clear and
+        # both COUNTER_ENABLE edges, all take effect at the end of the store's
+        # first cycle. The AM243x/AM64x COUNTER_ENABLE edges are assumed to
+        # follow the clear. Only PRU0/PRU1 stores are deferred: an RTU store
+        # takes effect at the start of the store, which is not measured.
+        # Host-side writes have no instruction cycle. A store from another
+        # core takes effect at the addressed core's count as it stands: that
+        # core may not be running to reach the end of the store's first cycle.
+        store = (self._own_access("_store_active")
+                 and self._core.name in ("PRU0", "PRU1"))
+        at = self._core.counters.cycles + int(store and self._effect_after_first_cycle)
+        count = at - self._offset() if self._counting() else self._tail(1)
         super().write(addr, data)
         cycle_addr = self.base_addr + self._CYCLE
         start, end = max(addr, cycle_addr), min(addr + len(data), cycle_addr + 4)
         if start < end:
             if self._clear_on_write:
-                # A PRU store reaches CTRL before its instruction cycle is
-                # counted. Silicon clears at the end of that first cycle;
-                # host-side writes have no instruction cycle to defer.
-                offset = self._core.counters.cycles + int(
-                    getattr(self._core, "_store_active", False)
-                    and self._core.name in ("PRU0", "PRU1"))
+                count = 0
             else:
-                word = bytearray(self._cycle_value().to_bytes(4, "little"))
+                word = bytearray(min(max(count, 0), 0xFFFFFFFF).to_bytes(4, "little"))
                 word[start - cycle_addr:end - cycle_addr] = data[start - addr:end - addr]
-                offset = self._core.counters.cycles - int.from_bytes(word, "little")
-            self._data[self.size:self.size + self._OFFSET_BYTES] = offset.to_bytes(
-                self._OFFSET_BYTES, "little", signed=True)
+                count = int.from_bytes(word, "little")
+        if addr == self.base_addr + self._CONTROL and data:      # not an empty store
+            self._set_tail(2, 0 if data[0] & self._COUNTER_ENABLE else 1)
+        # Rebase whether CYCLE or CONTROL changed: a count held while gated off
+        # resumes from where it stopped once COUNTER_ENABLE is set again.
+        if self._counting():
+            self._set_tail(0, at - count)
+        else:
+            self._set_tail(1, max(count, 0))
 
 
 class IepSaMxRegisterRegion(MemoryRegion):
@@ -253,9 +363,12 @@ class ConstantTableRegisterRegion(MemoryRegion):
     """
 
     def __init__(self, name: str, ctrl_base: int, table: ConstantTable,
-                 read_latency: int):
+                 read_latency: int, write_latency: int = 1,
+                 per_word_latency: int = 1, write_per_word_latency: int = 1):
         super().__init__(name, ctrl_base + CTRL_REG_OFFSET, 4 * CTRL_REG_COUNT,
-                         read_latency, 1, 0)
+                         read_latency, write_latency, 0,
+                         per_word_latency=per_word_latency,
+                         write_per_word_latency=write_per_word_latency)
         self._table = table
 
     def read(self, addr: int, length: int) -> bytes:
@@ -280,6 +393,9 @@ class Simulator:
     def __init__(self, config_path: str = "memory.cfg"):
         self.xfr = XFRBus()
         self._explicit_read_latency: set[str] = set()
+        self._explicit_write_latency: set[str] = set()
+        self._explicit_per_word_latency: set[str] = set()
+        self._explicit_write_per_word_latency: set[str] = set()
         self._ctrl_regions: dict[str, PruControlRegion] = {}
         self.memory = self._load_memory(config_path)
         self.constant_table = self._load_constants(config_path)
@@ -295,7 +411,7 @@ class Simulator:
                 "[device] pru1_clock_mhz has been removed: all PRU cores use one "
                 "frequency, set it with pru_clock_mhz")
         iep_clock = dev.get("iep_clock_mhz", IEP_DEFAULT_CLOCK_MHZ)
-        target = dev.get("target", "AM243x").split("#", 1)[0].strip()
+        target = self._device_target(dev)
         self.target: str = target
         self.capabilities = get_device_capabilities(target)
         core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
@@ -314,13 +430,18 @@ class Simulator:
             raise ValueError(
                 f"Unknown icssg_only_blocks {icssg_only!r}; "
                 f"expected one of {', '.join(_ICSSG_ONLY_MODES)}")
-        if not self.capabilities.rtu:
+        am335x = target.lower() == "am335x"
+        if not self.capabilities.rtu and not am335x:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
 
         # SPRUIM2J Table 6-65: these fixed entries depend on the executing
         # core. A shared sidecar cannot provide all four sets of addresses.
-        if target.lower() in ("am243x", "am64x"):
+        if am335x:
+            # AM335x_PRU.cmd: C10, C11 and C22 are fixed L4 addresses, the
+            # same for both cores (constants_am335x.cfg).
+            core_constants = {}
+        elif target.lower() in ("am243x", "am64x"):
             core_constants = {
                 "pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
                 "rtu0": {10: 0x2A100, 11: 0x23000, 22: 0x8000},
@@ -353,6 +474,12 @@ class Simulator:
                            if r.base_addr in _ICSSG_ONLY_CTRL_BASES
                            and not isinstance(r, IcssgOnlyBlockRegion)]:
                 self.memory.regions.remove(region)
+        # The CTRL cycle keys are checked once here, even if every window
+        # declares its own value and none of them is used.
+        for key in ("pru_ctrl_read_latency", "pru_ctrl_write_latency",
+                    "pru_ctrl_per_word_latency"):
+            if key in dev:
+                _cycles(dev, key, "device")
         for name, base in ctrl_windows:
             backing = next((r for r in self.memory.regions if r.base_addr == base), None)
             declared = backing is not None
@@ -369,13 +496,40 @@ class Simulator:
             explicit = declared and backing.name in self._explicit_read_latency
             latency = backing.read_latency if explicit else int(
                 dev.get("pru_ctrl_read_latency", 2 if declared else backing.read_latency))
+            # A store into the window: AM62x PRU0 measured 3 cycles (1 + 2),
+            # one, two or three in a row alike; DMEM stores cost 2 there.
+            # Same precedence as the read latency: a declared window's own
+            # write_latency (an explicit 0 included) wins over the device key.
+            explicit_write = declared and backing.name in self._explicit_write_latency
+            if "pru_ctrl_write_latency" in dev and not explicit_write:
+                backing.write_latency = _cycles(dev, "pru_ctrl_write_latency", "device")
+            # Each word after the first of a CTRL burst: AM62x and AM335x
+            # measured 2 cycles, for loads and stores alike (4 to 32 B loads,
+            # 4 to 16 B stores). A declared window sets each side on its own:
+            # per_word_latency for loads, write_per_word_latency for stores.
+            # The key fills whichever side the window leaves unset, so
+            # declaring per_word_latency alone does not change store costs.
+            explicit_per_word = declared and backing.name in self._explicit_per_word_latency
+            explicit_write_per_word = (declared and backing.name
+                                       in self._explicit_write_per_word_latency)
+            if "pru_ctrl_per_word_latency" in dev:
+                per_word = _cycles(dev, "pru_ctrl_per_word_latency", "device")
+                if not explicit_per_word:
+                    backing.per_word_latency = per_word
+                if not explicit_write_per_word:
+                    backing.write_per_word_latency = per_word
             if name in self.cores:
+                # COUNTER_ENABLE gating applies on every target (measured on
+                # AM62x only); clear-on-write and the deferral are per target.
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
-                    clear_on_write=target.lower() in ("am243x", "am64x"),
+                    clear_on_write=target.lower() in ("am243x", "am64x", "am62x", "am335x"),
+                    effect_after_first_cycle=target.lower() in (
+                        "am243x", "am64x", "am62x", "am335x"),
                     rtu_cycle_read=(name in ("rtu0", "rtu1")
                                     and target.lower() in ("am243x", "am64x")
-                                    and not explicit and latency == 5))
+                                    and not explicit and latency == 5),
+                    cores=self.cores.values())
                 self.memory.add_region(self._ctrl_regions[name])
             else:
                 # TX_PRU cores are not simulated: plain storage, CYCLE does not count.
@@ -389,10 +543,15 @@ class Simulator:
         else:
             ctrl_bases = {"pru0": 0x22000, "pru1": 0x24000}
         self._ctrl_bases = ctrl_bases
+        # The overlay costs what the rest of its CTRL window costs: on AM62x
+        # and AM335x silicon a CTBIR/CTPPR access costs what a WAKEUP_EN
+        # store or a CYCLE read costs, burst length included.
         for name, base in ctrl_bases.items():
+            ctrl = self._ctrl_regions[name]
             self.memory.add_region(ConstantTableRegisterRegion(
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table,
-                self._ctrl_regions[name].read_latency))
+                ctrl.read_latency, ctrl.write_latency,
+                ctrl.per_word_latency, ctrl.write_per_word_latency))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
@@ -464,6 +623,28 @@ class Simulator:
         self.memory.add_region(IepClockRegisterRegion(self.iep))
         if target.lower() in ("am243x", "am64x"):
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
+        if am335x:
+            # AM335x CFG stops at PIN_MX (0x40), so the sigma-delta and
+            # Peripheral Interface register blocks above it do not exist, and
+            # its IEP has a different register layout from the ICSSG/ICSS-M
+            # IEP modelled here. Leave them unmapped so an access faults
+            # instead of answering for other hardware. GPCFG and IEPCLK stay.
+            self.memory.regions = [
+                r for r in self.memory.regions
+                if not isinstance(r, (SDRegisterRegion, PerifRegisterRegion,
+                                      IepRegisterRegion))]
+            # SPP's XFR_SHIFT_EN drives the scratchpad shift the XFR bus models.
+            self.memory.add_region(SppRegisterRegion(self.xfr))
+            # The models behind those blocks go too: no GPCFG mux value or R30
+            # bit selects them, so R31 reads GPI and the dashboard shows GPIO.
+            for core in self.cores.values():
+                core.io_port.sd_filter = None
+                core.io_port.perif = None
+            self._gpcfg.on_mux_change = None
+        self.has_sd_perif = not am335x
+        # AM335x keeps the IEP model for IEPCLK and timekeeping, but its
+        # registers are unmapped, so the timer state is not reported.
+        self.has_iep_registers = not am335x
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
@@ -516,16 +697,24 @@ class Simulator:
             if "base" in cfg[section]:
                 if "read_latency" in cfg[section]:
                     self._explicit_read_latency.add(section)
+                if "write_latency" in cfg[section]:
+                    self._explicit_write_latency.add(section)
+                if "per_word_latency" in cfg[section]:
+                    self._explicit_per_word_latency.add(section)
+                if "write_per_word_latency" in cfg[section]:
+                    self._explicit_write_per_word_latency.add(section)
                 bus.add_region(MemoryRegion(
                     name=section,
                     base_addr=int(cfg[section]["base"], 16),
                     size=int(cfg[section]["size"], 16),
-                    read_latency=int(cfg[section].get("read_latency", "0")),
-                    write_latency=int(cfg[section].get("write_latency", "0")),
+                    read_latency=_cycles(cfg[section], "read_latency", section, "0"),
+                    write_latency=_cycles(cfg[section], "write_latency", section, "0"),
                     jitter=int(cfg[section].get("jitter", "0")),
                     misaligned_write_penalty=int(
                         cfg[section].get("misaligned_write_penalty", "0")),
-                    per_word_latency=int(cfg[section].get("per_word_latency", "1")),
+                    per_word_latency=_cycles(cfg[section], "per_word_latency", section, "1"),
+                    write_per_word_latency=_cycles(
+                        cfg[section], "write_per_word_latency", section, "1"),
                     line_bytes=int(cfg[section].get("line_bytes", "0"), 0),
                     line_cross_fit=int(cfg[section].get("line_cross_fit", "0")),
                     line_readers=self._parse_line_readers(
@@ -548,17 +737,24 @@ class Simulator:
         """Load the C0-C31 table for the config's [device] target.
 
         Uses constants_<target>.cfg (e.g. constants_am261x.cfg) and falls back
-        to constants_am243x.cfg when the target has no file of its own.  AM243x,
+        to constants_am243x.cfg when there is none, except on AM335x, whose
+        table differs too much for AM243x's to stand in.  AM243x,
         AM261x, AM263x and AM62x each have a named file (AM263x's and AM62x's carry
-        the AM261x values; AM62x is unverified on hardware).  A
+        the AM261x values; AM62x's CTRL timing is measured on silicon, its
+        constants and MS_RAM timing are still AM261x's).  A
         root-level config (memory.cfg) finds the file in its config/
         subdirectory; a preset inside config/ finds it alongside.
         """
-        table = ConstantTable()
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
-        target = self._get_device_config(config_path).get("target", "").strip().lower()
+        target = self._device_target(self._get_device_config(config_path)).lower()
+        table = (ConstantTable(AM335X_POINTER_BASES, AM335X_BLOCK_INDEX_MASK)
+                 if target == "am335x" else ConstantTable(POINTER_BASES))
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
-        names.append("constants_am243x.cfg")
+        # AM335x never takes AM243x's table in place of its own: with neither
+        # beside the config, it gets the empty table, as a config with no
+        # constants file always has. Other targets keep the AM243x fallback.
+        if target != "am335x":
+            names.append("constants_am243x.cfg")
         candidates = [os.path.join(d, n) for n in names
                       for d in (os.path.join(cfg_dir, "config"), cfg_dir)]
         constants_path = next((p for p in candidates if os.path.exists(p)), None)
@@ -579,6 +775,15 @@ class Simulator:
                         continue
                     table.set(n, int(val, 0))
         return table
+
+    @staticmethod
+    def _device_target(dev: dict) -> str:
+        """The [device] target, without an inline comment; AM243x if unset.
+
+        Core selection, the constants file and the C29-C31 bases all read the
+        target through here, so a commented line selects them consistently.
+        """
+        return dev.get("target", "AM243x").split("#", 1)[0].strip()
 
     def _get_device_config(self, config_path: str) -> dict:
         """Read [device] section from config file."""
