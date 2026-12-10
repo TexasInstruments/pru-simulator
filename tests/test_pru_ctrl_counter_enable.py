@@ -11,6 +11,7 @@ CONTROL at 0x00 (bit 3 COUNTER_ENABLE), CYCLE at 0x0c: TI PRU Software
 Support Package include/am335x/pru_ctrl.h (common CTRL layout).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -354,23 +355,45 @@ def test_empty_ctrl_transfer_pays_base_latency(config):
 
 
 @pytest.mark.parametrize("where,line", [
+    ("device", "pru_ctrl_read_latency = -1"),
     ("device", "pru_ctrl_per_word_latency = -1"),
     ("device", "pru_ctrl_write_latency = -1"),
     ("window", "write_per_word_latency = -2"),
+    ("window", "per_word_latency = -2"),
+    ("window", "write_latency = -1"),
+    ("region", "read_latency = -1"),
 ])
 def test_negative_ctrl_cycle_keys_are_refused(tmp_path, where, line):
     text = Path(AM62X).read_text()
     if where == "device":
+        key = line.split(" = ")[0]
+        text = re.sub(rf"^{key} = .*\n", "", text, flags=re.M)
         text = text.replace("[device]\n", f"[device]\n{line}\n", 1)
-        text = text.replace("pru_ctrl_per_word_latency = 2\n", "", 1) if "per_word" in line else \
-            text.replace("pru_ctrl_write_latency = 2\n", "", 1)
-    else:
+    elif where == "window":
         text += f"\n[PRU0_CTRL]\nbase = 0x00022000\nsize = 0x30\nread_latency = 3\n{line}\n"
+    else:
+        text += f"\n[SCRATCH]\nbase = 0x00040000\nsize = 0x100\n{line}\n"
     cfg = tmp_path / "memory_am62x.cfg"
     cfg.write_text(text)
     (tmp_path / "constants_am62x.cfg").write_text(
         (ROOT / "config" / "constants_am62x.cfg").read_text())
     with pytest.raises(ValueError, match="must be 0 or more"):
+        Simulator(str(cfg))
+
+
+# A device key every window overrides is unused, but a bad value is still
+# refused at load, not later when one override is removed.
+def test_negative_device_write_latency_refused_when_every_window_overrides(tmp_path):
+    text = re.sub(r"^pru_ctrl_write_latency = .*\n", "", Path(AM62X).read_text(), flags=re.M)
+    text = text.replace("[device]\n", "[device]\npru_ctrl_write_latency = -1\n", 1)
+    for name, base in (("PRU0_CTRL", 0x22000), ("PRU1_CTRL", 0x24000)):
+        text += (f"\n[{name}]\nbase = 0x{base:08X}\nsize = 0x30\n"
+                 "read_latency = 3\nwrite_latency = 2\n")
+    cfg = tmp_path / "memory_am62x.cfg"
+    cfg.write_text(text)
+    (tmp_path / "constants_am62x.cfg").write_text(
+        (ROOT / "config" / "constants_am62x.cfg").read_text())
+    with pytest.raises(ValueError, match="pru_ctrl_write_latency must be 0 or more"):
         Simulator(str(cfg))
 
 

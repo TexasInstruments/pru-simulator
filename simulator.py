@@ -44,13 +44,13 @@ _MAX_CATCHUP_STEPS = 1000
 logger = logging.getLogger(__name__)
 
 
-
 def _cycles(section, key: str, where: str, default: str | None = None) -> int:
     """A cycle-count config value: an integer, 0 or more."""
     value = int(section.get(key, default))
     if value < 0:
         raise ValueError(f"[{where}] {key} must be 0 or more, got {value}")
     return value
+
 
 class SDRegisterRegion(MemoryRegion):
     """Memory region backed by SD configuration registers with write callbacks.
@@ -433,6 +433,12 @@ class Simulator:
                            if r.base_addr in _ICSSG_ONLY_CTRL_BASES
                            and not isinstance(r, IcssgOnlyBlockRegion)]:
                 self.memory.regions.remove(region)
+        # The CTRL cycle keys are checked once here, even if every window
+        # declares its own value and none of them is used.
+        for key in ("pru_ctrl_read_latency", "pru_ctrl_write_latency",
+                    "pru_ctrl_per_word_latency"):
+            if key in dev:
+                _cycles(dev, key, "device")
         for name, base in ctrl_windows:
             backing = next((r for r in self.memory.regions if r.base_addr == base), None)
             declared = backing is not None
@@ -637,12 +643,12 @@ class Simulator:
                     name=section,
                     base_addr=int(cfg[section]["base"], 16),
                     size=int(cfg[section]["size"], 16),
-                    read_latency=int(cfg[section].get("read_latency", "0")),
-                    write_latency=int(cfg[section].get("write_latency", "0")),
+                    read_latency=_cycles(cfg[section], "read_latency", section, "0"),
+                    write_latency=_cycles(cfg[section], "write_latency", section, "0"),
                     jitter=int(cfg[section].get("jitter", "0")),
                     misaligned_write_penalty=int(
                         cfg[section].get("misaligned_write_penalty", "0")),
-                    per_word_latency=int(cfg[section].get("per_word_latency", "1")),
+                    per_word_latency=_cycles(cfg[section], "per_word_latency", section, "1"),
                     write_per_word_latency=_cycles(
                         cfg[section], "write_per_word_latency", section, "1"),
                     line_bytes=int(cfg[section].get("line_bytes", "0"), 0),
