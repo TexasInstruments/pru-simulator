@@ -13,9 +13,10 @@ Keeps each distinct (target, core, program) that:
 Everything else (fault tests, programs that preload memory, CTRL windows
 declared by a test's own config) checks a modelling choice, not silicon.
 The emitted program is then replayed in the simulator exactly as it will run
-on the board (prefix, CONTROL = 0), and is dropped if that replay stores or
-loads outside those bounds, uses the XFR2VBUS bus, or leaves C24 away from
-its reset mapping (the epilogue stores through C24). The simulator is not a
+on the board (prefix, CONTROL = 0). If any replay stores or loads outside
+those bounds, uses the XFR2VBUS bus, does not halt cleanly, or leaves C24
+away from its reset mapping (the epilogue stores through C24), or a program
+does not end in HALT, the run lists them and exits 1 without writing. The simulator is not a
 sandbox: these checks catch mistakes, so only run reviewed programs.
 
 Each source is the test's program with a prefix and an epilogue:
@@ -173,19 +174,30 @@ def main():
     order = sorted(keep.items(), key=lambda kv: (min(tests[kv[0]]), kv[0][1], kv[0][2]))
     refused, i = [], 0
     for key, x in order:
-        lines = x["source"].strip().splitlines()
-        # The epilogue replaces the final HALT, comment and all.
-        if re.split(r";|//", lines[-1])[0].strip().lower() != "halt":
+        # The epilogue replaces the final HALT. Trailing blank and comment
+        # lines go, trailing directives (.endasmfunc) stay after the epilogue,
+        # and a label on the HALT's line stays, so branches to it reach the
+        # epilogue.
+        lines, tail = x["source"].strip().splitlines(), []
+        while lines and (not re.split(r";|//", lines[-1])[0].strip()
+                         or lines[-1].strip().startswith(".")):
+            line = lines.pop()
+            if line.strip().startswith("."):
+                tail.insert(0, line.strip())
+        last = re.split(r";|//", lines[-1])[0].strip() if lines else ""
+        m = re.fullmatch(r"(?:([A-Za-z_.$][\w.$]*):\s*)?halt", last, re.IGNORECASE)
+        if not m:
             refused.append(f"{min(tests[key])}: does not end in HALT")
             continue
+        lines = lines[:-1] + ([m.group(1) + ":"] if m.group(1) else [])
         pre = ["zero &r0, 120", f"ldi32 r0, {CTRL[x['core']]:#x}", "ldi r1, 0",
                "sbbo &r1, r0, 0x20, 4", "ldi r0, 0"]
-        body = pre + lines[:-1]
+        body = pre + lines
         post = ["sbco &r0, c24, 0x80, 120", "ldi32 r0, 0xC0FFEE00",
                 "sbco &r0, c24, 0xFC, 4", "halt"]
         sim = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
         sim.memory.write(CTRL[x["core"]], bytes(4))
-        assert sim.load(x["core"], "\n".join(body + ["halt"])) == []
+        assert sim.load(x["core"], "\n".join(body + ["halt"] + tail)) == []
         timing, after_ddr, seen = run_watching_cycle(sim, x["core"], lambda a: is_ddr(x, a))
         problem = replay_problem(x, sim, seen)
         if problem:
@@ -198,7 +210,7 @@ def main():
         if x["target"] == "AM335x":
             asm.append(RSC)
         asm += ['    .sect   ".text:main"', "    .global ||main||", "||main||:"]
-        asm += [l if l.endswith(":") else "    " + l for l in body + post]
+        asm += [l if l.endswith(":") else "    " + l for l in body + post + tail]
         sources[f"{name}.asm"] = "\n".join(asm) + "\n"
         case = {"name": name, "target": x["target"], "core": x["core"],
                 "tests": sorted(tests[key]), "timing": timing,
@@ -207,9 +219,13 @@ def main():
             case["timing_tolerance"] = DDR_TOLERANCE
             case["tolerant"] = after_ddr
         index.append(case)
+    # A program the capture accepted but this run cannot emit would vanish
+    # from the set without notice, so the run fails instead, writing nothing.
+    if refused:
+        sys.exit("not written; dropped after replay:\n  " + "\n  ".join(refused))
     # Everything is built; only now replace the earlier output. That output's
     # generated sources and builds for these targets go first, so a program
-    # dropped or renumbered since cannot be left behind for the board's
+    # removed or renumbered since cannot be left behind for the board's
     # globs. Results and other files in the directory stay. A run that fails
     # above leaves the earlier set untouched.
     os.makedirs(outdir, exist_ok=True)
@@ -227,8 +243,6 @@ def main():
                      - {t for k in keep for t in tests[k]})
     print(f"{len(index)} programs, covering {sum(len(c['tests']) for c in index)} test cases")
     print("not run on silicon:", *skipped, sep="\n  ")
-    if refused:
-        print("dropped after replay:", *refused, sep="\n  ")
 
 
 main()

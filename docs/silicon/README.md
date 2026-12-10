@@ -25,11 +25,11 @@ registers with the simulator.
    registers: every register a load filled from CYCLE, found by watching the
    simulator's bus. That run is also checked: a program whose emitted form
    stores or loads outside the bounds, uses the XFR2VBUS bus, or leaves C24
-   remapped is dropped and listed. These checks catch mistakes; the simulator
+   remapped stops the run: it is listed, and nothing is written. These checks catch mistakes; the simulator
    is not a sandbox, so only run programs you have read. Programs are numbered
    by their first test, then core and source, so the names do not depend on
    capture order. Once the whole set is built, it removes its earlier sources
-   and builds for the targets named, so a dropped program cannot be left for
+   and builds for the targets named, so a program no longer generated cannot be left for
    the globs below; a run that fails before that leaves the directory as it
    was:
 
