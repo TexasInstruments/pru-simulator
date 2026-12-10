@@ -295,8 +295,10 @@ def test_am335x_scratchpad_banks(bank):
 
 
 # SPP bit 1 (XFR_SHIFT_EN) set from firmware shifts scratchpad transfers by
-# R0[4:0] registers; clearing it goes back to unshifted slots. From the TRM,
-# not measured: the host write that resets SPP keeps it out of the silicon set.
+# R0[4:0] registers; clearing it goes back to unshifted slots. Measured with
+# probes/scratchpad.asm, which restores SPP; this program leaves the bit set
+# on a board, so the host write that resets SPP keeps it out of the silicon
+# set.
 def test_am335x_spp_xfr_shift_en_from_firmware():
     sim = Simulator(AM335X)
     sim.memory.write(0x26034, bytes(4))
@@ -305,14 +307,14 @@ def test_am335x_spp_xfr_shift_en_from_firmware():
             "ldi r0, 4", "ldi32 r5, 0xA5A55A5A", "xout 10, &r5, 4",   # slot 9
             "ldi r2, 0", "sbco &r2, c4, 0x34, 4",          # off again
             "lbco &r4, c4, 0x34, 4",
-            "xin 10, &r9, 4", "xin 10, &r6, 4", "halt"]
+            "xin 10, &r9, 4", "xin 10, &r5, 4", "halt"]
     assert sim.load("pru0", "\n".join(body)) == []
     sim.step("pru0", 1_000)
     assert sim.cores["pru0"].halted and sim.cores["pru0"].fault is None
     regs = sim.registers("pru0")
     assert (regs[3], regs[4]) == (2, 0)
     assert regs[9] == 0xA5A55A5A        # landed in slot 5 + 4
-    assert regs[6] == 0                 # slot 5 itself untouched
+    assert regs[5] == 0                 # slot 5 itself untouched
     assert sim.xfr.xfr_shift_en is False
 
 
@@ -419,3 +421,25 @@ def test_mcp_peripherals_report_no_iep_timer_on_am335x():
     other = PRUSimulatorMCP(config_path=str(ROOT / "config" / "memory_am62x.cfg"))
     assert other.pru_peripherals()["iep"]["registers"] is True
     assert len(other.pru_peripherals()["iep"]["compare"]) > 0
+
+
+# XCHG on a scratchpad bank returns the slot's old value and leaves the slot
+# as it was (BeagleBone Black, probes/scratchpad.asm, 3 runs): it acts as XIN.
+# AM243x keeps the swap.
+@pytest.mark.parametrize("bank", [10, 11, 12])
+def test_am335x_scratchpad_xchg_reads_without_writing(bank):
+    body = ["ldi32 r2, 0x11111111", f"xout {bank}, &r2, 4",
+            "ldi32 r2, 0x22222222", f"xchg {bank}, &r2, 4", "mov r10, r2",
+            "ldi r2, 0", f"xin {bank}, &r2, 4", "mov r11, r2"]
+    assert _run("pru0", body, [10, 11]) == [0x11111111, 0x11111111]
+
+
+def test_scratchpad_xchg_still_swaps_on_am243x():
+    sim = Simulator(str(ROOT / "config" / "memory_am243x.cfg"))
+    body = ["ldi32 r2, 0x11111111", "xout 10, &r2, 4",
+            "ldi32 r2, 0x22222222", "xchg 10, &r2, 4", "mov r10, r2",
+            "ldi r2, 0", "xin 10, &r2, 4", "halt"]
+    assert sim.load("pru0", "\n".join(body)) == []
+    sim.step("pru0", 100)
+    regs = sim.registers("pru0")
+    assert (regs[10], regs[2]) == (0x11111111, 0x22222222)

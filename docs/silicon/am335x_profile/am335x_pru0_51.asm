@@ -1,4 +1,4 @@
-; tests/test_am335x_profile.py::test_am335x_store_cost[middle4-6]
+; tests/test_am335x_profile.py::test_am335x_store_cost[middle1-10]
 ; AM335x PRU0
 
     .sect   ".resource_table:retain", RW
@@ -27,7 +27,8 @@
     lbbo &r26, r28, 8, 4
     ldi r25, 0x100
     lbbo &r20, r28, 12, 4
-    sbbo &r26, r25, 0, 4
+    sbbo &r26, r28, 8, 4
+    sbbo &r26, r28, 8, 4
     lbbo &r21, r28, 12, 4
     sbco &r0, c24, 0x80, 120
     ldi32 r0, 0xC0FFEE00

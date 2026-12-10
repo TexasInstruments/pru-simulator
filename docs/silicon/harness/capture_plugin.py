@@ -7,6 +7,7 @@ silicon run could not reproduce). Writes CAPTURE_OUT (JSON) at session end.
 """
 import json
 import os
+import sys
 
 import pytest
 
@@ -93,8 +94,15 @@ def pytest_runtest_call(item):
                 "host_writes": sim._cap["host_writes"]})
 
 
-def pytest_sessionfinish(session):
+def pytest_sessionfinish(session, exitstatus):
     out = os.environ.get("CAPTURE_OUT")
-    if out:
-        with open(out, "w") as f:
-            json.dump(_RECORDS, f, indent=1)
+    if not out:
+        return
+    # A failed or interrupted session may hold only some programs; leave any
+    # earlier capture as it was instead of replacing it with a partial one.
+    if exitstatus != 0:
+        print(f"\ncapture_plugin: session failed ({exitstatus}); {out} not written",
+              file=sys.stderr)
+        return
+    with open(out, "w") as f:
+        json.dump(_RECORDS, f, indent=1)

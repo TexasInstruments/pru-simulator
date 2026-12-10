@@ -14,6 +14,14 @@ registers with the simulator.
        CAPTURE_OUT=captured.json PYTHONPATH=docs/silicon/harness \
            python -m pytest -p capture_plugin tests/test_pru_ctrl_counter_enable.py
 
+   The AM335x set is captured on its own, from its own tests:
+
+       CAPTURE_OUT=captured_am335x.json PYTHONPATH=docs/silicon/harness \
+           python -m pytest -p capture_plugin tests/test_am335x_profile.py
+
+   A session with a failing test writes nothing, and leaves an earlier capture
+   file as it was.
+
 2. **Generate.** `gen_cases.py` keeps the programs that silicon can run unchanged.
    The selection rules are in its docstring: the simulator was built from a stock
    preset in `config/`, and the program halts cleanly, needs no host-side setup,
@@ -24,8 +32,10 @@ registers with the simulator.
    simulator's registers, the tests that use the program, and the timing
    registers: every register a load filled from CYCLE, found by watching the
    simulator's bus. That run is also checked: a program whose emitted form
-   stores or loads outside the bounds, uses the XFR2VBUS bus, or leaves C24
-   remapped stops the run: it is listed, and nothing is written. These checks catch mistakes; the simulator
+   stores or loads outside the bounds, stores to the completion-marker word,
+   uses the XFR2VBUS bus, or leaves C24 remapped stops the run: it is listed,
+   and nothing is written. So does a named target with no programs in the
+   capture, which would otherwise lose its earlier set. These checks catch mistakes; the simulator
    is not a sandbox, so only run programs you have read. Programs are numbered
    by their first test, then core and source, so the names do not depend on
    capture order. Once the whole set is built, it removes its earlier sources
@@ -34,9 +44,12 @@ registers with the simulator.
    was:
 
        python docs/silicon/harness/gen_cases.py captured.json docs/silicon/am62x AM62x
+       python docs/silicon/harness/gen_cases.py captured_am335x.json \
+           docs/silicon/am335x_profile AM335x AM62x
 
-3. **Run on the board** (as root, with nothing else using the PRU: the core
-   must be offline, and `run_cases.py` refuses one that is running). Copy
+3. **Run on the board** (as root, with nothing else using the PRUs: both
+   cores must be offline, since a program may write the other core's data
+   RAM, and `run_cases.py` refuses to start if either is running). Copy
    `docs/silicon/harness` and the case directory to the board, side by side, and
    run from the directory that holds both:
 
@@ -47,6 +60,8 @@ registers with the simulator.
    Before each start, `run_cases.py` zeroes the result area, so a run can only
    report its own words. It loads the ELFs through a firmware file named for
    its own process, which it creates only if absent and removes afterwards.
+   It exits 1, after printing its results, if a run gave no completion marker
+   or a cleanup step failed.
 
 4. **Compare** (exits 1 on any mismatch, any run-to-run change in a timing
    register, or a missing marker; a case with a `timing_tolerance` must instead
@@ -89,7 +104,7 @@ no PRU program are not captured.
 Its AM62x programs are the misaligned-store and CTRL-burst comparisons, run on
 the AM62x board above.
 
-**Boards:** the directory holds 62 AM335x programs (`am335x_*`) and 8 AM62x
+**Boards:** the directory holds 65 AM335x programs (`am335x_*`) and 8 AM62x
 ones (`am62x_*`); each set runs on its own board, 3 runs per program, and both
 append to one `results.jsonl`. The AM335x board is a BeagleBone Black, PRU-ICSS
 at 200 MHz, Linux remoteproc, clpru 2.3.3 `-v3`. AM335x remoteproc needs a
@@ -107,7 +122,10 @@ the explicit globs:
 
 Skip a `run_cases.py` line whose glob matches nothing.
 
-**Result:** all 70 programs pass and `compare.py` exits 0.
+**Result:** all 73 programs pass and `compare.py` exits 0. `compare.py` checks
+timing registers only; for the three scratchpad XCHG programs
+(`test_am335x_scratchpad_xchg_reads_without_writing`), r10 and r11 read
+0x11111111 in every run, as the test asserts.
 - 61 have every CYCLE read identical to the simulator and across runs; that
   includes CYCLE read as word 1, 2 or 3 of a burst, 2 cycles per word as on
   AM62x.
@@ -139,7 +157,10 @@ Skip a `run_cases.py` line whose glob matches nothing.
 The probes below cover C29-C31 on silicon instead.
 
 **`probes/`:** standalone sources, built with `clpru -v3` and `AM335x_PRU.cmd` and
-run with `run_probe.py ELF RUNS NWORDS` (the core must be offline), plus the raw words from 3 runs:
+run with `run_probe.py ELF RUNS NWORDS` (both PRUs must be offline:
+`ctbir_index.asm` writes PRU1's data RAM, and `run_probe.py` refuses to start
+if either core is running; it exits 1 if a run times out or a cleanup step
+fails), plus the raw words from 3 runs:
 - `c29_c31.asm` (18 words): each entry is read through LBCO and the candidate
   address through LBBO.
   - r2/r3 (C29) equal r4/r5 (EDMA TPCC, 0x49000000).
@@ -165,6 +186,14 @@ run with `run_probe.py ELF RUNS NWORDS` (the core must be offline), plus the raw
 - `ddr_reads.asm` (96 words): 32 back-to-back reads of 0x80000000 at each of
   4, 32 and 64 bytes. Each word is the cost of one read plus the 4-cycle CYCLE
   read around it.
+- `scratchpad.asm` (6 words): bank 10 XCHG, and the scratchpad shift set from
+  firmware through `SPP.XFR_SHIFT_EN`. It restores SPP before HALT.
+  - r10 (0x11111111) is the slot's old value, returned by the XCHG, and r11
+    (0x11111111) is the slot read back after it: XCHG did not write the bank.
+  - r12 (2) is SPP read back with the shift on. r13 (0xA5A55A5A) is slot 9 and
+    r14 (0) slot 5 after an XOUT of r5 with R0 = 4, so the shift moved it by
+    four registers. r15 (0) is SPP read back after clearing the bit.
+  3 runs, identical.
 
 ## History
 

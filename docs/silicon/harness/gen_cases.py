@@ -158,9 +158,14 @@ def replay_problem(x, sim, seen):
     if not all(a + n <= 0x40000 or is_ddr(x, a) for a, n in seen["reads"]):
         return "loads outside the PRU-ICSS and DDR window"
     reset = Simulator(os.path.join(CONFIG_DIR, os.path.basename(x["config"])))
-    if sim.cores[x["core"]].constant_table.resolve(24) != \
-            reset.cores[x["core"]].constant_table.resolve(24):
+    c24 = reset.cores[x["core"]].constant_table.resolve(24)
+    if sim.cores[x["core"]].constant_table.resolve(24) != c24:
         return "leaves C24 remapped, so the epilogue's stores would miss"
+    # Only the epilogue may write the completion marker: a body store there
+    # could let the runner collect results before the epilogue has run.
+    marker = c24 + 0xFC
+    if any(a < marker + 4 and a + n > marker for a, n in seen["writes"]):
+        return "stores to the completion-marker word"
     return None
 
 
@@ -231,6 +236,11 @@ def main():
     # from the set without notice, so the run fails instead, writing nothing.
     if refused:
         sys.exit("not written; dropped after replay:\n  " + "\n  ".join(refused))
+    # A target with no program here would have its earlier set deleted below,
+    # for instance from a capture of only some of the tests.
+    empty = sorted(t for t in targets if not any(c["target"] == t for c in index))
+    if empty:
+        sys.exit(f"not written; no programs for {' '.join(empty)} in {captured}")
     # Everything is built; only now replace the earlier output. That output's
     # generated sources and builds for these targets go first, so a program
     # removed or renumbered since cannot be left behind for the board's

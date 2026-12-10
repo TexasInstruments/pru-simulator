@@ -148,7 +148,9 @@ class SppRegisterRegion(MemoryRegion):
     """AM335x PRU-ICSS CFG SPP word at C4 + 0x34 (SPRUH73, PRU_ICSS_CFG SPP).
 
     Bit 1 XFR_SHIFT_EN is the scratchpad shift enable the XFR bus already
-    models, so it reads and writes that state. The other bits are stored.
+    models, so it reads and writes that state (measured on a BeagleBone Black,
+    docs/silicon/am335x_profile/probes/scratchpad.asm). The other bits are
+    stored.
     """
 
     BASE_ADDR = 0x00026034

@@ -15,6 +15,9 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    # False: XCHG on scratchpad banks 10-12 loads the slot like XIN and leaves
+    # it unchanged (measured on AM335x).
+    scratchpad_xchg: bool = True
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
@@ -39,9 +42,12 @@ _ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
 # other absent IDs. ID 14 is from TI's PRU Software Support Package
 # (examples/am335x/PRU_Direct_Connect0: "14 is the device_id that signifies
 # a PRU to PRU transfer"); it is present but not simulated, so transfers on
-# it still take the unsupported-transfer fallback.
+# it still take the unsupported-transfer fallback. XCHG on a bank returns the
+# slot's old value but does not write it, the same as XIN (BeagleBone Black,
+# 3 runs); with the shift on that is assumed, not measured.
 _AM335X_IDS = frozenset({0, 10, 11, 12, 14})
-_AM335X = DeviceCapabilities("V3", _AM335X_IDS, False, False, False)
+_AM335X = DeviceCapabilities("V3", _AM335X_IDS, False, False, False,
+                             scratchpad_xchg=False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
             # AM62x: copied from AM261x, not verified on hardware

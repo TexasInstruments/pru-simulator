@@ -663,6 +663,14 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
+            elif (not self.capabilities.scratchpad_xchg
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)):
+                # The bank is read, not written: XCHG acts as XIN (AM335x).
+                if self.xfr.xfr_shift_en:
+                    self._xin_shifted(device_id, start_reg, length)
+                else:
+                    data = self.xfr.xin(device_id, start_reg * 4 + start_byte, length)
+                    self._write_registers_from_bytes(start_reg, data, start_byte)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
                 self._xchg_shifted(device_id, start_reg, length)
             else:
