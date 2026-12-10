@@ -110,3 +110,11 @@ def test_unshifted_byte_offset_is_unchanged(config):
     assert sim.load("pru0", "ldi32 r5, 0x44332211\nxout 10, &r5.b1, 2\nhalt") == []
     sim.step("pru0", 50)
     assert _slots(sim) == {5: 0x00332200}
+
+
+# A length past the register file (a register can supply one) stops at R31.
+def test_shifted_chunks_stop_at_the_register_file():
+    sim = Simulator(CONFIGS[0])
+    chunks = sim.cores["pru0"]._shifted_chunks(28, 2, 1 << 32)
+    assert chunks[0][:2] == (28, 2)
+    assert chunks[-1][0] == 31 and len(chunks) == 4

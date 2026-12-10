@@ -1008,7 +1008,10 @@ class PRUCore:
         """
         shift = self.registers.regs[0] & 0x1F
         chunks = []
-        pos, end = start_reg * 4 + start_byte, start_reg * 4 + start_byte + length
+        pos = start_reg * 4 + start_byte
+        # The register helpers stop at R31, so bytes past it move nothing;
+        # stopping there also bounds a register-supplied length.
+        end = min(pos + length, 32 * 4)
         while pos < end:
             reg, byte = divmod(pos, 4)
             count = min(4 - byte, end - pos)
