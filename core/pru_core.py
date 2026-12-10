@@ -592,7 +592,7 @@ class PRUCore:
                 self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
-                self._xin_shifted(device_id, start_reg, length)
+                self._xin_shifted(device_id, start_reg, length, start_byte)
             else:
                 if not self.xfr.supports(device_id):
                     self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
@@ -618,7 +618,7 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
-                self._xout_shifted(device_id, start_reg, length)
+                self._xout_shifted(device_id, start_reg, length, start_byte)
             else:
                 if not self.xfr.supports(device_id):
                     self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
@@ -648,7 +648,7 @@ class PRUCore:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
-                self._xchg_shifted(device_id, start_reg, length)
+                self._xchg_shifted(device_id, start_reg, length, start_byte)
             else:
                 if not self.xfr.supports(device_id):
                     self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
@@ -988,38 +988,52 @@ class PRUCore:
     # When XFR_SHIFT_EN is set, each register word is mapped to bank
     # position (reg + R0[4:0]) % 30.  SPAD banks hold R0–R29 (30 regs,
     # no R30/R31), so the modulus wraps within 30 not 32.
+    #
+    # Measured on AM335x (PRU0, scratchpad bank 10, shift 4, 3 runs): a byte
+    # keeps its position within the word, so &r5.b1 goes to byte 1 of slot 9;
+    # a transfer that runs past a register's end continues at byte 0 of the
+    # next register's slot, wrapping from slot 29 to slot 0; and R0[4:0] is
+    # read once, before the transfer, so XIN into R0 does not change the
+    # shift of the words after it.
 
     _SPAD_BANK_SIZE = 30  # registers per bank (R0–R29)
 
-    def _xfr_bank_offset(self, reg: int) -> int:
-        """Return the shifted bank byte offset for *reg* using R0[4:0]."""
+    def _shifted_chunks(self, start_reg: int, start_byte: int,
+                        length: int) -> list[tuple[int, int, int, int]]:
+        """Split a shifted transfer at word boundaries.
+
+        Returns (register, byte in register, bank byte offset, byte count)
+        for each piece, with the shift taken from R0[4:0] before any of
+        them moves.
+        """
         shift = self.registers.regs[0] & 0x1F
-        return ((reg + shift) % self._SPAD_BANK_SIZE) * 4
+        chunks = []
+        pos, end = start_reg * 4 + start_byte, start_reg * 4 + start_byte + length
+        while pos < end:
+            reg, byte = divmod(pos, 4)
+            count = min(4 - byte, end - pos)
+            slot = (reg + shift) % self._SPAD_BANK_SIZE
+            chunks.append((reg, byte, slot * 4 + byte, count))
+            pos += count
+        return chunks
 
-    def _xout_shifted(self, device_id: int, start_reg: int, length: int) -> None:
-        num_regs = (length + 3) // 4
-        for i in range(num_regs):
-            reg = start_reg + i
-            word_len = min(4, length - i * 4)
-            data = self._read_registers_to_bytes(reg, word_len)
-            self.xfr.xout(device_id, self._xfr_bank_offset(reg), data)
+    def _xout_shifted(self, device_id: int, start_reg: int, length: int,
+                      start_byte: int = 0) -> None:
+        for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
+            data = self._read_registers_to_bytes(reg, count, byte)
+            self.xfr.xout(device_id, offset, data)
 
-    def _xin_shifted(self, device_id: int, start_reg: int, length: int) -> None:
-        num_regs = (length + 3) // 4
-        for i in range(num_regs):
-            reg = start_reg + i
-            word_len = min(4, length - i * 4)
-            data = self.xfr.xin(device_id, self._xfr_bank_offset(reg), word_len)
-            self._write_registers_from_bytes(reg, data)
+    def _xin_shifted(self, device_id: int, start_reg: int, length: int,
+                     start_byte: int = 0) -> None:
+        for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
+            self._write_registers_from_bytes(reg, self.xfr.xin(device_id, offset, count), byte)
 
-    def _xchg_shifted(self, device_id: int, start_reg: int, length: int) -> None:
-        num_regs = (length + 3) // 4
-        for i in range(num_regs):
-            reg = start_reg + i
-            word_len = min(4, length - i * 4)
-            data = self._read_registers_to_bytes(reg, word_len)
-            old_data = self.xfr.xchg(device_id, self._xfr_bank_offset(reg), data)
-            self._write_registers_from_bytes(reg, old_data)
+    def _xchg_shifted(self, device_id: int, start_reg: int, length: int,
+                      start_byte: int = 0) -> None:
+        for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
+            data = self._read_registers_to_bytes(reg, count, byte)
+            old_data = self.xfr.xchg(device_id, offset, data)
+            self._write_registers_from_bytes(reg, old_data, byte)
 
     # ------------------------------------------------------------------
     # MVI helpers (register file indirect)
