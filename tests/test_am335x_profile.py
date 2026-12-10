@@ -132,6 +132,9 @@ def test_am335x_unmodelled_blocks_fault(address):
     (0x26004, 4, False),   # SYSCFG
     (0x26008, 8, False),   # GPCFG0 and GPCFG1
     (0x26030, 4, False),   # IEPCLK
+    (0x26030, 8, True),    # IEPCLK into SPP
+    (0x26034, 8, True),    # SPP into plain storage
+    (0x26034, 4, False),   # SPP
 ])
 def test_am335x_cfg_burst_into_register_model_is_refused(address, length, refused):
     sim = Simulator(AM335X)
@@ -289,6 +292,28 @@ def test_am335x_scratchpad_banks(bank):
     body = [f"ldi32 r2, {0x5A5A0000 | bank}", f"xout {bank}, &r2, 4",
             "ldi r2, 0", f"xin {bank}, &r2, 4"]
     assert _run("pru0", body, [2]) == [0x5A5A0000 | bank]
+
+
+# SPP bit 1 (XFR_SHIFT_EN) set from firmware shifts scratchpad transfers by
+# R0[4:0] registers; clearing it goes back to unshifted slots. From the TRM,
+# not measured: the host write that resets SPP keeps it out of the silicon set.
+def test_am335x_spp_xfr_shift_en_from_firmware():
+    sim = Simulator(AM335X)
+    sim.memory.write(0x26034, bytes(4))
+    body = ["ldi r2, 2", "sbco &r2, c4, 0x34, 4",          # XFR_SHIFT_EN on
+            "lbco &r3, c4, 0x34, 4",
+            "ldi r0, 4", "ldi32 r5, 0xA5A55A5A", "xout 10, &r5, 4",   # slot 9
+            "ldi r2, 0", "sbco &r2, c4, 0x34, 4",          # off again
+            "lbco &r4, c4, 0x34, 4",
+            "xin 10, &r9, 4", "xin 10, &r6, 4", "halt"]
+    assert sim.load("pru0", "\n".join(body)) == []
+    sim.step("pru0", 1_000)
+    assert sim.cores["pru0"].halted and sim.cores["pru0"].fault is None
+    regs = sim.registers("pru0")
+    assert (regs[3], regs[4]) == (2, 0)
+    assert regs[9] == 0xA5A55A5A        # landed in slot 5 + 4
+    assert regs[6] == 0                 # slot 5 itself untouched
+    assert sim.xfr.xfr_shift_en is False
 
 
 def test_am335x_has_no_crc_and_id_1_reads_zero():

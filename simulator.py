@@ -144,6 +144,38 @@ class IepClockRegisterRegion(MemoryRegion):
         self._iep.write_iepclk(int.from_bytes(value, "little"))
 
 
+class SppRegisterRegion(MemoryRegion):
+    """AM335x PRU-ICSS CFG SPP word at C4 + 0x34 (SPRUH73, PRU_ICSS_CFG SPP).
+
+    Bit 1 XFR_SHIFT_EN is the scratchpad shift enable the XFR bus already
+    models, so it reads and writes that state. The other bits are stored.
+    """
+
+    BASE_ADDR = 0x00026034
+    _XFR_SHIFT_EN = 1 << 1
+
+    def __init__(self, xfr: XFRBus):
+        super().__init__("ICSS_SPP", self.BASE_ADDR, 4, 2, 1, 0)
+        self._xfr = xfr
+
+    def _value(self) -> int:
+        value = int.from_bytes(self._data, "little") & ~self._XFR_SHIFT_EN
+        return value | (self._XFR_SHIFT_EN if self._xfr.xfr_shift_en else 0)
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        local = addr - self.base_addr
+        return self._value().to_bytes(4, "little")[local : local + length]
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        local = addr - self.base_addr
+        value = bytearray(self._value().to_bytes(4, "little"))
+        value[local : local + len(data)] = data
+        self._data[:] = value
+        self._xfr.xfr_shift_en = bool(value[0] & self._XFR_SHIFT_EN)
+
+
 class PruControlRegion(MemoryRegion):
     """CTRL window with a CYCLE register tracking the addressed simulator core.
 
@@ -599,6 +631,8 @@ class Simulator:
                 r for r in self.memory.regions
                 if not isinstance(r, (SDRegisterRegion, PerifRegisterRegion,
                                       IepRegisterRegion))]
+            # SPP's XFR_SHIFT_EN drives the scratchpad shift the XFR bus models.
+            self.memory.add_region(SppRegisterRegion(self.xfr))
             # The models behind those blocks go too: no GPCFG mux value or R30
             # bit selects them, so R31 reads GPI and the dashboard shows GPIO.
             for core in self.cores.values():
