@@ -180,6 +180,40 @@ class PRUCore:
     # Public API
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _operand_key(opcode: str, index: int, op):
+        """Normalize an operand for program-identity comparison.
+
+        Resolved labels execute identically to their target immediate address
+        except in the LBCO/SBCO constant-table slot (operand 1), where ``cN``
+        names resolve via the constant table rather than as raw addresses.
+        """
+        if opcode in ("LBCO", "SBCO") and index == 1:
+            name = op.name if isinstance(op, Label) else (op if isinstance(op, str) else None)
+            if name is not None:
+                m = re.match(r'^c(\d+)$', name, re.IGNORECASE)
+                if m:
+                    return ("cn", int(m.group(1)))
+            if isinstance(op, Immediate) and 0 <= op.value <= 31:
+                return ("cn", op.value)
+        if isinstance(op, Label) and op.resolved_addr >= 0:
+            return Immediate(op.resolved_addr)
+        return op
+
+    @classmethod
+    def _program_key(cls, instructions: list[Instruction]) -> list[tuple]:
+        return [
+            (
+                inst.address,
+                inst.opcode,
+                tuple(
+                    cls._operand_key(inst.opcode, idx, op)
+                    for idx, op in enumerate(inst.operands)
+                ),
+            )
+            for inst in instructions
+        ]
+
     def load_asm(self, source: str, include_paths: list[str] | None = None) -> list[str]:
         """Parse assembly source and load instructions.
 
@@ -187,13 +221,23 @@ class PRUCore:
 
         Loading installs instructions only: halted, pc, loop state and
         registers are left as they were, so reset() the core before running a
-        newly loaded program. A successful load drops the recorded fault; a
-        failed parse leaves the previous program and its fault in place.
+        newly loaded program. A successful load drops the recorded fault,
+        clears breakpoints when the loaded program differs from the currently
+        loaded one (including the first load), and keeps breakpoints when
+        reloading the same instruction list. A failed parse leaves the
+        previous program, its fault and its breakpoints in place.
         """
         errors: list[str] = []
         try:
-            self.instructions = self._parser.parse_text(source, include_paths)
+            instructions = self._parser.parse_text(source, include_paths)
+            same_program = (
+                bool(self.instructions)
+                and self._program_key(instructions) == self._program_key(self.instructions)
+            )
+            self.instructions = instructions
             self.fault = None  # a fault belongs to the program that raised it
+            if not same_program:
+                self.breakpoints.clear()  # breakpoints belong to the loaded program
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         return errors
@@ -206,8 +250,11 @@ class PRUCore:
 
         Loading installs instructions only: halted, pc, loop state and
         registers are left as they were, so reset() the core before running a
-        newly loaded program. A successful load drops the recorded fault; a
-        failed load leaves the previous program and its fault in place.
+        newly loaded program. A successful load drops the recorded fault,
+        clears breakpoints when the loaded program differs from the currently
+        loaded one (including the first load), and keeps breakpoints when
+        reloading the same instruction list. A failed load leaves the
+        previous program, its fault and its breakpoints in place.
         """
         from .disassembler import disassemble
         errors: list[str] = []
@@ -216,10 +263,16 @@ class PRUCore:
             instructions = disassemble(text_words, syms)
             if data_bytes:
                 self.memory.write(data_addr, data_bytes)
+            same_program = (
+                bool(self.instructions)
+                and self._program_key(instructions) == self._program_key(self.instructions)
+            )
             self.instructions = instructions
             # Store symbols as labels (name → addr) for the frontend
             self._parser.labels = {name: addr for addr, name in syms.items()}
             self.fault = None
+            if not same_program:
+                self.breakpoints.clear()
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         return errors

@@ -900,6 +900,182 @@ def test_a_failed_load_keeps_the_faulting_program_and_its_fault(load):
     assert core.halted
 
 
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda core: core.load_asm("ldi r0, 10\nldi r1, 20\nhalt"),
+        lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+    ],
+    ids=["load_asm", "load_binary"],
+)
+def test_loading_a_different_program_clears_the_previous_programs_breakpoints(load):
+    """Breakpoints belong to the loaded program's addresses, so a different load clears them."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.update({1, 2})
+
+    assert load(core) == []
+    assert core.breakpoints == set()
+
+    # Running the newly loaded program must not stop at the old breakpoint address.
+    core.reset()
+    core.run()
+    assert core.halted
+
+
+@pytest.mark.parametrize(
+    ("initial_load", "reload_same"),
+    [
+        (
+            lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+            lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+        ),
+        (
+            lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+            lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+        ),
+    ],
+    ids=["load_asm", "load_binary"],
+)
+def test_reloading_the_same_program_keeps_breakpoints(initial_load, reload_same):
+    """Reloading the same instruction list preserves the core's breakpoints."""
+    mem = MemoryBus()
+    mem.add_region(MemoryRegion("DRAM0", 0x0000, 0x2000, 2, 1, 0))
+    core = PRUCore("PRU0", mem, XFRBus(), IOPort())
+    assert initial_load(core) == []
+    core.breakpoints.add(1)
+
+    assert reload_same(core) == []
+    assert core.breakpoints == {1}
+
+    core.reset()
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+
+@pytest.mark.parametrize(
+    ("initial_asm", "reload"),
+    [
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            lambda core: core.load_asm("ldi r0, 1\nrenamed:\njmp renamed\n"),
+        ),
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            # Binary encoding of `ldi r0, 1` (0x240001E0) and `jmp 1` (0x21000100).
+            lambda core: core.load_binary([0x240001E0, 0x21000100], b"", 0),
+        ),
+        (
+            "lbco &r1, c24, 0, 4\nhalt\n",
+            # Binary encoding of `lbco &r1, c24, 0, 4` (0x91003881) and `halt` (0x2A000000).
+            lambda core: core.load_binary([0x91003881, 0x2A000000], b"", 0),
+        ),
+    ],
+    ids=["renamed_label", "equivalent_binary_jump", "equivalent_binary_lbco"],
+)
+def test_renaming_label_or_loading_equivalent_binary_keeps_breakpoints(initial_asm, reload):
+    """Label spelling alone does not change program identity when execution matches."""
+    core = make_core(initial_asm)
+    core.breakpoints.add(1)
+
+    assert reload(core) == []
+    assert core.breakpoints == {1}
+
+
+@pytest.mark.parametrize(
+    ("initial_asm", "updated_asm"),
+    [
+        (
+            "ldi r0, 1\nagain:\njmp again\n",
+            "again:\nldi r0, 1\njmp again\n",
+        ),
+        (
+            "target:\njmp target\nhalt\n",
+            "target:\njmp r0\nhalt\n",
+        ),
+        (
+            "lbco &r1, c24, 0, 4\nhalt\n",
+            "lbco &r1, c25, 0, 4\nhalt\n",
+        ),
+        (
+            "c24:\nc25:\nlbco &r1, c24, 0, 4\nhalt\n",
+            "c24:\nc25:\nlbco &r1, c25, 0, 4\nhalt\n",
+        ),
+        (
+            "foo:\nlbco &r1, foo, 0, 4\nhalt\n",
+            "lbco &r1, 0, 0, 4\nhalt\n",
+        ),
+    ],
+    ids=[
+        "moved_label_target",
+        "label_to_register_target",
+        "different_constant_table",
+        "constant_table_shadows_label",
+        "label_to_constant_table_index",
+    ],
+)
+def test_changing_label_target_register_target_or_constant_table_clears_breakpoints(
+    initial_asm, updated_asm
+):
+    """Changing the resolved target, operand kind, or constant-table entry clears breakpoints."""
+    core = make_core(initial_asm)
+    core.breakpoints.add(1)
+
+    assert core.load_asm(updated_asm) == []
+    assert core.breakpoints == set()
+
+
+@pytest.mark.parametrize(
+    "first_load",
+    [
+        lambda core: core.load_asm("ldi r0, 1\nldi r1, 2\nhalt"),
+        lambda core: core.load_binary([0x24000080, 0x2A000000], b"", 0),
+        lambda core: core.load_binary([], b"", 0),
+    ],
+    ids=["load_asm", "load_binary", "empty_binary"],
+)
+def test_first_load_clears_breakpoints_set_before_any_program(first_load):
+    """Breakpoints set on an empty core are discarded when the first program loads."""
+    mem = MemoryBus()
+    mem.add_region(MemoryRegion("DRAM0", 0x0000, 0x2000, 2, 1, 0))
+    core = PRUCore("PRU0", mem, XFRBus(), IOPort())
+    core.breakpoints.update({0, 1})
+
+    assert first_load(core) == []
+    assert core.breakpoints == set()
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda core: core.load_asm("ldi r1\n"),
+        lambda core: core.load_binary(["not a word"], b"", 0),
+        lambda core: core.load_binary([], b"x", 0xF0000000),
+    ],
+    ids=["load_asm", "bad_disassembly", "unmapped_data"],
+)
+def test_a_failed_load_keeps_the_previous_programs_breakpoints(load):
+    """A load that fails installs nothing, so existing breakpoints stay in place."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.update({1, 2})
+
+    assert load(core) != []
+    assert core.breakpoints == {1, 2}
+
+
+def test_reset_preserves_breakpoints_for_the_loaded_program():
+    """Resetting execution keeps breakpoints on the currently loaded program."""
+    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    core.breakpoints.add(1)
+
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+    core.reset()
+    assert core.breakpoints == {1}
+    core.run()
+    assert core.pc == 1 and not core.halted
+
+
 # ---------------------------------------------------------------------------
 # load_asm error handling
 # ---------------------------------------------------------------------------

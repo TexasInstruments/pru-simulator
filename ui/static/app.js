@@ -513,7 +513,9 @@ async function reconnectWhenReady() {
 function sendAction(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(obj));
+    return true;
   }
+  return false;
 }
 
 function receiveExecution(state) {
@@ -657,7 +659,7 @@ function renderBpBar(prefix, core, breakpoints) {
     const btn = document.createElement("button");
     btn.textContent = "×";
     btn.title = `Clear breakpoint at ${addr}`;
-    btn.addEventListener("click", () => sendAction({ action: "toggle_breakpoint", core, addr }));
+    btn.addEventListener("click", () => sendAction({ action: "remove_breakpoint", core, addr }));
     chip.appendChild(label);
     chip.appendChild(btn);
     listEl.appendChild(chip);
@@ -2543,7 +2545,15 @@ fileInput.addEventListener("change", e => {
       if (!availableCores.includes(core)) return;
       const bytes = new Uint8Array(ev.target.result);
       const b64 = btoa(String.fromCharCode(...bytes));
-      sendAction({action: "load_elf", core, data: b64});
+      if (!sendAction({action: "load_elf", core, data: b64})) {
+        showErrors(["Not connected to simulator server"]);
+        return;
+      }
+      if (core === currentCore) {
+        prevRegisters = mcFreshRegs(); sourceList.innerHTML = ""; _lastSourceKey = '';
+      }
+      mcLastSourceKey[core] = '';
+      delete coreStates[core];
     };
     reader.readAsArrayBuffer(file);
   } else {
@@ -4404,6 +4414,8 @@ function applyCoreSelection(next, fromSession = false) {
     // Inspection must not detach a running device or change execution membership.
     selectEditorCore(currentCore);
     prevRegisters = mcFreshRegs(); _lastSourceKey = '';
+    clientBreakpoints = new Set();
+    renderBpBar("", currentCore, clientBreakpoints);
     sourceList.replaceChildren(); initSpadState();
     devicePanelCore = currentCore;
     updateCtableForCore();
