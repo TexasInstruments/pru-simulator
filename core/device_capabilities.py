@@ -5,7 +5,7 @@ AM261x/AM263x use V4 ISA too; ICSSM differs in integrated hardware, not ISA.
 See docs/device_capabilities.md for sources and modelling limits.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,9 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    # ICSSM hardware queue manager in MII_RT G_CFG (perif/icssm_queue_manager.py);
+    # AM261x/AM263x only (silicon-verified, not documented in SPRUJB6).
+    icssm_queue_manager: bool = False
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
@@ -33,8 +36,9 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 # as not supported.
 _ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
 _ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
+_ICSSM_QM = replace(_ICSSM, icssm_queue_manager=True)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
-            "am261x": _ICSSM, "am263x": _ICSSM,
+            "am261x": _ICSSM_QM, "am263x": _ICSSM_QM,
             # AM62x: copied from AM261x, not verified on hardware
             "am62x": _ICSSM}
 

@@ -84,6 +84,11 @@ class MemoryRegion:
         local = addr - self.base_addr
         return bytes(self._data[local : local + length])
 
+    def inspect(self, addr: int, length: int) -> bytes:
+        """Read for a host observer.  Regions whose reads have side effects
+        override this so that looking at them changes nothing."""
+        return self.read(addr, length)
+
     def write(self, addr: int, data: bytes) -> None:
         """Write *data* bytes starting at absolute address *addr*."""
         self._check_bounds(addr, len(data))
