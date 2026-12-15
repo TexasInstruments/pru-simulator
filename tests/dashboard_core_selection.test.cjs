@@ -76,7 +76,7 @@ test('target replacement clears stale inspectors without requesting a removed co
     _lastSourceKey: 'old', sourceList: { textContent: 'old source', replaceChildren() { this.textContent = ''; } },
     devicePanelCore: 'rtu1', coreStates: {},
     document: { querySelectorAll: () => [button] },
-    mcFreshRegs: () => Array(32).fill('0x00000000'), initSpadState() {}, updateCtableForCore() {},
+    mcFreshRegs: () => Array(32).fill('0x00000000'), initSpadState() {}, renderBpBar() {}, updateCtableForCore() {},
     persistCoreSelection() {}, renderCorePanes() {}, syncDeviceCoreSelect() {},
     paintCoreState() {}, updateCoresControl() {}, sendAction(action) { actions.push(action); },
   });
