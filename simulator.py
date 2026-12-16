@@ -156,7 +156,10 @@ class PruControlRegion(MemoryRegion):
                  clear_on_write: bool = False, rtu_cycle_read: bool = False):
         super().__init__(backing.name, backing.base_addr, backing.size,
                          read_latency, backing.write_latency, backing.jitter,
-                         backing.misaligned_write_penalty, backing.per_word_latency)
+                         backing.misaligned_write_penalty, backing.per_word_latency,
+                         line_bytes=backing.line_bytes,
+                         line_cross_fit=backing.line_cross_fit,
+                         line_readers=backing.line_readers)
         self._core = core
         self._clear_on_write = clear_on_write
         self._rtu_cycle_read = rtu_cycle_read

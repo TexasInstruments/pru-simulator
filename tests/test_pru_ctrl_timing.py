@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from mem.regions import MemoryRegion
 from simulator import Simulator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -305,3 +306,21 @@ def test_declared_ctrl_window_with_zero_read_latency_is_an_override(tmp_path):
     assert sim.load("pru0", "lbco &r2, c11, 12, 4\nhalt") == []
     sim.step("pru0")
     assert sim.cores["pru0"].counters.cycles == 1
+
+
+def test_declared_ctrl_window_keeps_line_crossing_settings(tmp_path):
+    # Wrapping a declared window must carry every timing key, not only the
+    # latency fields, so a line-crossing read costs what the config says.
+    sim = _declared_window_sim(
+        tmp_path, "line_bytes = 8\nline_cross_fit = 7\nline_readers = PRU0")
+    region = sim._ctrl_regions["pru0"]
+    assert (region.line_bytes, region.line_cross_fit, region.line_readers) == (
+        8, 7, ("pru0",))
+    plain = MemoryRegion("plain", region.base_addr, region.size, region.read_latency,
+                         region.write_latency, line_bytes=8, line_cross_fit=7,
+                         line_readers=("pru0",))
+    crossing = region.deterministic_read_stalls(region.base_addr + 4, 8, requester="pru0")
+    assert crossing == plain.deterministic_read_stalls(
+        region.base_addr + 4, 8, requester="pru0")
+    assert crossing > region.deterministic_read_stalls(
+        region.base_addr + 4, 8, requester="pru1")
