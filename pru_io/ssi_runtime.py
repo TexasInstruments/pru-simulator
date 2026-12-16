@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from math import ceil
 from pathlib import Path
-from weakref import WeakSet
 
 from mem.constant_table import CTPPR0
 from pru_io import ssi_config_abi as abi
@@ -16,7 +15,6 @@ _EMULATOR_FIRMWARE = _SOURCE / "ssi_generic_emulator.asm"
 _SHARED_RAM_BLK_PTR = 0x100  # CTPPR0[15:0]: C28 = 0x100 << 8 = Shared RAM
 _CLOCK_PIN = 0
 _DATA_PIN = 16
-_EMULATOR_SIMS = WeakSet()  # Simulators with a loaded emulator; it owns the one block
 
 
 def load_reader(sim, core: str, frame_bits: int, clock_delay_loops: int,
@@ -203,7 +201,8 @@ class SSIEmulatorRuntime:
         IEP is enabled last; a ``load`` that raises leaves it as it found it.
         """
         timer = self.sim.iep
-        if self.sim in _EMULATOR_SIMS and not self._loaded:
+        owner = getattr(self.sim, "_ssi_emulator_owner", None)
+        if owner is not None and owner is not self:
             raise ValueError("another SSI emulator is loaded on this Simulator; "
                              "they share one emulator block, so close() it first")
         if timer.count_enabled and timer.default_inc != 1:
@@ -242,7 +241,9 @@ class SSIEmulatorRuntime:
             else:
                 self.sim.device_bus.release_core_outputs(self)
             raise
-        _EMULATOR_SIMS.add(self.sim)
+        # The claim names its runtime and is kept on the Simulator, so a deep
+        # copy of the Simulator gets a copy of the owner that can close() it.
+        self.sim._ssi_emulator_owner = self
         self._loaded = True
 
     def close(self) -> None:
@@ -262,7 +263,7 @@ class SSIEmulatorRuntime:
                               | (self._timer_was_cfg & 0xF1))
             self._timer_was_cfg = None
         if self._loaded:
-            _EMULATOR_SIMS.discard(self.sim)
+            self.sim._ssi_emulator_owner = None
             self._loaded = False
 
     def set_position(self, position: int) -> None:
