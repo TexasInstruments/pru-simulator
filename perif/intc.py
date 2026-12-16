@@ -358,4 +358,3 @@ class NullIntc:
 
     def clear_event(self, event: int) -> None:
         pass
-

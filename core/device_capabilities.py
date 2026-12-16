@@ -14,7 +14,7 @@ class DeviceCapabilities:
     broadside_ids: frozenset[int]
     rtu: bool
     tx_pru: bool
-    icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
     # Local INTC sizes. SPRUIM2J 6.4.7: 160 events, 20 channels, 20 hosts.
     # SPRUJB6B 7.3.7: 64 events, 10 channels, 10 hosts.
     intc_events: int = 160

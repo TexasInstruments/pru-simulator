@@ -32,7 +32,12 @@ AM263x and AM62x take the ICSSM INTC sizes by the same equivalence as the rest
 of this table; no AM263x or AM62x TRM was reviewed.
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
-PWM. No PWM peripheral is implemented by this change.
+PWM. With the flag false no PWM peripheral is instantiated. The PWM CFG words
+(`0x130..0x16C`) are then an absent ICSSG-only block: reads return zero and writes
+are dropped by default, and `[device] icssg_only_blocks = strict` raises instead.
+On LP-AM261 ICSSM0 silicon those words read as zero without a fault (reads only,
+measured through the PRU and JTAG; writes not measured). See `docs/icssg_pwm.md`
+and `docs/icssm_absent_blocks.md`.
 
 ## Broadside IDs
 

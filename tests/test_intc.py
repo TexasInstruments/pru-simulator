@@ -523,6 +523,23 @@ def test_iep_tick_path_compare_raises_event_7(sim):
     assert r31(sim) & (1 << 30)
 
 
+def test_iep_compare_interrupt_survives_pwm_status_auto_clear(sim):
+    arm(sim, event=7, host=0)
+    w32(sim, 0x00026040, 1 << 16)                    # ICSSG_SA_MX.PWM_EFC_EN
+    w32(sim, IEP + 0x78, 3)                         # CMP0 active threshold
+    w32(sim, IEP + 0x70, 1 << 1)                    # CMP0 enabled
+    w32(sim, IEP + 0x00, 0x111)                     # CNT_ENABLE, DEFAULT_INC 1
+    sim.iep.tick()
+    sim.iep.tick()
+    assert r31(sim) & (1 << 30) == 0
+    sim.iep.tick()
+    assert sim.iep.cmp_status & 1
+    assert r31(sim) & (1 << 30)
+    sim.iep.tick()
+    assert sim.iep.cmp_status & 1 == 0
+    assert r31(sim) & (1 << 30)                     # INTC latches independently
+
+
 def test_intc_byte_and_halfword_writes_keep_other_bytes(sim):
     w32(sim, INTC + 0x400, 0x04030201)               # CH_MAP_REG0, four 5-bit fields
     sim.memory.write(INTC + 0x401, bytes([0x07]))    # sb to byte 1 only
