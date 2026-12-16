@@ -14,7 +14,7 @@ class DeviceCapabilities:
     broadside_ids: frozenset[int]
     rtu: bool
     tx_pru: bool
-    icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
     # ICSSM hardware queue manager in MII_RT G_CFG (perif/icssm_queue_manager.py);
     # AM261x/AM263x only (silicon-verified, not documented in SPRUJB6).
     icssm_queue_manager: bool = False
