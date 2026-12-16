@@ -113,6 +113,30 @@ def test_step_budget_is_a_failing_condition(tmp_path):
     assert payload["state"]["steps"] == 3
 
 
+@pytest.mark.parametrize("core", ["rtu0", "rtu1"])
+def test_cycle_budget_uses_the_rtu_cycle_read_cost(tmp_path, core):
+    # An RTU read of its own CYCLE register takes 4 cycles, HALT takes 1.
+    source = tmp_path / "rtu_cycle.asm"
+    source.write_text("lbco &r2, c11, 12, 4\nhalt\n", encoding="utf-8")
+    arguments = ("--assembly", source, "--core", core,
+                 "--config", ROOT / "config" / "memory_am243x.cfg")
+
+    result, payload = invoke(*arguments, "--max-cycles", 5)
+
+    assert result.returncode == 0
+    assert payload["reason"] == "halted"
+    assert payload["state"]["cycles"] == 5
+
+    # One cycle short of the read: the refusal reports the cost execution charges.
+    result, payload = invoke(*arguments, "--max-cycles", 3)
+
+    assert result.returncode == 3
+    assert payload["reason"] == "cycle_budget_pre_instruction_refusal"
+    assert payload["budget_refusal"]["next_instruction_cycles"] == {
+        "maximum": 4, "minimum": 4,
+    }
+
+
 def test_cycle_budget_is_hard_even_when_condition_is_unmet(tmp_path):
     source = tmp_path / "loop.asm"
     source.write_text("loop: qba loop\n", encoding="utf-8")
