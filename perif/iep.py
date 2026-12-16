@@ -103,8 +103,9 @@ cycle"). Every compare hit is also delivered to listeners registered with
 `add_compare_listener()`, so a consumer such as a PWM state machine still sees
 hits that the status auto-clear has already removed.
 
-Not modelled: slow compensation,
-sync/EHRPWM counter reset, interrupt routing, and the pin/event routing that
+The global capture/compare event (INTC system event 7) is published.
+Not modelled: slow compensation, sync/EHRPWM counter reset, per-compare
+event routing, and the pin/event routing that
 decides WHICH external signal drives capture event n - here the event is raised
 by the harness or by another model calling `capture_event()`. Reads of
 unimplemented offsets return zero and writes are ignored, so firmware touching
@@ -142,6 +143,9 @@ SA_MX_WRITABLE = 0x00010FFF
 # (ICSSG0 IEP0) 0x550 and on LP-AM261 (ICSS-M0 IEP0) 0x551, i.e. CNT_ENABLE set.
 GLOBAL_CFG_RESET = 0x550
 GLOBAL_CFG_RESET_AM261X = 0x551
+
+# SPRUIM2J Table 6-113 / SPRUJB6B Table 7-67: pr<n>_iep_tim_cap_cmp_pend.
+EVENT_CAP_CMP = 7
 
 NUM_COMPARE = 16
 # CMP0..CMP7 are contiguous from 0x78; RXIPG0/1 occupy 0xB8/0xBC; CMP8..CMP15
@@ -248,6 +252,11 @@ class IepTimer:
         self._clock_ticks = 0
         self._pending_cmp0_reset = False
         self._counter_reset = False
+        # INTC publisher: callable(event) raised on a compare hit or capture
+        # (SPRUIM2J 6.4.13 "one global event output for interrupt generation
+        # triggered by any compare event"; Table 6-113 event 7,
+        # pr<n>_iep_tim_cap_cmp_pend). None until a Simulator wires an INTC.
+        self.event_sink = None
         self.reset()
 
     def reset(self) -> None:
@@ -496,6 +505,7 @@ class IepTimer:
         self._compare_listeners.remove(listener)
 
     def _emit_compare_event(self, index: int) -> None:
+        self._publish_event()
         if self._compare_listeners:
             event = CompareEvent(index, self.count, self._clock_ticks)
             for listener in list(self._compare_listeners):
@@ -557,6 +567,7 @@ class IepTimer:
                     distance = hit_distance(start, self.compare[j])
                     if distance is not None and distance <= length:
                         self.cmp_status |= 1 << j
+                        self._publish_event()
 
         record_hits(self.count, ticks)
         self.count = (self.count + ticks * increment) & _MASK64
@@ -683,6 +694,11 @@ class IepTimer:
     def cap_valid(self, n: int) -> bool:
         return bool(self.cap_status & (1 << n))
 
+    def _publish_event(self) -> None:
+        """Pulse INTC system event 7 (IEP0 capture/compare pending)."""
+        if self.event_sink is not None:
+            self.event_sink(EVENT_CAP_CMP)
+
     # -- capture ---------------------------------------------------------
     def capture_event(self, n: int) -> bool:
         """Latch the current counter into capture slot *n*.
@@ -699,6 +715,7 @@ class IepTimer:
             return False
         self.capture[n] = self.count
         self.cap_status |= 1 << n
+        self._publish_event()
         return True
 
     # -- timeline --------------------------------------------------------
@@ -715,6 +732,7 @@ class IepTimer:
         for j in range(NUM_COMPARE):
             if self.cmp_enabled(j) and self.count == self.compare[j]:
                 self.cmp_status |= 1 << j
+                self._publish_event()
 
     # -- register access -------------------------------------------------
     def read32(self, offset: int) -> int:

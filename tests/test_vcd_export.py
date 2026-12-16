@@ -104,3 +104,19 @@ def test_pru_vcd_export_zero_step_budget_is_incomplete_and_deterministic(tmp_pat
 
     assert second_path.read_bytes() == first_bytes
     assert second["sha256"] == first["sha256"]
+
+
+@pytest.mark.parametrize("wakeup_en", [0, 1 << 30])
+def test_pru_vcd_export_is_complete_when_slp_is_the_last_instruction(tmp_path, wakeup_en):
+    mcp = PRUSimulatorMCP(config_path="nonexistent.cfg")
+    assert mcp.pru_load(source="ldi r30, 1\nslp 0")["success"]
+    mcp.sim.cores["pru0"].wakeup_en = wakeup_en
+
+    result = mcp.pru_vcd_export(path=str(tmp_path / "slp.vcd"), pins="0")
+
+    assert result["steps_executed"] == 2
+    assert result["transition_count"] == 1
+    assert result["stop_reason"] == "end_of_program"
+    assert result["complete"] is True
+    assert result["success"] is True
+    assert result["halted"] is False
