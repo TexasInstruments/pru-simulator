@@ -18,6 +18,7 @@ from perif.pwm import IcssgPwm
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
+from mem.core_sync import CoreSyncRegisterRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
@@ -344,6 +345,13 @@ class Simulator:
         )
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
+        # ICSS CFG CORE_SYNC_REG. Regions with sync_* timing in the config
+        # switch read timing on it; see mem/core_sync.py.
+        self.core_sync = CoreSyncRegisterRegion()
+        self.memory.add_region(self.core_sync)
+        for region in self.memory.regions:
+            if region.sync_read_latency is not None:
+                region.core_sync = self.core_sync
         if self.capabilities.icssg_pwm:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
             self.pwm = IcssgPwm(self.iep)
@@ -410,8 +418,16 @@ class Simulator:
                     line_cross_fit=int(cfg[section].get("line_cross_fit", "0")),
                     line_readers=self._parse_line_readers(
                         section, cfg[section].get("line_readers", "")),
+                    sync_read_latency=self._optional_int(cfg[section], "sync_read_latency"),
+                    sync_per_word_latency=self._optional_int(
+                        cfg[section], "sync_per_word_latency"),
                 ))
         return bus
+
+    @staticmethod
+    def _optional_int(section, key: str) -> int | None:
+        text = section.get(key)
+        return None if text is None else int(text, 0)
 
     @staticmethod
     def _parse_line_readers(section: str, text: str) -> tuple[str, ...]:
@@ -826,6 +842,7 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
+        self.core_sync.reset()
         if hasattr(self, "pwm"):
             self.pwm.reset()
         for core in self.cores.values():

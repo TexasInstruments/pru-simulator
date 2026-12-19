@@ -1,5 +1,10 @@
 # Changelog
 
+**Unreleased**
+
+- **CORE_SYNC MSRAM fast path (AM261x)** - ICSS CFG `CORE_SYNC_REG` (`0x0002603C`, bit 0) is now a register on every target. A memory section with `sync_read_latency` and `sync_per_word_latency` switches to that read timing while firmware has the bit set. `config/memory_am261x_200mhz.cfg` sets them for MSRAM from LP-AM261 silicon: LBBO drops from 12 + 10 to 13 + 1 cycles per word (64 B: 172 to 29 cycles). Clearing the bit after setting it hung the PRU on silicon until a power cycle; the simulator faults the next MSRAM read instead, until `hard_reset()`.
+- **AM261x SYS_CLK preset notes** - `config/memory_am261x_200mhz.cfg` keeps 200 MHz for the PRU core and the IEP, SYS_CLK on a 400 MHz-grade part. Its comments now record that the cycle counts were measured on a 500 MHz-grade LP-AM261, where SYS_CLK is 250 MHz, and how to model that board.
+
 **v0.4.0**
 
 - **Linked browser tabs** — open the same dashboard URL on multiple screens. Code, registers, signals, devices, memory and execution status come from one simulator. The execution-core list and Run/Stop are shared. Each view keeps its own page, inspected core and layout; resetting a layout does not change the execution cores. Opening another tab does not start another run.
