@@ -2,8 +2,9 @@
 
 * LP-AM261 (ICSSM) at the SDK's 225 MHz ICSSM clock: 12 + 9 cycles per 32-bit word
   (21 / 48 / 84 / 156 cycles for 4 / 16 / 32 / 64 B).
-* LP-AM261 (ICSSM) with ICSSM clock and SYS_CLK at 200 MHz: 12 + 10 per word
-  (22 / 52 / 92 / 172 cycles for 4 / 16 / 32 / 64 B).
+* LP-AM261 (ICSSM) with the ICSSM clock on SYS_CLK (200 MHz preset; measured on the
+  500 MHz-grade board at 250 MHz): 12 + 10 per word (22 / 52 / 92 / 172 cycles for 4 / 16 / 32 / 64 B). The CORE_SYNC fast
+  path of the same preset is covered in tests/test_core_sync.py.
 * LP-AM243 (ICSSG): 21 cycles for the first word, +1 per extra word (21 / 24 / 28 / 36
   cycles for 4 / 16 / 32 / 64 B).
 
@@ -18,7 +19,7 @@ from simulator import Simulator
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AM261X_CFG = os.path.join(REPO_ROOT, "config", "memory_am261x.cfg")            # 225 MHz
-AM261X_200_CFG = os.path.join(REPO_ROOT, "config", "memory_am261x_200mhz.cfg")  # 200 MHz
+AM261X_200_CFG = os.path.join(REPO_ROOT, "config", "memory_am261x_200mhz.cfg")  # SYS_CLK
 AM243X_CFG = os.path.join(REPO_ROOT, "config", "memory_am243x.cfg")
 
 MSRAM_BASE = 0x70170000
@@ -42,7 +43,7 @@ def test_msram_lbbo_matches_silicon(nbytes, cycles):
 
 
 @pytest.mark.parametrize("nbytes,cycles", [(4, 22), (16, 52), (32, 92), (64, 172)])
-def test_msram_lbbo_matches_silicon_200mhz(nbytes, cycles):
+def test_msram_lbbo_matches_silicon_sys_clk(nbytes, cycles):
     assert _lbbo_cycles(AM261X_200_CFG, MSRAM_BASE, nbytes) == cycles
 
 
@@ -89,7 +90,11 @@ def test_am261x_preset_starts_at_its_configured_clock(cfg, mhz):
     assert sim.iep.core_time_ns("pru0", int(mhz)) == 1000
 
 
-def test_am261x_200mhz_preset_states_its_clock_explicitly():
+@pytest.mark.parametrize("cfg,pru", [(AM261X_CFG, "225"), (AM261X_200_CFG, "200")])
+def test_am261x_presets_state_their_core_clock_explicitly(cfg, pru):
     # Guards against the key being dropped and the loader's 200 MHz fallback masking it.
-    with open(AM261X_200_CFG, encoding="utf-8") as f:
-        assert any(line.strip() == "pru_clock_mhz = 200" for line in f)
+    # The IEP clock is deliberately left at the 200 MHz default (SYS_CLK, 400 MHz grade).
+    with open(cfg, encoding="utf-8") as f:
+        lines = {line.strip() for line in f}
+    assert f"pru_clock_mhz = {pru}" in lines
+    assert not any(line.startswith("iep_clock_mhz") for line in lines)

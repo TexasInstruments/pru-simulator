@@ -243,3 +243,25 @@ def test_cycle_budget_counts_the_msram_line_crossing_cost(tmp_path, budget):
     result, payload = invoke("--assembly", source, "--core", "pru0",
                              "--config", config, "--max-cycles", 38)
     assert payload["state"]["cycles"] == 38
+
+
+def test_core_sync_desync_read_is_a_core_fault_not_a_runner_crash(tmp_path):
+    """Review of 6b21422: after CORE_SYNC_REG bit 0 is cleared once set, the
+    next PRU MSRAM read faults in the core. The runner's cycle-bound helper
+    must not raise on it; the core halts on the fault."""
+    source = tmp_path / "desync.asm"
+    source.write_text(
+        "ldi32 r1, 0x0002603C\nldi r3, 1\nsbbo &r3, r1, 0, 4\n"
+        "ldi r3, 0\nsbbo &r3, r1, 0, 4\n"
+        "ldi32 r1, 0x70170000\nlbbo &r2, r1, 0, 4\nhalt\n",
+        encoding="utf-8",
+    )
+    config = ROOT / "config" / "memory_am261x_200mhz.cfg"
+
+    result, payload = invoke("--assembly", source, "--core", "pru0",
+                             "--config", config, "--max-cycles", 100)
+
+    assert result.returncode == 0
+    assert payload["state"]["halted"] is True
+    assert payload["state"]["pc"] == 8          # stopped at the faulting lbbo
+    assert payload["state"]["registers"][2] == "0x00000000"
