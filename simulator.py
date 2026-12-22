@@ -153,7 +153,8 @@ class PruControlRegion(MemoryRegion):
     _OFFSET_BYTES = 8
 
     def __init__(self, core: PRUCore, backing: MemoryRegion, read_latency: int,
-                 clear_on_write: bool = False, rtu_cycle_read: bool = False):
+                 clear_on_write: bool = False, self_read_latency: int | None = None,
+                 self_write_latency: int | None = None):
         super().__init__(backing.name, backing.base_addr, backing.size,
                          read_latency, backing.write_latency, backing.jitter,
                          backing.misaligned_write_penalty, backing.per_word_latency,
@@ -162,7 +163,11 @@ class PruControlRegion(MemoryRegion):
                          line_readers=backing.line_readers)
         self._core = core
         self._clear_on_write = clear_on_write
-        self._rtu_cycle_read = rtu_cycle_read
+        # RTU_PRU self-access costs (measured on LP-AM243, PR #84): when set,
+        # a core reading or storing to its own CTRL window pays these latencies
+        # instead of the window's, for every register. None keeps the window's.
+        self._self_read_latency = self_read_latency
+        self._self_write_latency = self_write_latency
         # Keep ordinary CTRL storage in the standard snapshot/restore buffer.
         self._data = backing._data
         self._data.extend(bytes(self._OFFSET_BYTES))
@@ -182,14 +187,19 @@ class PruControlRegion(MemoryRegion):
         # Overridden here, not in calc_read_stalls, so that execution and the
         # headless runner's cycle-budget check charge the same cost.
         stalls = super().deterministic_read_stalls(addr, length, requester=requester)
-        # LP-AM243 ICSSG0 RTU_PRU0 CYCLE reads cost four cycles versus six
-        # for PRU CYCLE reads. RTU_PRU1 is assumed to share that timing.
-        # This applies only to a self-read of CYCLE, not the rest of CTRL.
-        cycle_addr = self.base_addr + self._CYCLE
-        if (self._rtu_cycle_read and requester is not None
-                and requester.upper() == self._core.name
-                and addr < cycle_addr + 4 and addr + length > cycle_addr):
-            return stalls - 2
+        # Self-read of the core's own CTRL window (any register, one latency
+        # per access whatever its length): the RTU_PRU is faster than the PRU.
+        if (self._self_read_latency is not None and requester is not None
+                and requester.upper() == self._core.name):
+            return stalls - (self.read_latency - self._self_read_latency)
+        return stalls
+
+    def calc_write_stalls(self, addr: int, length: int) -> int:
+        stalls = super().calc_write_stalls(addr, length)
+        # _store_active is set only while the owning core itself is storing.
+        if (self._self_write_latency is not None
+                and getattr(self._core, "_store_active", False)):
+            return stalls - self.write_latency + self._self_write_latency
         return stalls
 
     def read(self, addr: int, length: int) -> bytes:
@@ -271,10 +281,21 @@ class ConstantTableRegisterRegion(MemoryRegion):
     """
 
     def __init__(self, name: str, ctrl_base: int, table: ConstantTable,
-                 read_latency: int):
+                 read_latency: int, owner: str | None = None,
+                 self_read_latency: int | None = None):
         super().__init__(name, ctrl_base + CTRL_REG_OFFSET, 4 * CTRL_REG_COUNT,
                          read_latency, 1, 0)
         self._table = table
+        self._owner = owner
+        self._self_read_latency = self_read_latency
+
+    def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        stalls = super().deterministic_read_stalls(addr, length, requester=requester)
+        # Same self-read cost as the owner's CTRL window (RTU_PRU).
+        if (self._self_read_latency is not None and requester is not None
+                and requester.upper() == (self._owner or "").upper()):
+            return stalls - (self.read_latency - self._self_read_latency)
+        return stalls
 
     def read(self, addr: int, length: int) -> bytes:
         self._check_bounds(addr, length)
@@ -388,13 +409,17 @@ class Simulator:
             explicit = declared and backing.name in self._explicit_read_latency
             latency = backing.read_latency if explicit else int(
                 dev.get("pru_ctrl_read_latency", 2 if declared else backing.read_latency))
+            rtu_self = name in ("rtu0", "rtu1") and not explicit
+            rtu_read = (int(dev["rtu_ctrl_read_latency"])
+                        if "rtu_ctrl_read_latency" in dev else None)
+            rtu_write = (int(dev["rtu_ctrl_write_latency"])
+                         if "rtu_ctrl_write_latency" in dev else None)
             if name in self.cores:
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
                     clear_on_write=target.lower() in ("am243x", "am64x"),
-                    rtu_cycle_read=(name in ("rtu0", "rtu1")
-                                    and target.lower() in ("am243x", "am64x")
-                                    and not explicit and latency == 5))
+                    self_read_latency=rtu_read if rtu_self else None,
+                    self_write_latency=rtu_write if rtu_self else None)
                 self.memory.add_region(self._ctrl_regions[name])
             else:
                 # TX_PRU cores are not simulated: plain storage, CYCLE does not count.
@@ -411,7 +436,8 @@ class Simulator:
         for name, base in ctrl_bases.items():
             self.memory.add_region(ConstantTableRegisterRegion(
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table,
-                self._ctrl_regions[name].read_latency))
+                self._ctrl_regions[name].read_latency, name.upper(),
+                self._ctrl_regions[name]._self_read_latency))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
