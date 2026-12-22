@@ -17,6 +17,7 @@ from core.device_capabilities import get_device_capabilities
 from mem.icssm_absent import (
     ICSSG_ONLY_BLOCKS, IcssgOnlyBlockRegion, icssg_only_regions,
     MODES as _ICSSG_ONLY_MODES, READ_ZERO)
+from perif.pwm import IcssgPwm
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
@@ -178,11 +179,15 @@ class PruControlRegion(MemoryRegion):
     _OFFSET_BYTES = 24
 
     def __init__(self, core: PRUCore, backing: MemoryRegion, read_latency: int,
-                 clear_on_write: bool = False, rtu_cycle_read: bool = False,
+                 clear_on_write: bool = False, self_read_latency: int | None = None,
+                 self_write_latency: int | None = None,
                  effect_after_first_cycle: bool = False, cores=None):
         super().__init__(backing.name, backing.base_addr, backing.size,
                          read_latency, backing.write_latency, backing.jitter,
                          backing.misaligned_write_penalty, backing.per_word_latency,
+                         line_bytes=backing.line_bytes,
+                         line_cross_fit=backing.line_cross_fit,
+                         line_readers=backing.line_readers,
                          write_per_word_latency=backing.write_per_word_latency)
         self._core = core
         # Every simulated core, to tell a core's own access from one by
@@ -191,7 +196,11 @@ class PruControlRegion(MemoryRegion):
         self._cores = tuple(cores) if cores is not None else (core,)
         self._clear_on_write = clear_on_write
         self._effect_after_first_cycle = effect_after_first_cycle
-        self._rtu_cycle_read = rtu_cycle_read
+        # RTU_PRU self-access costs (measured on LP-AM243, PR #84): when set,
+        # a core reading or storing to its own CTRL window pays these latencies
+        # instead of the window's, for every register. None keeps the window's.
+        self._self_read_latency = self_read_latency
+        self._self_write_latency = self_write_latency
         # Keep ordinary CTRL storage in the standard snapshot/restore buffer.
         self._data = backing._data
         self._data.extend(bytes(self._OFFSET_BYTES))
@@ -231,14 +240,18 @@ class PruControlRegion(MemoryRegion):
         # Overridden here, not in calc_read_stalls, so that execution and the
         # headless runner's cycle-budget check charge the same cost.
         stalls = super().deterministic_read_stalls(addr, length, requester=requester)
-        # LP-AM243 ICSSG0 RTU_PRU0 CYCLE reads cost four cycles versus six
-        # for PRU CYCLE reads. RTU_PRU1 is assumed to share that timing.
-        # This applies only to a self-read of CYCLE, not the rest of CTRL.
-        cycle_addr = self.base_addr + self._CYCLE
-        if (self._rtu_cycle_read and requester is not None
-                and requester.upper() == self._core.name
-                and addr < cycle_addr + 4 and addr + length > cycle_addr):
-            return stalls - 2
+        # Self-read of the core's own CTRL window (any register): the first
+        # word is faster on the RTU_PRU; later words of a burst are not.
+        if (self._self_read_latency is not None and requester is not None
+                and requester.upper() == self._core.name):
+            return stalls - (self.read_latency - self._self_read_latency)
+        return stalls
+
+    def calc_write_stalls(self, addr: int, length: int) -> int:
+        stalls = super().calc_write_stalls(addr, length)
+        if (self._self_write_latency is not None
+                and self._own_access("_store_active")):
+            return stalls - self.write_latency + self._self_write_latency
         return stalls
 
     def read(self, addr: int, length: int) -> bytes:
@@ -319,6 +332,20 @@ class IepSaMxRegisterRegion(MemoryRegion):
         self._iep.write_sa_mx(int.from_bytes(value, "little"))
 
 
+class PwmRegisterRegion(MemoryRegion):
+    """ICSSG PWM configuration and state words at CFG + 0x130."""
+    BASE_ADDR = 0x00026130
+    def __init__(self, pwm: IcssgPwm):
+        super().__init__("ICSS_PWM", self.BASE_ADDR, 0x40, 2, 1, 0)
+        self._pwm = pwm
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        return self._pwm.read(addr - self.base_addr + 0x130, length)
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        self._pwm.write(addr - self.base_addr + 0x130, data)
+
+
 class ConstantTableRegisterRegion(MemoryRegion):
     """CTBIR0, CTBIR1, CTPPR0, CTPPR1 of one core's CTRL block (+0x20..+0x2F).
 
@@ -328,12 +355,23 @@ class ConstantTableRegisterRegion(MemoryRegion):
 
     def __init__(self, name: str, ctrl_base: int, table: ConstantTable,
                  read_latency: int, write_latency: int = 1,
-                 per_word_latency: int = 1, write_per_word_latency: int = 1):
+                 per_word_latency: int = 1, write_per_word_latency: int = 1,
+                 owner: str | None = None, self_read_latency: int | None = None):
         super().__init__(name, ctrl_base + CTRL_REG_OFFSET, 4 * CTRL_REG_COUNT,
                          read_latency, write_latency, 0,
                          per_word_latency=per_word_latency,
                          write_per_word_latency=write_per_word_latency)
         self._table = table
+        self._owner = owner
+        self._self_read_latency = self_read_latency
+
+    def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        stalls = super().deterministic_read_stalls(addr, length, requester=requester)
+        # Same self-read cost as the owner's CTRL window (RTU_PRU).
+        if (self._self_read_latency is not None and requester is not None
+                and requester.upper() == (self._owner or "").upper()):
+            return stalls - (self.read_latency - self._self_read_latency)
+        return stalls
 
     def read(self, addr: int, length: int) -> bytes:
         self._check_bounds(addr, length)
@@ -387,6 +425,7 @@ class Simulator:
                           vbus_memory=self.vbus_memory, target=target)
             for name in core_names
         }
+
         # The ICSSG-only blocks are absent on ICSS-M; silicon reads them as 0
         # (see mem/icssm_absent.py).  ``strict`` makes an access raise instead.
         icssg_only = dev.get("icssg_only_blocks", READ_ZERO).split("#", 1)[0].strip().lower()
@@ -436,7 +475,8 @@ class Simulator:
         # The CTRL cycle keys are checked once here, even if every window
         # declares its own value and none of them is used.
         for key in ("pru_ctrl_read_latency", "pru_ctrl_write_latency",
-                    "pru_ctrl_per_word_latency"):
+                    "pru_ctrl_per_word_latency", "rtu_ctrl_read_latency",
+                    "rtu_ctrl_write_latency"):
             if key in dev:
                 _cycles(dev, key, "device")
         for name, base in ctrl_windows:
@@ -477,16 +517,20 @@ class Simulator:
                     backing.per_word_latency = per_word
                 if not explicit_write_per_word:
                     backing.write_per_word_latency = per_word
+            rtu_self = name in ("rtu0", "rtu1") and not explicit
+            rtu_read = (_cycles(dev, "rtu_ctrl_read_latency", "device")
+                        if "rtu_ctrl_read_latency" in dev else None)
+            rtu_write = (_cycles(dev, "rtu_ctrl_write_latency", "device")
+                         if "rtu_ctrl_write_latency" in dev else None)
             if name in self.cores:
                 # COUNTER_ENABLE gating applies on every target (measured on
                 # AM62x only); clear-on-write and the deferral are per target.
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
                     clear_on_write=target.lower() in ("am243x", "am64x", "am62x"),
+                    self_read_latency=rtu_read if rtu_self else None,
+                    self_write_latency=rtu_write if rtu_self else None,
                     effect_after_first_cycle=target.lower() in ("am243x", "am64x", "am62x"),
-                    rtu_cycle_read=(name in ("rtu0", "rtu1")
-                                    and target.lower() in ("am243x", "am64x")
-                                    and not explicit and latency == 5),
                     cores=self.cores.values())
                 self.memory.add_region(self._ctrl_regions[name])
             else:
@@ -509,7 +553,8 @@ class Simulator:
             self.memory.add_region(ConstantTableRegisterRegion(
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table,
                 ctrl.read_latency, ctrl.write_latency,
-                ctrl.per_word_latency, ctrl.write_per_word_latency))
+                ctrl.per_word_latency, ctrl.write_per_word_latency,
+                owner=name.upper(), self_read_latency=ctrl._self_read_latency))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
@@ -579,8 +624,10 @@ class Simulator:
         )
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
-        if target.lower() in ("am243x", "am64x"):
+        if self.capabilities.icssg_pwm:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
+            self.pwm = IcssgPwm(self.iep)
+            self.memory.add_region(PwmRegisterRegion(self.pwm))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
@@ -884,11 +931,24 @@ class Simulator:
             "gpo_pins": pru.io_port.get_gpo_pins(),
             "gpi_pins": pru.io_port.get_gpi_pins(),
             "gpo_drive_mask": pru.io_port.gpo_drive_mask,
+            # Dedicated PWM pads are distinct from GPIO/R31.  None is the
+            # TRM's Z state, intentionally not coerced into an input level.
+            "pwm_pins": list(self.pwm.levels) if hasattr(self, "pwm") else [],
         }
 
     def set_input(self, core: str, pin: int, value: bool) -> None:
         """Set a single GPI pin on *core*'s I/O port."""
         self._get_core(core).io_port.set_gpi_pin(pin, value)
+
+    def set_pwm_trip_input(self, setno: int, source: int, value: bool) -> None:
+        """Drive a PWM trip source pin (TRIP_VEC encoding 0..8; 5 = PWMn_TZ_IN).
+
+        ICSSG targets only.  This is the external-pad stimulus; it is not a GPI
+        pin and never appears in R31.
+        """
+        if not hasattr(self, "pwm"):
+            raise ValueError("this device has no ICSSG PWM module")
+        self.pwm.set_trip_input(setno, source, value)
 
     def set_gpio_drive_mask(self, core: str, mask: int) -> None:
         """Set the GPIO output-enable bits for one core without changing R30."""
@@ -1059,6 +1119,8 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
+        if hasattr(self, "pwm"):
+            self.pwm.reset()
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
