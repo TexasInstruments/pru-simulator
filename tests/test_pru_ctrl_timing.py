@@ -379,3 +379,25 @@ def test_pru_reading_the_rtu_window_keeps_the_window_cost():
     assert sim.load("pru0", "ldi32 r1, 0x23000\nlbbo &r2, r1, 0, 4\nhalt") == []
     sim.step("pru0", 3)
     assert sim.cores["pru0"].counters.cycles == 2 + 6
+
+
+# LP-AM243 RTU_PRU0 self-loads of 4 to 32 B from CTRL + 0, K = 1/4/8 between two
+# CYCLE reads: 4 cycles for the first word plus 2 for each further word.
+@pytest.mark.parametrize("cfg", ["config/memory_am243x.cfg", "config/memory_am64x.cfg"])
+@pytest.mark.parametrize("length,board", [
+    (4, [8, 20, 36]), (8, [10, 28, 52]), (16, [14, 44, 84]),
+    (24, [18, 60, 116]), (32, [22, 76, 148])])
+def test_rtu_self_burst_costs_four_plus_two_per_further_word(cfg, length, board):
+    assert [_rtu_ctrl_delta("rtu0", f"lbco &r4, c11, 0, {length}", k, cfg=cfg)
+            for k in (1, 4, 8)] == board
+
+
+@pytest.mark.parametrize("key", ["rtu_ctrl_read_latency", "rtu_ctrl_write_latency"])
+def test_negative_rtu_ctrl_key_is_refused(tmp_path, key):
+    text = (ROOT / "config" / "memory_am243x.cfg").read_text(encoding="utf-8")
+    text = "\n".join(f"{key} = -1" if line.startswith(key) else line
+                     for line in text.splitlines())
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        Simulator(str(cfg))
