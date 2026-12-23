@@ -401,3 +401,43 @@ def test_negative_rtu_ctrl_key_is_refused(tmp_path, key):
     cfg.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError):
         Simulator(str(cfg))
+
+
+@pytest.mark.parametrize("core", ["rtu0", "rtu1"])
+@pytest.mark.parametrize("reg", [32, 36, 40, 44])
+def test_rtu_self_store_to_the_constant_table_registers_costs_three_cycles(core, reg):
+    # CTBIR/CTPPR are a separate region laid over the CTRL window; a store there
+    # is priced like one to the rest of the window (assumed, not measured).
+    deltas = [_rtu_ctrl_delta(core, f"sbco &r18, c11, {reg}, 4", k) for k in (1, 2, 3)]
+    assert deltas == [7, 10, 13]
+
+
+def _am243x_with_rtu_window(tmp_path, *latencies):
+    text = (ROOT / "config" / "memory_am243x.cfg").read_text(encoding="utf-8")
+    text += "\n[RTU0_WINDOW]\nbase = 0x00023000\nsize = 0x30\n" + "\n".join(latencies) + "\n"
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text, encoding="utf-8")
+    return cfg
+
+
+def test_window_read_latency_does_not_disable_the_rtu_store_key(tmp_path):
+    cfg = _am243x_with_rtu_window(tmp_path, "read_latency = 9")
+    ctrl = Simulator(str(cfg))._ctrl_regions["rtu0"]
+    assert ctrl.deterministic_read_stalls(0x23000, 4, requester="RTU0") == 9
+    assert ctrl.calc_write_stalls(0x23000, 4, requester="RTU0") == 2
+
+
+def test_window_write_latency_overrides_only_the_rtu_store_key(tmp_path):
+    cfg = _am243x_with_rtu_window(tmp_path, "write_latency = 7")
+    ctrl = Simulator(str(cfg))._ctrl_regions["rtu0"]
+    assert ctrl.deterministic_read_stalls(0x23000, 4, requester="RTU0") == 3
+    assert ctrl.calc_write_stalls(0x23000, 4, requester="RTU0") == 7
+
+
+def test_another_core_or_the_host_storing_to_the_rtu_window_pays_the_window_cost():
+    sim = Simulator(str(ROOT / "config" / "memory_am243x.cfg"))
+    for addr in (0x23008, 0x23020):
+        region = sim.memory._find_region(addr)
+        assert region.calc_write_stalls(addr, 4, requester="RTU0") == 2
+        assert region.calc_write_stalls(addr, 4, requester="PRU0") == region.write_latency == 1
+        assert region.calc_write_stalls(addr, 4) == 1

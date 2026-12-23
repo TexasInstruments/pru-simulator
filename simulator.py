@@ -247,10 +247,12 @@ class PruControlRegion(MemoryRegion):
             return stalls - (self.read_latency - self._self_read_latency)
         return stalls
 
-    def calc_write_stalls(self, addr: int, length: int) -> int:
-        stalls = super().calc_write_stalls(addr, length)
-        if (self._self_write_latency is not None
-                and self._own_access("_store_active")):
+    def calc_write_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        # Keyed on the requester, not on _store_active, so that the headless
+        # runner's budget check prices a store before it executes.
+        stalls = super().calc_write_stalls(addr, length, requester=requester)
+        if (self._self_write_latency is not None and requester is not None
+                and requester.upper() == self._core.name):
             return stalls - self.write_latency + self._self_write_latency
         return stalls
 
@@ -356,7 +358,8 @@ class ConstantTableRegisterRegion(MemoryRegion):
     def __init__(self, name: str, ctrl_base: int, table: ConstantTable,
                  read_latency: int, write_latency: int = 1,
                  per_word_latency: int = 1, write_per_word_latency: int = 1,
-                 owner: str | None = None, self_read_latency: int | None = None):
+                 owner: str | None = None, self_read_latency: int | None = None,
+                 self_write_latency: int | None = None):
         super().__init__(name, ctrl_base + CTRL_REG_OFFSET, 4 * CTRL_REG_COUNT,
                          read_latency, write_latency, 0,
                          per_word_latency=per_word_latency,
@@ -364,6 +367,7 @@ class ConstantTableRegisterRegion(MemoryRegion):
         self._table = table
         self._owner = owner
         self._self_read_latency = self_read_latency
+        self._self_write_latency = self_write_latency
 
     def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
         stalls = super().deterministic_read_stalls(addr, length, requester=requester)
@@ -371,6 +375,15 @@ class ConstantTableRegisterRegion(MemoryRegion):
         if (self._self_read_latency is not None and requester is not None
                 and requester.upper() == (self._owner or "").upper()):
             return stalls - (self.read_latency - self._self_read_latency)
+        return stalls
+
+    def calc_write_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        stalls = super().calc_write_stalls(addr, length, requester=requester)
+        # Same self-store cost as the owner's CTRL window. The board runs stored
+        # to CTRL and WAKEUP_EN only; CTBIR/CTPPR are assumed to cost the same.
+        if (self._self_write_latency is not None and requester is not None
+                and requester.upper() == (self._owner or "").upper()):
+            return stalls - self.write_latency + self._self_write_latency
         return stalls
 
     def read(self, addr: int, length: int) -> bytes:
@@ -517,7 +530,10 @@ class Simulator:
                     backing.per_word_latency = per_word
                 if not explicit_write_per_word:
                     backing.write_per_word_latency = per_word
-            rtu_self = name in ("rtu0", "rtu1") and not explicit
+            # The read and store keys are independent: a window's own
+            # read_latency overrides only the read key, its own write_latency
+            # only the store key.
+            rtu = name in ("rtu0", "rtu1")
             rtu_read = (_cycles(dev, "rtu_ctrl_read_latency", "device")
                         if "rtu_ctrl_read_latency" in dev else None)
             rtu_write = (_cycles(dev, "rtu_ctrl_write_latency", "device")
@@ -528,8 +544,8 @@ class Simulator:
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
                     clear_on_write=target.lower() in ("am243x", "am64x", "am62x"),
-                    self_read_latency=rtu_read if rtu_self else None,
-                    self_write_latency=rtu_write if rtu_self else None,
+                    self_read_latency=rtu_read if rtu and not explicit else None,
+                    self_write_latency=rtu_write if rtu and not explicit_write else None,
                     effect_after_first_cycle=target.lower() in ("am243x", "am64x", "am62x"),
                     cores=self.cores.values())
                 self.memory.add_region(self._ctrl_regions[name])
@@ -554,7 +570,8 @@ class Simulator:
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table,
                 ctrl.read_latency, ctrl.write_latency,
                 ctrl.per_word_latency, ctrl.write_per_word_latency,
-                owner=name.upper(), self_read_latency=ctrl._self_read_latency))
+                owner=name.upper(), self_read_latency=ctrl._self_read_latency,
+                self_write_latency=ctrl._self_write_latency))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.

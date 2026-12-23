@@ -119,8 +119,11 @@ class MemoryRegion:
         stalls = self.deterministic_read_stalls(addr, length, requester=requester)
         return stalls + random.randint(0, self.jitter)
 
-    def calc_write_stalls(self, addr: int, length: int) -> int:
-        """Return the number of stall cycles for a write of *length* bytes at *addr*."""
+    def calc_write_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        """Return the number of stall cycles for a write of *length* bytes at *addr*.
+
+        *requester* names the issuing core, for regions whose cost depends on it.
+        """
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
         stalls = self.write_latency + max(words - 1, 0) * self.write_per_word_latency
