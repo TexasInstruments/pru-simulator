@@ -149,6 +149,8 @@ class DeviceBus:
         self.contentions: list[str] = []
         self.contention_records: list[dict] = []
         self._active_conflicts: dict[object, tuple] = {}
+        self._next_device_serial = 1
+        self._device_serials: dict[int, int] = {}
         self._last_drives: dict[int, tuple[int, int]] = {}
         self._device_ports: dict[int, str | None] = {}
         self._last_inputs: dict[int, int] = {}
@@ -175,6 +177,14 @@ class DeviceBus:
     def active(self) -> bool:
         """Whether this bus has work to do on a pin or cycle."""
         return bool(self.devices or self._wires)
+
+    def _alloc_device_serial(self) -> int:
+        serial = self._next_device_serial
+        self._next_device_serial += 1
+        return serial
+
+    def _device_serial(self, device: DeviceModel) -> int | None:
+        return self._device_serials.get(id(device))
 
     def register_port(self, name: str, port) -> None:
         """Register one PRU GPIO endpoint on this shared bus."""
@@ -261,7 +271,9 @@ class DeviceBus:
 
     def contentions_for_device(self, device: DeviceModel) -> list[dict]:
         """Return bus contention records involving this exact device instance."""
-        device_id = id(device)
+        device_id = self._device_serial(device)
+        if device_id is None:
+            return []
         return [
             {**record, "drivers": [dict(driver) for driver in record["drivers"]]}
             for record in self.contention_records
@@ -283,7 +295,8 @@ class DeviceBus:
             raise ValueError("A registered GPIO bus requires an attachment endpoint")
         if port is not None and port not in self._ports:
             raise KeyError(f"Unknown GPIO endpoint {port!r}")
-        key = id(device)
+        key = self._alloc_device_serial()
+        self._device_serials[id(device)] = key
         self.devices.append(device)
         self._device_ports[key] = port
         self._last_drives[key] = (0, 0)
@@ -297,14 +310,15 @@ class DeviceBus:
 
     def detach(self, device: DeviceModel, cycle: int | None = None) -> None:
         """Detach one model and immediately remove its previous pin drives."""
-        key = id(device)
         if device not in self.devices:
             self.release_core_outputs(device)
             return
+        key = self._device_serials.pop(id(device), None)
         self.devices.remove(device)
-        port = self._device_ports.pop(key, None)
-        self._last_drives.pop(key, None)
-        self._last_inputs.pop(key, None)
+        port = self._device_ports.pop(key, None) if key is not None else None
+        if key is not None:
+            self._last_drives.pop(key, None)
+            self._last_inputs.pop(key, None)
         if port is not None:
             self._index_device(device, port, add=False)
         if self._ports:
@@ -321,7 +335,8 @@ class DeviceBus:
         if port is None:
             removed = list(self.devices)
         else:
-            removed = [d for d in self.devices if self._device_ports.get(id(d)) == port]
+            removed = [d for d in self.devices
+                       if self._device_ports.get(self._device_serial(d)) == port]
         for device in removed:
             self.detach(device)
 
@@ -420,7 +435,7 @@ class DeviceBus:
             for device in self.devices:
                 if device.time_driven:
                     continue
-                own_changes[id(device)] = self._tick_device(
+                own_changes[self._device_serials[id(device)]] = self._tick_device(
                     device, cycle, provisional, previous_drives)
             bus = self._resolve_standalone(cycle, self._last_gpo,
                                            record_contention=False)
@@ -471,7 +486,8 @@ class DeviceBus:
                     self._suppress_own_edge(key, mask, self._bus)
 
     def has_time_driven(self, port: str | None = None) -> bool:
-        return any(device.time_driven and self._device_ports.get(id(device)) == port
+        return any(device.time_driven
+                   and self._device_ports.get(self._device_serial(device)) == port
                    for device in self.devices)
 
     def _tick_time_driven_shared(self, port: str, cycle: int) -> None:
@@ -491,12 +507,13 @@ class DeviceBus:
                 drivers.append(("PRU", (gpo >> pin) & 1, mode,
                                 {"type": "core", "name": "PRU"}))
             for device in self.devices:
-                mask, values = self._last_drives.get(id(device), (0, 0))
+                key = self._device_serials[id(device)]
+                mask, values = self._last_drives.get(key, (0, 0))
                 if mask & bit:
                     drivers.append((device.name, (values >> pin) & 1,
                                     device.nets.get(pin, PUSH_PULL),
                                     {"type": "device", "name": device.name,
-                                     "device_id": id(device)}))
+                                     "device_id": key}))
             level = self._resolve_pin(cycle, pin, drivers, record_contention)
             if level:
                 levels |= bit
@@ -562,7 +579,7 @@ class DeviceBus:
         drivers: dict[tuple[str, int], list[tuple[str, int, str]]] = {}
         declared: dict[tuple[str, int], set[str]] = {}
         for device in self.devices:
-            port = self._device_ports.get(id(device))
+            port = self._device_ports.get(self._device_serial(device))
             for pin, mode in device.nets.items():
                 declared.setdefault(find((port, pin)), set()).add(mode)
         for core, port in self._ports.items():
@@ -580,8 +597,9 @@ class DeviceBus:
                     (core, (gpo >> pin) & 1, mode,
                      {"type": "core", "name": core}))
         for device in self.devices:
-            port = self._device_ports.get(id(device))
-            mask, values = self._last_drives.get(id(device), (0, 0))
+            key = self._device_serials[id(device)]
+            port = self._device_ports.get(key)
+            mask, values = self._last_drives.get(key, (0, 0))
             for pin in range(20):
                 bit = 1 << pin
                 if mask & bit:
@@ -590,13 +608,13 @@ class DeviceBus:
                         (device.name, (values >> pin) & 1,
                          device.nets.get(pin, PUSH_PULL),
                          {"type": "device", "name": device.name,
-                          "device_id": id(device)}))
+                          "device_id": key}))
         return find, drivers
 
     def _resolve_shared_levels(self, cycle: int, find, drivers,
                                record_contention: bool):
         roots = {find((core, pin)) for core in self._ports for pin in range(20)}
-        roots.update(find((self._device_ports.get(id(device)), pin))
+        roots.update(find((self._device_ports.get(self._device_serial(device)), pin))
                      for device in self.devices for pin in device.nets)
         levels = {}
         for root in roots:
@@ -618,8 +636,11 @@ class DeviceBus:
         self._port_gpo[port] = gpo
         core_mask = endpoint.gpo_drive_mask & _MASK_20
         self._core_drive_masks[port] = core_mask
-        device_masks = {id(device): self._last_drives.get(id(device), (0, 0))
-                        for device in self._port_devices[port]}
+        device_masks = {
+            self._device_serials[id(device)]:
+            self._last_drives.get(self._device_serials[id(device)], (0, 0))
+            for device in self._port_devices[port]
+        }
         word = 0
         for pin in range(20):
             bit = 1 << pin
@@ -630,12 +651,13 @@ class DeviceBus:
                 drivers.append((port, (gpo >> pin) & 1, mode,
                                 {"type": "core", "name": port}))
             for device in self._port_devices[port]:
-                mask, values = device_masks[id(device)]
+                key = self._device_serials[id(device)]
+                mask, values = device_masks[key]
                 if mask & bit:
                     drivers.append((device.name, (values >> pin) & 1,
                                     device.nets.get(pin, PUSH_PULL),
                                     {"type": "device", "name": device.name,
-                                     "device_id": id(device)}))
+                                     "device_id": key}))
             if self._resolve_pin(cycle, pin, drivers, record_contention,
                                  net=(port, pin)):
                 word |= bit
@@ -687,7 +709,7 @@ class DeviceBus:
         for device in devices:
             if device.time_driven:
                 continue
-            key = id(device)
+            key = self._device_serials[id(device)]
             ignored = (own_changes or {}).get(key, 0)
             self._suppress_own_edge(key, ignored, bus)
             previous = self._last_inputs.get(key)
@@ -709,7 +731,7 @@ class DeviceBus:
     def _tick_device(self, device: DeviceModel, cycle: int, bus: int,
                      previous_drives: dict | None = None) -> int:
         """Sample once and identify electrical edges caused by this drive alone."""
-        key = id(device)
+        key = self._device_serials[id(device)]
         old_mask, old_values = self._last_drives.get(key, (0, 0))
         mask, values = device.tick(cycle, bus)
         mask, values = mask & _MASK_20, values & _MASK_20
@@ -773,7 +795,8 @@ class DeviceBus:
                         self._suppress_own_edge(key, mask, bus, find)
         if time_port is not None:
             for device in self.devices:
-                if not device.time_driven or self._device_ports.get(id(device)) != time_port:
+                if (not device.time_driven
+                        or self._device_ports.get(self._device_serial(device)) != time_port):
                     continue
                 bus = self._bus_word(time_port, find, provisional)
                 self._tick_device(device, cycle, bus)
@@ -803,7 +826,7 @@ class DeviceBus:
             self._port_buses[core] = word
             driven = 0
             for device in self.devices:
-                if self._device_ports.get(id(device)) == core:
+                if self._device_ports.get(self._device_serial(device)) == core:
                     for pin in device.nets:
                         driven |= 1 << pin
             for a, b in self._wires:
@@ -828,7 +851,7 @@ class DeviceBus:
         for device in self.devices:
             if device.time_driven:
                 continue
-            key = id(device)
+            key = self._device_serials[id(device)]
             port = self._device_ports.get(key)
             bus = self._bus_word(port, find, levels) if port is not None else _MASK_20
             own_pins = (own_changes or {}).get(key, 0)
@@ -852,9 +875,10 @@ class DeviceBus:
 
     def core_for_device(self, device: DeviceModel) -> str | None:
         """Return the GPIO endpoint that owns *device*, if it is attached."""
-        if device not in self.devices:
+        serial = self._device_serial(device)
+        if serial is None:
             return None
-        return self._device_ports.get(id(device))
+        return self._device_ports.get(serial)
 
     def events(self) -> list[dict]:
         out = []
@@ -876,7 +900,7 @@ class DeviceBus:
         self._active_conflicts.clear()
         self._last_inputs.clear()
         for device in self.devices:
-            self._last_drives[id(device)] = (0, 0)
+            self._last_drives[self._device_serials[id(device)]] = (0, 0)
         self._bus = _MASK_20
         for dev in self.devices:
             dev.reset()
@@ -893,8 +917,11 @@ class DeviceBus:
                 self._last_gpo = gpo & _MASK_20
             self.reset()
             return
-        reset_devices = {id(device) for device in self.devices
-                         if self._device_ports.get(id(device)) == port}
+        reset_devices = {
+            self._device_serials[id(device)]
+            for device in self.devices
+            if self._device_ports.get(self._device_serial(device)) == port
+        }
         self.contention_records = [
             record for record in self.contention_records
             if not any((driver["type"] == "core" and driver["name"] == port)
@@ -911,10 +938,11 @@ class DeviceBus:
         self._port_gpo[port] = self._ports[port].gpo & _MASK_20
         self._core_drive_masks[port] = self._ports[port].gpo_drive_mask & _MASK_20
         for device in self.devices:
-            if self._device_ports.get(id(device)) == port:
+            key = self._device_serials[id(device)]
+            if self._device_ports.get(key) == port:
                 device.reset()
-                self._last_drives[id(device)] = (0, 0)
-                self._last_inputs.pop(id(device), None)
+                self._last_drives[key] = (0, 0)
+                self._last_inputs.pop(key, None)
         self._refresh_shared(0, process_reactive=False, affected={port})
 
     def snapshot(self) -> dict:
@@ -933,11 +961,16 @@ class DeviceBus:
                 {**record, "drivers": [dict(driver) for driver in record["drivers"]]}
                 for record in self.contention_records
             ],
+            "next_device_serial": self._next_device_serial,
             "device_refs": list(self.devices),
-            "device_ports": [self._device_ports.get(id(d)) for d in self.devices],
+            "device_serials": [self._device_serials[id(d)] for d in self.devices],
+            "device_ports": [self._device_ports.get(self._device_serials[id(d)])
+                             for d in self.devices],
             "devices": [d.snapshot() for d in self.devices],
-            "drives": [self._last_drives.get(id(d), (0, 0)) for d in self.devices],
-            "inputs": [self._last_inputs.get(id(d)) for d in self.devices],
+            "drives": [self._last_drives.get(self._device_serials[id(d)], (0, 0))
+                       for d in self.devices],
+            "inputs": [self._last_inputs.get(self._device_serials[id(d)])
+                       for d in self.devices],
             "last_gpo": self._last_gpo,
             "standalone_cycle": self._standalone_cycle,
             "pru_drive_mask": self._pru_drive_mask,
@@ -977,8 +1010,18 @@ class DeviceBus:
         ]
         if "device_refs" in snap:
             self.devices = list(snap["device_refs"])
+            saved_serials = snap.get("device_serials")
+            if saved_serials is not None and len(saved_serials) == len(self.devices):
+                self._device_serials = {
+                    id(device): serial
+                    for device, serial in zip(self.devices, saved_serials)
+                }
+            else:
+                self._device_serials = {}
+                for device in self.devices:
+                    self._device_serials[id(device)] = self._alloc_device_serial()
             self._device_ports = {
-                id(device): port
+                self._device_serials[id(device)]: port
                 for device, port in zip(self.devices, snap["device_ports"])
             }
             self._last_drives.clear()
@@ -988,19 +1031,32 @@ class DeviceBus:
                 self._port_net_masks[core] = 0
                 self._port_net_modes[core] = {}
             for device in self.devices:
-                port = self._device_ports.get(id(device))
-                self._last_drives[id(device)] = (0, 0)
+                key = self._device_serials[id(device)]
+                port = self._device_ports.get(key)
+                self._last_drives[key] = (0, 0)
                 if port is not None:
                     self._index_device(device, port, add=True)
+        if "next_device_serial" in snap:
+            self._next_device_serial = snap["next_device_serial"]
+        else:
+            self._next_device_serial = max(
+                self._next_device_serial,
+                max(self._device_serials.values(), default=0) + 1,
+            )
         for dev, ds in zip(self.devices, snap["devices"]):
             dev.restore(ds)
         for dev, drive in zip(self.devices, snap.get("drives", [])):
-            self._last_drives[id(dev)] = tuple(drive)
+            key = self._device_serial(dev)
+            if key is not None:
+                self._last_drives[key] = tuple(drive)
         for dev, bus in zip(self.devices, snap.get("inputs", [])):
+            key = self._device_serial(dev)
+            if key is None:
+                continue
             if bus is None:
-                self._last_inputs.pop(id(dev), None)
+                self._last_inputs.pop(key, None)
             else:
-                self._last_inputs[id(dev)] = bus
+                self._last_inputs[key] = bus
         self._pru_drive_mask = snap.get("pru_drive_mask", self._pru_drive_mask)
         self._core_drive_masks.update(snap.get("core_drive_masks", {}))
         self._port_gpo.update(snap.get("port_gpo", {}))
@@ -1034,6 +1090,6 @@ class DeviceBus:
                 "events": self.events()[-DEVICE_HISTORY_LIMIT:],
                 "devices": [
                     {**device.get_state(),
-                     "core": self._device_ports.get(id(device))}
+                     "core": self._device_ports.get(self._device_serial(device))}
                     for device in self.devices
                 ]}
