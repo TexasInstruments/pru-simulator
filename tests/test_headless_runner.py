@@ -267,3 +267,24 @@ def test_cycle_budget_counts_the_msram_line_crossing_cost(tmp_path, budget):
     result, payload = invoke("--assembly", source, "--core", "pru0",
                              "--config", config, "--max-cycles", 38)
     assert payload["state"]["cycles"] == 38
+
+
+@pytest.mark.parametrize("core", ["rtu0", "rtu1"])
+@pytest.mark.parametrize("offset", [8, 0x20])
+def test_cycle_budget_counts_the_rtu_self_store_cost(tmp_path, core, offset):
+    """An RTU_PRU store to its own CTRL window costs 3 cycles, not 2, so the
+    runner must refuse it with 2 cycles left (offset 0x20: CTBIR0 overlay)."""
+    source = tmp_path / "store.asm"
+    source.write_text(f"sbco &r2, c11, {offset}, 4\nhalt\n", encoding="utf-8")
+    arguments = ("--assembly", source, "--core", core,
+                 "--config", ROOT / "config" / "memory_am243x.cfg")
+
+    result, payload = invoke(*arguments, "--max-cycles", 2)
+    assert result.returncode != 0
+    assert payload["reason"] == "cycle_budget_pre_instruction_refusal"
+    assert payload["state"]["cycles"] == 0
+    assert payload["budget_refusal"]["next_instruction_cycles"] == {"maximum": 3, "minimum": 3}
+
+    result, payload = invoke(*arguments, "--until", "cycles>=3", "--max-cycles", 3)
+    assert result.returncode == 0
+    assert payload["state"]["cycles"] == 3

@@ -596,7 +596,7 @@ class PRUCore:
             try:
                 self._store_active = True
                 try:
-                    stalls = self.memory.write(addr, data)
+                    stalls = self.memory.write(addr, data, requester=self.name)
                 finally:
                     self._store_active = False
                 self.counters.stall(stalls)
@@ -618,7 +618,7 @@ class PRUCore:
             try:
                 self._store_active = True
                 try:
-                    stalls = self.memory.write(addr, data)
+                    stalls = self.memory.write(addr, data, requester=self.name)
                 finally:
                     self._store_active = False
                 self.counters.stall(stalls)

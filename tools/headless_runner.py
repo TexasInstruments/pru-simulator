@@ -298,9 +298,10 @@ def _next_instruction_cycle_bounds(sim: Simulator, core: str) -> tuple[int, int]
         # cannot disagree about reads such as the MSRAM line-crossing cost.
         minimum = 1 + region.deterministic_read_stalls(address, length, requester=pru.name)
         return minimum, minimum + region.jitter
-    # Stores are deterministic: ask the region, so penalties such as the
-    # misaligned multi-word store cost (#77) are never re-derived here.
-    cycles = 1 + region.calc_write_stalls(address, length)
+    # Stores are deterministic: ask the region (with the requesting core), so
+    # penalties such as the misaligned multi-word store cost (#77) and the
+    # RTU_PRU self-store cost are never re-derived here.
+    cycles = 1 + region.calc_write_stalls(address, length, requester=pru.name)
     return cycles, cycles
 
 
