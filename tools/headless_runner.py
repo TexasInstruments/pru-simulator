@@ -166,6 +166,7 @@ def _state(sim: Simulator, core: str, steps: int) -> dict:
     status = sim.status()[core]
     return {
         "cycles": status["cycles"],
+        "fault": status["fault"],
         "halted": status["halted"],
         "instruction_count": status["instruction_count"],
         "pc": status["pc"],
@@ -377,6 +378,11 @@ def run(args: argparse.Namespace) -> tuple[int, dict]:
         steps += 1
         after = sim.status()[args.core]
 
+        # A faulting access halts the core too, so check it before accepting a
+        # halt (or any other condition) as success.
+        if after["fault"] is not None:
+            reason = "core_fault"
+            break
         if condition_met():
             reason = "halted" if args.until == "halt" else "condition_met"
             break

@@ -248,7 +248,7 @@ def test_cycle_budget_counts_the_msram_line_crossing_cost(tmp_path, budget):
 def test_core_sync_desync_read_is_a_core_fault_not_a_runner_crash(tmp_path):
     """Review of 6b21422: after CORE_SYNC_REG bit 0 is cleared once set, the
     next PRU MSRAM read faults in the core. The runner's cycle-bound helper
-    must not raise on it; the core halts on the fault."""
+    must not raise on it; the run ends unsuccessfully with the fault reported."""
     source = tmp_path / "desync.asm"
     source.write_text(
         "ldi32 r1, 0x0002603C\nldi r3, 1\nsbbo &r3, r1, 0, 4\n"
@@ -261,7 +261,34 @@ def test_core_sync_desync_read_is_a_core_fault_not_a_runner_crash(tmp_path):
     result, payload = invoke("--assembly", source, "--core", "pru0",
                              "--config", config, "--max-cycles", 100)
 
-    assert result.returncode == 0
+    assert result.returncode == 3
+    assert payload["success"] is False
+    assert payload["reason"] == "core_fault"
+    fault = payload["state"]["fault"]
+    assert (fault["opcode"], fault["address"]) == ("LBBO", 0x70170000)
     assert payload["state"]["halted"] is True
     assert payload["state"]["pc"] == 8          # stopped at the faulting lbbo
     assert payload["state"]["registers"][2] == "0x00000000"
+
+
+@pytest.mark.parametrize("until", ["halt", "cycles>=3", "reg:r5==1"])
+def test_an_unmapped_store_is_a_core_fault_whatever_the_condition(tmp_path, until):
+    """A fault halts the core, so it used to satisfy --until halt with exit 0."""
+    source = tmp_path / "unmapped.asm"
+    source.write_text("ldi32 r1, 0xF0000000\nsbbo &r2, r1, 0, 4\nhalt\n", encoding="utf-8")
+
+    result, payload = invoke("--assembly", source, "--until", until)
+
+    assert result.returncode == 3
+    assert (payload["success"], payload["reason"]) == (False, "core_fault")
+    assert payload["state"]["fault"]["opcode"] == "SBBO"
+    assert payload["state"]["fault"]["address"] == 0xF0000000
+
+
+def test_a_clean_halt_reports_no_fault(tmp_path):
+    source = tmp_path / "clean.asm"
+    source.write_text("ldi r5, 1\nhalt\n", encoding="utf-8")
+    result, payload = invoke("--assembly", source)
+    assert result.returncode == 0
+    assert payload["reason"] == "halted"
+    assert payload["state"]["fault"] is None
