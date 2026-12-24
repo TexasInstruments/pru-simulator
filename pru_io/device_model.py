@@ -49,6 +49,7 @@ test that drives it with deliberately broken firmware and requires a fault.
 from __future__ import annotations
 
 import abc
+import copy
 
 OPEN_DRAIN = "open_drain"
 PUSH_PULL = "push_pull"
@@ -186,6 +187,32 @@ class DeviceBus:
     def _device_serial(self, device: DeviceModel) -> int | None:
         return self._device_serials.get(id(device))
 
+    def __deepcopy__(self, memo: dict) -> "DeviceBus":
+        """Copy the bus and rekey live object-id maps to the copied objects."""
+        clone = type(self).__new__(type(self))
+        memo[id(self)] = clone
+        state = dict(self.__dict__)
+        state["_component_finder"] = None
+        clone.__dict__.update(copy.deepcopy(state, memo))
+        clone._device_serials = {
+            id(memo.get(id(device), device)): self._device_serials[id(device)]
+            for device in self.devices
+        }
+        lease_ids = {
+            id(owner): id(memo.get(id(owner), owner))
+            for owner in self._lease_owners.values()
+        }
+        if lease_ids:
+            clone._lease_owners = {
+                lease_ids.get(k, k): v for k, v in clone._lease_owners.items()
+            }
+            clone._lease_owner_pins = {
+                lease_ids.get(k, k): v for k, v in clone._lease_owner_pins.items()
+            }
+            for lease in clone._output_leases.values():
+                lease["owners"] = {lease_ids.get(k, k) for k in lease["owners"]}
+        return clone
+
     def register_port(self, name: str, port) -> None:
         """Register one PRU GPIO endpoint on this shared bus."""
         self._ports[name] = port
@@ -291,6 +318,8 @@ class DeviceBus:
     def attach(self, device: DeviceModel, port: str | None = None,
                cycle: int = 0) -> DeviceModel:
         """Attach a device at one GPIO endpoint (or the stand-alone bus)."""
+        if self._device_serial(device) is not None:
+            raise ValueError("Device is already attached to this bus")
         if port is None and self._ports:
             raise ValueError("A registered GPIO bus requires an attachment endpoint")
         if port is not None and port not in self._ports:
@@ -1017,9 +1046,34 @@ class DeviceBus:
                     for device, serial in zip(self.devices, saved_serials)
                 }
             else:
+                legacy_map: dict[int, int] = {}
                 self._device_serials = {}
                 for device in self.devices:
-                    self._device_serials[id(device)] = self._alloc_device_serial()
+                    serial = self._alloc_device_serial()
+                    self._device_serials[id(device)] = serial
+                    legacy_map[id(device)] = serial
+
+                def _translate_legacy_id(old_id: int) -> int:
+                    if old_id not in legacy_map:
+                        legacy_map[old_id] = self._alloc_device_serial()
+                    return legacy_map[old_id]
+
+                for record in self.contention_records:
+                    for driver in record["drivers"]:
+                        if "device_id" in driver and driver["device_id"] is not None:
+                            driver["device_id"] = _translate_legacy_id(
+                                driver["device_id"]
+                            )
+                self._active_conflicts = {
+                    net: tuple(sorted(
+                        ((name, value, mode,
+                          None if device_id is None
+                          else _translate_legacy_id(device_id))
+                         for name, value, mode, device_id in identity),
+                        key=lambda d: (d[0], d[1], d[2], d[3] or 0),
+                    ))
+                    for net, identity in self._active_conflicts.items()
+                }
             self._device_ports = {
                 self._device_serials[id(device)]: port
                 for device, port in zip(self.devices, snap["device_ports"])

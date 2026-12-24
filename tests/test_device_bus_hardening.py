@@ -1136,3 +1136,89 @@ def test_snapshot_restore_preserves_device_serials_and_reset_port():
     sim.reset("pru0")
     assert sim.device_bus.contentions_for_device(dev_a) == []
     assert sim.device_bus._active_conflicts == {}
+
+
+def test_deepcopy_device_bus_rekeys_serials_and_isolates_state():
+    import copy
+
+    sim = Simulator()
+    sim.set_gpio_drive_mask("pru0", 1 << 4)
+    sim.add_gpio_wire("pru0", 0, "pru1", 0)
+    dev = sim.attach_device("pru0", _PinDevice(4, value=1, name="orig"))
+    sim.lease_gpio_outputs("pru0", 1 << 5, dev, drive_mask=1 << 5)
+    assert len(sim.device_bus.contentions_for_device(dev)) == 1
+
+    cloned = copy.deepcopy(sim)
+    cloned_dev = cloned.device_bus.devices[0]
+    assert cloned_dev is not dev
+    assert len(cloned.device_bus.contentions_for_device(cloned_dev)) == 1
+
+    # Stepping/writing R30 on the clone must work without KeyError or affecting live sim.
+    cloned.cores["pru0"].io_port.write_r30(1 << 4)
+    assert len(cloned.device_bus.contentions_for_device(cloned_dev)) == 1
+
+    cloned.detach_device(cloned_dev)
+    assert cloned.device_bus.devices == []
+    assert cloned.io("pru0")["gpo_drive_mask"] == 1 << 4
+    assert sim.device_bus.devices == [dev]
+    assert sim.io("pru0")["gpo_drive_mask"] == (1 << 4) | (1 << 5)
+
+
+def test_duplicate_attach_is_rejected_without_mutating_bus():
+    import pytest
+    from pru_io.device_model import DeviceBus
+
+    # Registered-port Simulator path.
+    sim = Simulator()
+    dev = sim.attach_device("pru0", _PinDevice(4, value=1))
+    before = sim.device_bus.snapshot()
+    with pytest.raises(ValueError, match="already attached"):
+        sim.attach_device("pru0", dev)
+    assert sim.device_bus.snapshot() == before
+    sim.detach_device(dev)
+    sim.device_bus.settle(1, 0, port="pru0")
+    assert sim.device_bus.devices == []
+
+    # Stand-alone DeviceBus path.
+    bus = DeviceBus()
+    standalone = bus.attach(_PinDevice(2, value=0))
+    snap = bus.snapshot()
+    with pytest.raises(ValueError, match="already attached"):
+        bus.attach(standalone)
+    assert bus.snapshot() == snap
+    bus.detach(standalone)
+    bus.settle(1, 0)
+    assert bus.devices == []
+
+
+def test_restore_legacy_snapshot_translates_device_ids_to_serials():
+    sim = Simulator()
+    sim.set_gpio_drive_mask("pru0", 1 << 4)
+    dev = sim.attach_device("pru0", _PinDevice(4, value=1, name="legacy"))
+    snap = sim.device_bus.snapshot()
+
+    # Simulate a pre-serial snapshot using raw id(dev) and no serial fields.
+    raw_id = id(dev)
+    snap.pop("device_serials")
+    snap.pop("next_device_serial")
+    for record in snap["contention_records"]:
+        for driver in record["drivers"]:
+            if driver["type"] == "device":
+                driver["device_id"] = raw_id
+    snap["active_conflicts"] = {
+        net: tuple(
+            (name, value, mode, raw_id if device_id is not None else None)
+            for name, value, mode, device_id in identity
+        )
+        for net, identity in snap["active_conflicts"].items()
+    }
+
+    sim.device_bus.restore(snap)
+    restored = sim.device_bus.contentions_for_device(dev)
+    assert len(restored) == 1
+    assert _device_driver_id(restored[0]) == sim.device_bus._device_serial(dev)
+
+    # Settling unchanged state must not duplicate the restored active conflict.
+    sim.device_bus.settle(1, 0, port="pru0")
+    assert len(sim.device_bus.contentions) == 1
+    assert len(sim.device_bus.contentions_for_device(dev)) == 1
