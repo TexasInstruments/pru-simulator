@@ -225,7 +225,7 @@ def test_o1_overrun_sets_eof_status_2_and_preserves_control_block():
     rx_driver._wu32(sim, rx_driver.S_EOF, 0)
     rx_driver._wu32(sim, rx_driver.S_CAPBYTES, len(raw))
 
-    fw = (rx_driver._HERE / rx_driver.RX_FIRMWARE["o1"]).read_text()
+    fw = (rx_driver._HERE / rx_driver.RX_FIRMWARE["o1"]).read_text(encoding="utf-8")
     errors = sim.load("pru1", fw, include_paths=[str(rx_driver._HERE)])
     assert not errors
     sim.memory.write(rx_driver.CAP_ADDR, raw)

@@ -20,7 +20,7 @@ def make_uart_core(asm_path: str | Path) -> PRUCore:
     ct = ConstantTable()
     ct.entries[24] = 0x00000000
     core = PRUCore("PRU0", mem, xfr, io, ct)
-    source = Path(asm_path).read_text()
+    source = Path(asm_path).read_text(encoding="utf-8")
     errors = core.load_asm(source)
     assert errors == [], f"Assembly errors: {errors}"
     return core

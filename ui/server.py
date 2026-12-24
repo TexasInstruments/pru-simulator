@@ -353,6 +353,29 @@ async def put_source_file(path: str, request: Request):
     return {"ok": True}
 
 
+# Windows refuses to replace or delete a file while a virus scanner or the
+# search indexer has it open, which they often do just after it was written.
+# The lock normally clears within milliseconds. Elsewhere a PermissionError is
+# a real one, so it is not retried.
+_FILE_LOCK_RETRY_S = 2.0 if os.name == "nt" else 0.0
+
+
+def _retry_while_locked(operation, *args) -> None:
+    """Call operation(*args), retrying a PermissionError for up to
+    _FILE_LOCK_RETRY_S seconds before letting it through."""
+    deadline = time.monotonic() + _FILE_LOCK_RETRY_S
+    delay = 0.002
+    while True:
+        try:
+            operation(*args)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
+
+
 def _replace_config(text: str, path: str | None = None) -> Simulator:
     """Build a Simulator from *text*, then make *text* the content of *path*
     (default: the active config_path).
@@ -377,11 +400,11 @@ def _replace_config(text: str, path: str | None = None) -> Simulator:
             # Parser errors quote the file name; report path, not the temp file.
             msg = str(e).replace(repr(tmp_path)[1:-1], repr(path)[1:-1])
             raise ValueError(msg.replace(tmp_path, path)) from e
-        os.replace(tmp_path, path)
+        _retry_while_locked(os.replace, tmp_path, path)
         return new_sim
     finally:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            _retry_while_locked(os.remove, tmp_path)
 
 
 @app.put("/config")
