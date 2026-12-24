@@ -19,6 +19,7 @@ class MemoryRegion:
         line_bytes: int = 0,
         line_cross_fit: int = 0,
         line_readers: tuple[str, ...] = (),
+        write_per_word_latency: int = 1,
     ):
         self.name = name
         self.base_addr = base_addr
@@ -34,6 +35,10 @@ class MemoryRegion:
         # 1 is the original model; LP-AM261 MSRAM measures 9 at the SDK's
         # 225 MHz ICSSM clock and 10 at 200 MHz.
         self.per_word_latency = per_word_latency
+        # Cycles charged for each 32-bit word after the first of a burst
+        # write. 1 is the original model; the AM62x and AM335x PRU CTRL
+        # window measures 2 (pru_ctrl_per_word_latency).
+        self.write_per_word_latency = write_per_word_latency
         if line_bytes < 0 or line_bytes % 4:
             raise ValueError("line_bytes must be zero or a positive multiple of 4")
         if line_cross_fit < 0:
@@ -95,7 +100,8 @@ class MemoryRegion:
         """Return the jitter-free stall cycles for a read of *length* bytes at *addr*."""
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
-        stalls = self.read_latency + (words - 1) * self.per_word_latency
+        # An empty transfer touches no word: it pays the base latency only.
+        stalls = self.read_latency + max(words - 1, 0) * self.per_word_latency
         if (self.line_bytes and self.line_cross_fit and 0 < length <= self.line_bytes
                 and (not self.line_readers
                      or (requester is not None and requester.lower() in self.line_readers))):
@@ -120,7 +126,7 @@ class MemoryRegion:
         """
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
-        stalls = self.write_latency + (words - 1)
+        stalls = self.write_latency + max(words - 1, 0) * self.write_per_word_latency
         if addr & 3 and words >= 2:
             stalls += self.misaligned_write_penalty
         return stalls

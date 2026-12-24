@@ -1,0 +1,2 @@
+docs/silicon/am335x_profile/results.jsonl: 73/73 cases pass (3 of them within their DDR tolerance, not identical; 9 have no CYCLE read and are checked for their marker only); 0/73 identical in all 30 registers
+73/73 cases in index.json have results

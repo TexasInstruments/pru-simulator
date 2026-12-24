@@ -62,6 +62,8 @@ def io_mode(sim_obj, core, sd_data=None, perif_data=None, mux_sel=None) -> str:
     the IO window shows Sigma-Delta as soon as the mode is configured, not only
     once firmware asserts sd_en (R30 bit 25).
     """
+    if not getattr(sim_obj, "has_sd_perif", True):    # AM335x: neither exists
+        return "gpio"
     if sd_data is None:
         sd_data = sim_obj.sd_state(core)
     if perif_data is None:

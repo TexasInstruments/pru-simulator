@@ -114,6 +114,15 @@ def test_config_without_constants_file_still_loads(tmp_path):
     assert sim.constant_table.resolve(0) == 0
 
 
+def test_custom_config_falls_back_to_a_local_am243x_table(tmp_path):
+    # A target other than AM335x with only a constants_am243x.cfg beside its
+    # config still takes it, as before AM335x was added.
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text("[device]\ntarget = AM62x\n\n[DRAM0]\nbase = 0x0\nsize = 0x2000\n")
+    (tmp_path / "constants_am243x.cfg").write_text("[constants]\nc0 = 0x12340000\n")
+    assert Simulator(str(cfg)).constant_table.resolve(0) == 0x12340000
+
+
 def test_am62x_preset_loads_like_am261x():
     # AM62x: copied from AM261x, not verified on hardware.
     am261x = Simulator(os.path.join(_REPO_ROOT, "config", "memory_am261x.cfg"))

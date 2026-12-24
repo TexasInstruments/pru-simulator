@@ -31,7 +31,7 @@ def processor_config(tmp_path, monkeypatch):
 def test_get_processor_lists_the_per_target_configs(processor_config):
     data = client.get("/config/processor").json()
     assert data["processor"] == "AM243x"
-    assert set(data["choices"]) == {"AM243x", "AM64x", "AM261x", "AM263x", "AM62x"}
+    assert set(data["choices"]) == {"AM243x", "AM64x", "AM261x", "AM263x", "AM62x", "AM335x"}
 
 
 def test_put_processor_switches_target_and_keeps_a_valid_clock(processor_config):
