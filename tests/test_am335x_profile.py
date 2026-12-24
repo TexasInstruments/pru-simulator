@@ -443,3 +443,28 @@ def test_scratchpad_xchg_still_swaps_on_am243x():
     sim.step("pru0", 100)
     regs = sim.registers("pru0")
     assert (regs[10], regs[2]) == (0x11111111, 0x22222222)
+
+
+# With the scratchpad shift on, the read-only XCHG keeps the operand's start
+# byte like XIN does (#144's mapping). Slot k holds bytes k, k+0x40, k+0x80,
+# k+0xC0; R0 = 4, so r5 maps to slot 9 and r25 to slot 29, wrapping to slot 0.
+_SPAD_PATTERN = b"".join(bytes((k, k + 0x40, k + 0x80, k + 0xC0)) for k in range(30))
+
+
+@pytest.mark.parametrize("op,words", [
+    ("xchg 10, &r5.b1, 1", [0x44334911, 0x88776655]),
+    ("xchg 10, &r25.b2, 4", [0xDD9D2211, 0x88774000]),
+])
+def test_am335x_shifted_xchg_keeps_the_start_byte(op, words):
+    first = 25 if "r25" in op else 5
+    sim = Simulator(AM335X)
+    sim.xfr.xout(10, 0, _SPAD_PATTERN)
+    sim.xfr.xfr_shift_en = True
+    body = ["ldi r0, 4", f"ldi32 r{first}, 0x44332211",
+            f"ldi32 r{first + 1}, 0x88776655", op, "halt"]
+    assert sim.load("pru0", "\n".join(body)) == []
+    sim.step("pru0", 100)
+    assert sim.cores["pru0"].halted and sim.cores["pru0"].fault is None
+    regs = sim.registers("pru0")
+    assert [regs[first], regs[first + 1]] == words
+    assert sim.xfr.xin(10, 0, 120) == _SPAD_PATTERN

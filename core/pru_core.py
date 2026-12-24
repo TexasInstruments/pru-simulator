@@ -720,7 +720,7 @@ class PRUCore:
                   and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)):
                 # The bank is read, not written: XCHG acts as XIN (AM335x).
                 if self.xfr.xfr_shift_en:
-                    self._xin_shifted(device_id, start_reg, length)
+                    self._xin_shifted(device_id, start_reg, length, start_byte)
                 else:
                     data = self.xfr.xin(device_id, start_reg * 4 + start_byte, length)
                     self._write_registers_from_bytes(start_reg, data, start_byte)
