@@ -22,7 +22,12 @@ ICSSM is not a V3 instruction-set restriction.
 | AM335x | V3 | {0, 10, 11, 12, 14} | false | false | false | Community addition, not validated by TI on hardware. MAC and scratchpad banks 10-12 work on a BeagleBone Black; an XOUT/XIN on ID 1 (CRC on ICSSM) reads back zero, like the other absent IDs. Firmware sets the scratchpad shift with `SPP.XFR_SHIFT_EN` (C4 + 0x34, bit 1), and XCHG on a bank returns the slot's old value without writing it, the same as XIN; both measured on a BeagleBone Black (`docs/silicon/am335x_profile/probes/scratchpad.asm`). ID 14 is the PRU-to-PRU direct connect (TI PRU Software Support Package, `examples/am335x/PRU_Direct_Connect0`): present, not simulated. No RTU_PRU, TX_PRU or ICSSG PWM. Core revision V3, the clpru `-v3` silicon version |
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
-PWM. No PWM peripheral is implemented by this change.
+PWM. With the flag false no PWM peripheral is instantiated. The PWM CFG words
+(`0x130..0x16C`) are then an absent ICSSG-only block: reads return zero and writes
+are dropped by default, and `[device] icssg_only_blocks = strict` raises instead.
+On LP-AM261 ICSSM0 silicon those words read as zero without a fault (reads only,
+measured through the PRU and JTAG; writes not measured). See `docs/icssg_pwm.md`
+and `docs/icssm_absent_blocks.md`.
 
 ## Broadside IDs
 

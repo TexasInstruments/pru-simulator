@@ -14,7 +14,7 @@ class DeviceCapabilities:
     broadside_ids: frozenset[int]
     rtu: bool
     tx_pru: bool
-    icssg_pwm: bool  # ICSSG PWM module; metadata only, no PWM model reads it yet
+    icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
     # False: XCHG on scratchpad banks 10-12 loads the slot like XIN and leaves
     # it unchanged (measured on AM335x).
     scratchpad_xchg: bool = True

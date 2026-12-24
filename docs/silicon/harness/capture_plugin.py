@@ -47,7 +47,7 @@ def _step(self, core, count=1):
         _STATE["stepping"] = False
 
 
-def _write(self, addr, data):
+def _write(self, addr, data, **kw):
     sim = _STATE["cur"]
     if sim is not None and hasattr(sim, "_cap") and sim.memory is self:
         if _STATE["stepping"]:
@@ -56,7 +56,7 @@ def _write(self, addr, data):
                 prog["writes"].append([addr, len(data)])
         else:
             sim._cap["host_writes"].append([addr, len(data)])
-    return _orig_write(self, addr, data)
+    return _orig_write(self, addr, data, **kw)
 
 
 def _read(self, addr, length, **kw):

@@ -32,7 +32,8 @@ class MemoryRegion:
         # silicon (LP-AM261 ICSSM and LP-AM243 ICSSG); MSRAM charges 0.
         self.misaligned_write_penalty = misaligned_write_penalty
         # Cycles charged for each 32-bit word after the first of a burst read.
-        # 1 is the original model; LP-AM261 MSRAM measures 10 on silicon.
+        # 1 is the original model; LP-AM261 MSRAM measures 9 at the SDK's
+        # 225 MHz ICSSM clock and 10 at 200 MHz.
         self.per_word_latency = per_word_latency
         # Cycles charged for each 32-bit word after the first of a burst
         # write. 1 is the original model; the AM62x and AM335x PRU CTRL
@@ -118,8 +119,11 @@ class MemoryRegion:
         stalls = self.deterministic_read_stalls(addr, length, requester=requester)
         return stalls + random.randint(0, self.jitter)
 
-    def calc_write_stalls(self, addr: int, length: int) -> int:
-        """Return the number of stall cycles for a write of *length* bytes at *addr*."""
+    def calc_write_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
+        """Return the number of stall cycles for a write of *length* bytes at *addr*.
+
+        *requester* names the issuing core, for regions whose cost depends on it.
+        """
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
         stalls = self.write_latency + max(words - 1, 0) * self.write_per_word_latency

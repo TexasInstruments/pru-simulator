@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from mem.regions import MemoryRegion
 from simulator import Simulator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("core,expected", [
     ("pru0", (1, 0x1B)), ("pru1", (1, 0x1B)),
-    ("rtu0", (2, 0x1A)),
+    # RTU store is 3 cycles; the clear still lands at the start of
+    # the store, which is a model assumption the board run has not checked.
+    ("rtu0", (3, 0x1B)),
 ])
 def test_am243x_cycle_store_immediate_and_after_twenty_nops(core, expected):
     sim = Simulator(str(ROOT / "config" / "memory_am243x.cfg"))
@@ -71,7 +74,9 @@ def test_constant_table_register_read_uses_ctrl_window_latency(preset, core, bas
     assert region.read_latency == ctrl.read_latency
     assert sim.load(core, "lbco &r2, c11, 0x20, 4\nhalt") == []
     sim.step(core)
-    assert sim.cores[core].counters.cycles == 1 + ctrl.read_latency
+    # The RTU_PRU reads its own CTRL window faster.
+    expected = 4 if core == "rtu0" and preset == "memory_am243x.cfg" else 1 + ctrl.read_latency
+    assert sim.cores[core].counters.cycles == expected
 
 
 # Silicon words: back-to-back CYCLE reads / around a DMEM LBBO / around a CTRL LBBO.
@@ -106,7 +111,7 @@ def test_root_template_ctrl_window_costs_six_on_am243x(core):
     assert sim.cores[core].counters.cycles == 6
 
 
-# RTU_PRU0 self-read of CYCLE was measured at four cycles. RTU_PRU1 uses
+# RTU_PRU0 self-reads of every CTRL register cost four cycles. RTU_PRU1 uses
 # the same assumed timing. Other CTRL reads and TX_PRU remain unchanged.
 _OTHER_CTRL = [("rtu0", 0x23000), ("rtu1", 0x23800),
                ("tx_pru0", 0x25000), ("tx_pru1", 0x25800)]
@@ -305,3 +310,134 @@ def test_declared_ctrl_window_with_zero_read_latency_is_an_override(tmp_path):
     assert sim.load("pru0", "lbco &r2, c11, 12, 4\nhalt") == []
     sim.step("pru0")
     assert sim.cores["pru0"].counters.cycles == 1
+
+
+def test_declared_ctrl_window_keeps_line_crossing_settings(tmp_path):
+    # Wrapping a declared window must carry every timing key, not only the
+    # latency fields, so a line-crossing read costs what the config says.
+    sim = _declared_window_sim(
+        tmp_path, "line_bytes = 8\nline_cross_fit = 7\nline_readers = PRU0")
+    region = sim._ctrl_regions["pru0"]
+    assert (region.line_bytes, region.line_cross_fit, region.line_readers) == (
+        8, 7, ("pru0",))
+    plain = MemoryRegion("plain", region.base_addr, region.size, region.read_latency,
+                         region.write_latency, per_word_latency=region.per_word_latency,
+                         line_bytes=8, line_cross_fit=7, line_readers=("pru0",))
+    crossing = region.deterministic_read_stalls(region.base_addr + 4, 8, requester="pru0")
+    assert crossing == plain.deterministic_read_stalls(
+        region.base_addr + 4, 8, requester="pru0")
+    assert crossing > region.deterministic_read_stalls(
+        region.base_addr + 4, 8, requester="pru1")
+
+
+# RTU_PRU0 numbers measured on two LP-AM243 boards (PR #84). The model sits behind
+# two [device] keys; without them the RTU_PRU pays the PRU cost for every access.
+def _rtu_ctrl_delta(core, body, k, cfg="config/memory_am243x.cfg", text=None):
+    path = ROOT / cfg
+    if text is not None:
+        path = text
+    sim = Simulator(str(path))
+    source = "\n".join(["ldi r18, 11", "ldi32 r19, 0", "lbco &r20, c11, 12, 4",
+                        *[body] * k, "lbco &r21, c11, 12, 4", "halt"])
+    assert sim.load(core, source) == []
+    sim.step(core, 100)
+    assert sim.cores[core].fault is None
+    r = sim.registers(core)
+    return r[21] - r[20]
+
+
+@pytest.mark.parametrize("reg", [0, 4, 8, 16, 32, 36, 40, 44])
+def test_rtu_self_read_of_any_ctrl_register_costs_four_cycles(reg):
+    deltas = [_rtu_ctrl_delta("rtu0", f"lbco &r4, c11, {reg}, 4", k) for k in (1, 4, 8)]
+    assert deltas == [8, 20, 36]  # board: 4 per read, closing CYCLE read 4
+
+
+@pytest.mark.parametrize("reg", [0, 8])
+def test_rtu_self_store_to_ctrl_costs_three_cycles(reg):
+    deltas = [_rtu_ctrl_delta("rtu0", f"sbco &r18, c11, {reg}, 4", k) for k in (1, 2, 3)]
+    assert deltas == [7, 10, 13]  # board 7/10/13
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+def test_pru_ctrl_timing_is_unchanged_by_the_rtu_keys(core):
+    assert [_rtu_ctrl_delta(core, "lbco &r4, c11, 0, 4", k) for k in (1, 4, 8)] == [12, 30, 54]
+    assert [_rtu_ctrl_delta(core, "sbco &r18, c11, 0, 4", k) for k in (1, 2, 3)] == [8, 10, 12]
+
+
+def test_rtu_keys_removed_make_the_rtu_cost_what_a_pru_costs(tmp_path):
+    text = (ROOT / "config" / "memory_am243x.cfg").read_text(encoding="utf-8")
+    text = "\n".join(line for line in text.splitlines()
+                     if not line.startswith("rtu_ctrl_"))
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text, encoding="utf-8")
+    assert _rtu_ctrl_delta("rtu0", "lbco &r4, c11, 0, 4", 1, text=cfg) == 12
+    assert _rtu_ctrl_delta("rtu0", "sbco &r18, c11, 0, 4", 2, text=cfg) == 10
+
+
+def test_pru_reading_the_rtu_window_keeps_the_window_cost():
+    sim = Simulator(str(ROOT / "config" / "memory_am243x.cfg"))
+    assert sim.load("pru0", "ldi32 r1, 0x23000\nlbbo &r2, r1, 0, 4\nhalt") == []
+    sim.step("pru0", 3)
+    assert sim.cores["pru0"].counters.cycles == 2 + 6
+
+
+# LP-AM243 RTU_PRU0 self-loads of 4 to 32 B from CTRL + 0, K = 1/4/8 between two
+# CYCLE reads: 4 cycles for the first word plus 2 for each further word.
+@pytest.mark.parametrize("cfg", ["config/memory_am243x.cfg", "config/memory_am64x.cfg"])
+@pytest.mark.parametrize("length,board", [
+    (4, [8, 20, 36]), (8, [10, 28, 52]), (16, [14, 44, 84]),
+    (24, [18, 60, 116]), (32, [22, 76, 148])])
+def test_rtu_self_burst_costs_four_plus_two_per_further_word(cfg, length, board):
+    assert [_rtu_ctrl_delta("rtu0", f"lbco &r4, c11, 0, {length}", k, cfg=cfg)
+            for k in (1, 4, 8)] == board
+
+
+@pytest.mark.parametrize("key", ["rtu_ctrl_read_latency", "rtu_ctrl_write_latency"])
+def test_negative_rtu_ctrl_key_is_refused(tmp_path, key):
+    text = (ROOT / "config" / "memory_am243x.cfg").read_text(encoding="utf-8")
+    text = "\n".join(f"{key} = -1" if line.startswith(key) else line
+                     for line in text.splitlines())
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        Simulator(str(cfg))
+
+
+@pytest.mark.parametrize("core", ["rtu0", "rtu1"])
+@pytest.mark.parametrize("reg", [32, 36, 40, 44])
+def test_rtu_self_store_to_the_constant_table_registers_costs_three_cycles(core, reg):
+    # CTBIR/CTPPR are a separate region laid over the CTRL window; a store there
+    # is priced like one to the rest of the window (assumed, not measured).
+    deltas = [_rtu_ctrl_delta(core, f"sbco &r18, c11, {reg}, 4", k) for k in (1, 2, 3)]
+    assert deltas == [7, 10, 13]
+
+
+def _am243x_with_rtu_window(tmp_path, *latencies):
+    text = (ROOT / "config" / "memory_am243x.cfg").read_text(encoding="utf-8")
+    text += "\n[RTU0_WINDOW]\nbase = 0x00023000\nsize = 0x30\n" + "\n".join(latencies) + "\n"
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text, encoding="utf-8")
+    return cfg
+
+
+def test_window_read_latency_does_not_disable_the_rtu_store_key(tmp_path):
+    cfg = _am243x_with_rtu_window(tmp_path, "read_latency = 9")
+    ctrl = Simulator(str(cfg))._ctrl_regions["rtu0"]
+    assert ctrl.deterministic_read_stalls(0x23000, 4, requester="RTU0") == 9
+    assert ctrl.calc_write_stalls(0x23000, 4, requester="RTU0") == 2
+
+
+def test_window_write_latency_overrides_only_the_rtu_store_key(tmp_path):
+    cfg = _am243x_with_rtu_window(tmp_path, "write_latency = 7")
+    ctrl = Simulator(str(cfg))._ctrl_regions["rtu0"]
+    assert ctrl.deterministic_read_stalls(0x23000, 4, requester="RTU0") == 3
+    assert ctrl.calc_write_stalls(0x23000, 4, requester="RTU0") == 7
+
+
+def test_another_core_or_the_host_storing_to_the_rtu_window_pays_the_window_cost():
+    sim = Simulator(str(ROOT / "config" / "memory_am243x.cfg"))
+    for addr in (0x23008, 0x23020):
+        region = sim.memory._find_region(addr)
+        assert region.calc_write_stalls(addr, 4, requester="RTU0") == 2
+        assert region.calc_write_stalls(addr, 4, requester="PRU0") == region.write_latency == 1
+        assert region.calc_write_stalls(addr, 4) == 1

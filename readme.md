@@ -139,6 +139,7 @@ The simulator loads `memory.cfg` at startup. Six built-in configs are provided i
 | `memory_am64x.cfg` | AM64x | Same PRU_ICSSG as AM243x (the A53 cores are not modeled); uses `constants_am243x.cfg` |
 | `memory_am263x.cfg` | AM263x | |
 | `memory_am261x.cfg` | AM261x | MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
+| `memory_am261x_200mhz.cfg` | AM261x | 200 MHz ICSSM clock variant: MSRAM 12 + 10 cycles per word. `memory_am261x.cfg` is the 225 MHz SDK default (12 + 9 per word) |
 | `memory_am62x.cfg` | AM62x | Started from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). CTRL timing measured on AM62x silicon; MS_RAM timing not verified |
 | `memory_am335x.cfg` | AM335x | Community addition, not validated by TI on hardware. PRU-ICSS at 200 MHz, measured on a BeagleBone Black: local RAM, CFG and CTRL costs, and the isolated DDR read latency (first 1 MB of DDR mapped). IEP, INTC and L4 peripherals are not mapped |
 
