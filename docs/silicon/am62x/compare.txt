@@ -1,0 +1,2 @@
+docs/silicon/am62x/results.jsonl: 35/35 cases: every CYCLE read identical and stable; 2/35 identical in all 30 registers
+35/35 cases in index.json have results

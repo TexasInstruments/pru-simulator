@@ -7,8 +7,9 @@ simulator through an MCP server.
 ## Supported features
 
 The simulator models **AM243x/AM64x** (PRU_ICSSG) and **AM261x/AM263x**
-(PRU-ICSSM), all with V4 ISA. **AM62x** is also selectable; its profile is copied from
-AM261x and not verified on hardware. Integrated accelerators differ by target; see
+(PRU-ICSSM), all with V4 ISA. **AM62x** is also selectable; its profile started as a
+copy of AM261x. Its CTRL window timing (CYCLE, COUNTER_ENABLE, CTRL load and store
+costs) is measured on AM62x silicon; MS_RAM timing is still AM261x's and not verified. Integrated accelerators differ by target; see
 [device capabilities](docs/device_capabilities.md) for the hardware profiles,
 unsupported-transfer diagnostics and silicon evidence.
 
@@ -132,7 +133,7 @@ The simulator loads `memory.cfg` at startup. Six built-in configs are provided i
 | `memory_am263x.cfg` | AM263x | |
 | `memory_am261x.cfg` | AM261x | MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
 | `memory_am261x_200mhz.cfg` | AM261x | 200 MHz ICSSM clock variant: MSRAM 12 + 10 cycles per word. `memory_am261x.cfg` is the 225 MHz SDK default (12 + 9 per word) |
-| `memory_am62x.cfg` | AM62x | Copied from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). Timing not verified on hardware |
+| `memory_am62x.cfg` | AM62x | Started from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). CTRL timing measured on AM62x silicon; MS_RAM timing not verified |
 
 Switch config by editing `memory.cfg` or copying one of the `config/` files over it.
 
