@@ -2,8 +2,9 @@
 
 For each Simulator a test creates and each core it loads, records the target,
 core, source text, final registers, halted/fault state, every address the
-program read or wrote while stepping, and any host-side bus writes (setup the
-silicon run could not reproduce). Writes CAPTURE_OUT (JSON) at session end.
+program read or wrote while stepping, and any host-side setup the silicon run
+could not reproduce: bus writes, scratchpad writes, and turning on the
+scratchpad shift from outside the program. Writes CAPTURE_OUT (JSON) at session end.
 """
 import json
 import os
@@ -13,6 +14,7 @@ import pytest
 
 import simulator
 from mem.memory_bus import MemoryBus
+from xfr.xfr_bus import XFRBus
 
 _RECORDS = []
 _SIMS = []
@@ -69,11 +71,46 @@ def _read(self, addr, length, **kw):
     return _orig_read(self, addr, length, **kw)
 
 
+def _host_xfr(bus, what):
+    # Scratchpad setup bypasses the memory bus, so record it here.
+    sim = _STATE["cur"]
+    if (sim is not None and hasattr(sim, "_cap") and getattr(sim, "xfr", None) is bus
+            and not _STATE["stepping"]):
+        sim._cap["host_writes"].append(what)
+
+
+_orig_xfr_xout = XFRBus.xout
+_orig_xfr_xchg = XFRBus.xchg
+
+
+def _xfr_xout(self, device_id, offset, data):
+    _host_xfr(self, ["xfr", device_id, offset, len(data)])
+    return _orig_xfr_xout(self, device_id, offset, data)
+
+
+def _xfr_xchg(self, device_id, offset, data):
+    _host_xfr(self, ["xfr", device_id, offset, len(data)])
+    return _orig_xfr_xchg(self, device_id, offset, data)
+
+
+def _get_shift(self):
+    return self.__dict__.get("_cap_shift_en", False)
+
+
+def _set_shift(self, value):
+    if value:
+        _host_xfr(self, ["xfr_shift_en", 1])
+    self.__dict__["_cap_shift_en"] = value
+
+
 simulator.Simulator.__init__ = _init
 simulator.Simulator.load = _load
 simulator.Simulator.step = _step
 MemoryBus.write = _write
 MemoryBus.read = _read
+XFRBus.xout = _xfr_xout
+XFRBus.xchg = _xfr_xchg
+XFRBus.xfr_shift_en = property(_get_shift, _set_shift)
 
 
 @pytest.hookimpl(hookwrapper=True)

@@ -7,7 +7,8 @@ Keeps each distinct (target, core, program) that:
   - was loaded by a simulator built from a stock preset in config/ (a
     test's own config file checks how config is read, not silicon),
   - ran to HALT in the simulator without a fault,
-  - needed no host-side setup (no bus write from outside the program),
+  - needed no host-side setup (no bus or scratchpad write, and no scratchpad
+    shift turned on, from outside the program),
   - stored only inside the PRU-ICSS (below 0x40000), and
   - loaded only inside the PRU-ICSS, or on AM335x from the DDR window.
 Everything else (fault tests, programs that preload memory, CTRL windows
@@ -99,9 +100,9 @@ def run_watching_cycle(sim, core, is_ddr=lambda a: False, limit=50_000):
         seen["reads"].append((addr, length))
         return orig(addr, length, **kw)
 
-    def watch_write(addr, data, _orig=bus.write):
+    def watch_write(addr, data, _orig=bus.write, **kw):
         seen["writes"].append((addr, len(data)))
-        return _orig(addr, data)
+        return _orig(addr, data, **kw)
 
     def watch_vbus(orig_fn):
         def f(addr, data_or_len, *a, **kw):
