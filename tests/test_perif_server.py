@@ -123,7 +123,7 @@ def test_run_capture_samples_every_instruction_for_the_graph():
                       "addr": 0x260E8, "value": 0})
         ws.receive_json()
         ws.send_json({"action": "load", "core": "pru0",
-                      "source": (src / "perif_duty_cycle_sweep.asm").read_text()})
+                      "source": (src / "perif_duty_cycle_sweep.asm").read_text(encoding="utf-8")})
         ws.receive_json()
 
         ws.send_json({"action": "run", "core": "pru0",
@@ -176,7 +176,7 @@ def test_run_capture_decimates_in_gp_mode():
         ws.send_json({"action": "reset", "core": "pru0"})
         ws.receive_json()
         ws.send_json({"action": "load", "core": "pru0",
-                      "source": (src / "uart_tx.asm").read_text()})
+                      "source": (src / "uart_tx.asm").read_text(encoding="utf-8")})
         ws.receive_json()
 
         ws.send_json({"action": "run", "core": "pru0",
@@ -220,10 +220,10 @@ def test_run_multicore_paces_perif_demo():
                       "channel": 0, "enabled": True})
         ws.receive_json(); ws.receive_json()
         ws.send_json({"action": "load", "core": "pru0",
-                      "source": (src / "perif_tx_pattern.asm").read_text()})
+                      "source": (src / "perif_tx_pattern.asm").read_text(encoding="utf-8")})
         ws.receive_json()
         ws.send_json({"action": "load", "core": "pru1",
-                      "source": (src / "perif_rx_capture.asm").read_text()})
+                      "source": (src / "perif_rx_capture.asm").read_text(encoding="utf-8")})
         ws.receive_json()
 
         for _ in range(60):
@@ -325,7 +325,7 @@ def test_state_carries_tx_clk_pin_for_graph_lanes():
                       "addr": 0x260E8, "value": 0})      # continuous mode
         ws.receive_json()
         ws.send_json({"action": "load", "core": "pru0",
-                      "source": (src / "perif_tx_pattern.asm").read_text()})
+                      "source": (src / "perif_tx_pattern.asm").read_text(encoding="utf-8")})
         ws.receive_json()
 
         clk_seen, data_seen = set(), set()
@@ -365,7 +365,7 @@ def test_state_carries_out_en_and_mode_for_perif_graph_lanes():
                       "addr": 0x260E8, "value": 0})      # continuous mode
         ws.receive_json()
         ws.send_json({"action": "load", "core": "pru0",
-                      "source": (src / "perif_tx_pattern.asm").read_text()})
+                      "source": (src / "perif_tx_pattern.asm").read_text(encoding="utf-8")})
         ws.receive_json()
 
         oe_seen = set()

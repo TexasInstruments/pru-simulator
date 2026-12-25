@@ -353,13 +353,38 @@ async def put_source_file(path: str, request: Request):
     return {"ok": True}
 
 
-def _replace_config(text: str, path: str | None = None) -> Simulator:
+# Windows refuses to replace or delete a file while a virus scanner or the
+# search indexer has it open, which they often do just after it was written.
+# The lock normally clears within milliseconds. Elsewhere a PermissionError is
+# a real one, so it is not retried.
+_FILE_LOCK_RETRY_S = 2.0 if os.name == "nt" else 0.0
+
+
+async def _retry_while_locked(operation, *args) -> None:
+    """Call operation(*args), retrying a PermissionError for up to
+    _FILE_LOCK_RETRY_S seconds before letting it through. The dashboard keeps
+    serving other requests between attempts."""
+    deadline = time.monotonic() + _FILE_LOCK_RETRY_S
+    delay = 0.002
+    while True:
+        try:
+            operation(*args)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 0.05)
+
+
+async def _replace_config(text: str, path: str | None = None) -> Simulator:
     """Build a Simulator from *text*, then make *text* the content of *path*
     (default: the active config_path).
 
     The text is validated through a temp file beside *path* (so lookups
     relative to the config directory resolve the same way) and only replaces
-    *path* once the Simulator built; a bad config leaves the file as it was."""
+    *path* once the Simulator built; a bad config leaves the file as it was.
+    Call it with _config_lock held: it can wait for a locked file."""
     path = config_path if path is None else path
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
@@ -377,11 +402,11 @@ def _replace_config(text: str, path: str | None = None) -> Simulator:
             # Parser errors quote the file name; report path, not the temp file.
             msg = str(e).replace(repr(tmp_path)[1:-1], repr(path)[1:-1])
             raise ValueError(msg.replace(tmp_path, path)) from e
-        os.replace(tmp_path, path)
+        await _retry_while_locked(os.replace, tmp_path, path)
         return new_sim
     finally:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            await _retry_while_locked(os.remove, tmp_path)
 
 
 @app.put("/config")
@@ -390,7 +415,7 @@ async def put_config(request: Request):
     text = (await request.body()).decode("utf-8")
     async with _config_lock:
         try:
-            sim = _replace_config(text)
+            sim = await _replace_config(text)
             _iep_clock_override = None   # a saved config speaks for itself
             _clear_history()
             _stop_execution()
@@ -512,7 +537,7 @@ async def put_clock_speed(request: Request):
             text = _set_ini_value(text, "device", "pru_clock_mhz", str(mhz))
             # The per-core key is gone; drop a stale line so the config still loads.
             text = _drop_ini_key(text, "device", "pru1_clock_mhz")
-            sim = _replace_config(text)
+            sim = await _replace_config(text)
             _apply_iep_override()
             _clear_history()
             _stop_execution()
@@ -603,18 +628,18 @@ async def put_processor(request: Request):
                 unchanged = home_clock == current or current not in ALLOWED_CLOCK_MHZ
                 scratch = _runtime_copy_path(source) + ".scratch"
                 try:
-                    new_sim = _replace_config(text, scratch)
+                    new_sim = await _replace_config(text, scratch)
                 finally:
                     if os.path.exists(scratch):
-                        os.remove(scratch)
+                        await _retry_while_locked(os.remove, scratch)
                 if unchanged:
                     new_path = HOME_CONFIG_PATH
                 else:
                     new_path = _runtime_copy_path("memory_home.cfg")
-                    _replace_config(text, new_path)
+                    await _replace_config(text, new_path)
             else:
                 new_path = _runtime_copy_path(source)
-                new_sim = _replace_config(text, new_path)
+                new_sim = await _replace_config(text, new_path)
             sim, config_path = new_sim, new_path
             _apply_iep_override()
             _clear_history()

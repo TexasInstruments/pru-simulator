@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -50,6 +51,99 @@ def test_put_config_writes_to_disk(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert response.json()["ok"] is True
     assert "; patched" in cfg_file.read_text()
+
+
+def _config_with_locked_file(tmp_path, monkeypatch, operation, failures, retry_s):
+    """Point the server at a config in tmp_path and make os.<operation> raise
+    PermissionError the first *failures* times, as Windows does while another
+    process has the file open. Returns the config path and the call log."""
+    import ui.server as srv
+    cfg_file = tmp_path / "memory.cfg"
+    cfg_file.write_text("[device]\ntarget = AM243x\n")
+    monkeypatch.setattr(srv, "config_path", str(cfg_file))
+    monkeypatch.setattr(srv, "sim", Simulator(config_path=str(cfg_file)))
+    monkeypatch.setattr(srv, "_FILE_LOCK_RETRY_S", retry_s)
+    real, calls = getattr(srv.os, operation), []
+
+    def locked(*args):
+        calls.append(args)
+        if len(calls) <= failures:
+            raise PermissionError(13, "Access is denied", args[0])
+        return real(*args)
+
+    monkeypatch.setattr(srv.os, operation, locked)
+    return cfg_file, calls
+
+
+def test_put_config_waits_for_a_briefly_locked_file(tmp_path, monkeypatch):
+    cfg_file, calls = _config_with_locked_file(tmp_path, monkeypatch, "replace", 3, 30.0)
+
+    response = client.put("/config", content="[device]\ntarget = AM261x\n")
+
+    assert response.status_code == 200
+    assert len(calls) >= 4   # a real lock on Windows can add retries
+    assert "AM261x" in cfg_file.read_text()
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
+
+
+def test_put_config_reports_a_file_that_stays_locked(tmp_path, monkeypatch):
+    cfg_file, calls = _config_with_locked_file(tmp_path, monkeypatch, "replace", 10**9, 0.0)
+
+    response = client.put("/config", content="[device]\ntarget = AM261x\n")
+
+    assert response.status_code == 400
+    assert "Access is denied" in response.json()["error"]
+    assert len(calls) == 1   # no retry time configured, as outside Windows
+    assert "AM243x" in cfg_file.read_text()
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
+
+
+def test_rejected_config_removes_a_briefly_locked_temp_file(tmp_path, monkeypatch):
+    cfg_file, calls = _config_with_locked_file(tmp_path, monkeypatch, "remove", 3, 30.0)
+
+    response = client.put("/config", content="[device]\ntarget = am234x\n")
+
+    assert response.status_code == 400
+    assert "am234x" in response.json()["error"]
+    assert len(calls) >= 4   # a real lock on Windows can add retries
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
+
+
+def test_dashboard_answers_while_a_config_file_is_locked(tmp_path, monkeypatch):
+    """The file is released only after another request was answered, so a wait
+    that blocks the event loop runs into the retry limit instead."""
+    import ui.server as srv
+    cfg_file, calls = _config_with_locked_file(tmp_path, monkeypatch, "replace", 0, 5.0)
+    replace, released = srv.os.replace, []
+
+    def locked_until_released(*args):
+        if not released:
+            calls.append(args)
+            raise PermissionError(13, "Access is denied", args[0])
+        return replace(*args)
+
+    monkeypatch.setattr(srv.os, "replace", locked_until_released)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            put = asyncio.create_task(
+                http.put("/config", content="[device]\ntarget = AM261x\n"))
+            while not calls and not put.done():
+                await asyncio.sleep(0)
+            during = await http.get("/config/processor")
+            still_waiting = not put.done()
+            released.append(True)
+            return during, still_waiting, await put
+
+    during, still_waiting, response = asyncio.run(scenario())
+
+    assert still_waiting
+    assert during.json()["processor"] == "AM243x"   # the old simulator until the file is in place
+    assert response.status_code == 200
+    assert srv.sim.target == "AM261x"
+    assert "AM261x" in cfg_file.read_text()
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
 
 
 def test_put_config_unknown_target_returns_400_and_keeps_the_live_simulator(
@@ -536,7 +630,7 @@ def test_configured_reset_uses_backend_policy_when_iep_rate_is_omitted(tmp_path,
 
 def test_ws_ssi_attach_then_load_current_abi_firmware_keeps_session(fresh_sim):
     from pathlib import Path
-    source = Path('source/ssi_generic_emulator.asm').read_text()
+    source = Path('source/ssi_generic_emulator.asm').read_text(encoding='utf-8')
     sent = _run_websocket_actions([
         {'action': 'device_attach', 'core': 'pru1', 'profile': 'ssi_encoder'},
         {'action': 'load', 'core': 'pru1', 'filename': 'ssi_generic_emulator.asm', 'source': source},

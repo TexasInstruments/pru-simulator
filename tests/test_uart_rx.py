@@ -21,7 +21,7 @@ def make_uart_core(asm_path: str | Path) -> PRUCore:
     ct = ConstantTable()
     ct.entries[24] = 0x00000000  # c24 = DRAM0 base
     core = PRUCore("PRU0", mem, xfr, io, ct)
-    source = Path(asm_path).read_text()
+    source = Path(asm_path).read_text(encoding="utf-8")
     errors = core.load_asm(source)
     assert errors == [], f"Assembly errors: {errors}"
     return core
@@ -191,7 +191,7 @@ class TestUARTRXSimulatorIntegration:
     def test_simulator_uart_inject_single_frame(self, nominal_config):
         """Simulator.uart_inject() loads assembly and receives one frame."""
         sim = Simulator(nominal_config)
-        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text()
+        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text(encoding="utf-8")
         sim.load("pru0", asm_source)
 
         payload = [0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x57, 0x6F, 0x72, 0x6C, 0x64, 0x21]
