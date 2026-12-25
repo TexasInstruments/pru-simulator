@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -105,6 +106,43 @@ def test_rejected_config_removes_a_briefly_locked_temp_file(tmp_path, monkeypatc
     assert response.status_code == 400
     assert "am234x" in response.json()["error"]
     assert len(calls) >= 4   # a real lock on Windows can add retries
+    assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
+
+
+def test_dashboard_answers_while_a_config_file_is_locked(tmp_path, monkeypatch):
+    """The file is released only after another request was answered, so a wait
+    that blocks the event loop runs into the retry limit instead."""
+    import ui.server as srv
+    cfg_file, calls = _config_with_locked_file(tmp_path, monkeypatch, "replace", 0, 5.0)
+    replace, released = srv.os.replace, []
+
+    def locked_until_released(*args):
+        if not released:
+            calls.append(args)
+            raise PermissionError(13, "Access is denied", args[0])
+        return replace(*args)
+
+    monkeypatch.setattr(srv.os, "replace", locked_until_released)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            put = asyncio.create_task(
+                http.put("/config", content="[device]\ntarget = AM261x\n"))
+            while not calls and not put.done():
+                await asyncio.sleep(0)
+            during = await http.get("/config/processor")
+            still_waiting = not put.done()
+            released.append(True)
+            return during, still_waiting, await put
+
+    during, still_waiting, response = asyncio.run(scenario())
+
+    assert still_waiting
+    assert during.json()["processor"] == "AM243x"   # the old simulator until the file is in place
+    assert response.status_code == 200
+    assert srv.sim.target == "AM261x"
+    assert "AM261x" in cfg_file.read_text()
     assert [p.name for p in tmp_path.iterdir()] == ["memory.cfg"]
 
 

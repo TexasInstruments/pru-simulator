@@ -141,6 +141,32 @@ def test_round_trip_never_rewrites_memory_cfg(repo_home):
     assert client.get("/cores").json() == cores
 
 
+def test_switch_home_waits_for_a_briefly_locked_scratch_file(repo_home, monkeypatch):
+    import ui.server as srv
+
+    home_target = srv.sim.target
+    other = next(t for t in client.get("/config/processor").json()["choices"]
+                 if t != home_target)
+    assert client.put("/config/processor", json={"processor": other}).status_code == 200
+    monkeypatch.setattr(srv, "_FILE_LOCK_RETRY_S", 30.0)
+    remove, failures = srv.os.remove, []
+
+    def locked(path):
+        if str(path).endswith(".scratch") and len(failures) < 3:
+            failures.append(path)
+            raise PermissionError(13, "Access is denied", path)
+        return remove(path)
+
+    monkeypatch.setattr(srv.os, "remove", locked)
+
+    response = client.put("/config/processor", json={"processor": home_target})
+
+    assert response.status_code == 200, response.text
+    assert len(failures) == 3
+    assert srv.sim.target == home_target
+    assert not list(Path(srv.RUNTIME_DIR).glob("*.scratch"))
+
+
 def test_clock_change_while_switched_writes_only_the_runtime_copy(repo_home):
     import ui.server as srv
 
