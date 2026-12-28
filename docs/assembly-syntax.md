@@ -9,6 +9,19 @@ locations are relative to the included file). A few preprocessing failures, such
 as an unterminated `.macro` or an `.if` problem, report the line of the construct
 that opened them or none at all.
 
+- `set` and `clr` accept `set r30.t5`, `set r1, r2.t5`, and
+  `set r1, r2, 5` (also register-valued bit positions). Byte and word selectors
+  work in each register position, including `set r1.b2.t5` and
+  `clr r1.w1, r2.b3.t7`. The bit suffix is relative to the selected field.
+  These forms were checked against clpru/dispru 2.3.3.
+  `qbbs label, r31.t5` and `qbbc label, r1.b2.t5` follow SPRUIJ2,
+  pp. 42–43, format 2; clpru 2.3.3 rejects this shorthand, so use three
+  operands when assembling with that toolchain. Explicit bit-index immediates
+  accept the assembler's 8-bit encoding (0–255); execution uses the low five
+  bits, as specified by the SET/CLR and QBBS/QBBC operations in SPRUIJ2.
+  Suffix indices must be 0–31. Invalid operand counts, misplaced bit suffixes,
+  register numbers and branch targets are load errors.
+
 - `call target` expands to `jal r3.w2, target`; `ret` expands to `jmp r3.w2`.
   Inline colon labels work. These are simulator conveniences using the R3.w2
   return convention: **clpru 2.3.3 rejects the bare CALL/RET spellings**. Use the

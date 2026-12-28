@@ -26,7 +26,7 @@ def _sim():
 
 def test_literal_out_of_range_bit_is_rejected():
     """This already worked; pinned so the new Label check cannot regress it."""
-    errs = _sim().load("pru0", "ldi r1, 0\nqbbc done, r1, 99\ndone:\nhalt")
+    errs = _sim().load("pru0", "ldi r1, 0\nqbbc done, r1, 256\ndone:\nhalt")
     assert errs and "out of range for bit position" in errs[0]
 
 

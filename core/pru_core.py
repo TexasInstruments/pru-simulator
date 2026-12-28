@@ -502,7 +502,7 @@ class PRUCore:
         elif op == "QBBS":
             label, reg, bit = instr.operands
             reg_val = self._read_operand(reg)
-            bit_val = self._read_operand(bit)
+            bit_val = self._read_operand(bit) & 0x1F  # SPRUIJ2 QBBS operation
             if self._branch.qbbs(reg_val, bit_val):
                 self.pc = self._read_operand(label)
                 branch_taken = True
@@ -510,7 +510,7 @@ class PRUCore:
         elif op == "QBBC":
             label, reg, bit = instr.operands
             reg_val = self._read_operand(reg)
-            bit_val = self._read_operand(bit)
+            bit_val = self._read_operand(bit) & 0x1F  # SPRUIJ2 QBBC operation
             if self._branch.qbbc(reg_val, bit_val):
                 self.pc = self._read_operand(label)
                 branch_taken = True

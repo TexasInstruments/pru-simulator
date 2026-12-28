@@ -18,7 +18,7 @@ from core.preprocessor import Preprocessor, SourceLine
 from core.operands import parse_operand, Immediate, Label, Register, MVIOperand, BitField
 
 # Supported opcodes and their expected operand counts.
-# A tuple means any of those counts is acceptable (e.g. SET/CLR have 1- and 3-operand forms).
+# A tuple means any of those counts is acceptable.
 _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     # Memory
     "LBBO": 4, "SBBO": 4, "LBCO": 4, "SBCO": 4,
@@ -29,8 +29,8 @@ _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     "AND": 3, "OR":  3, "XOR": 3,
     "LSL": 3, "LSR": 3,
     "MIN": 3, "MAX": 3, "LMBD": 3,
-    # SET/CLR: 1-operand bit-field form (SET r5.t3) or 3-operand form (SET Rd, Rn, bn)
-    "SET": (1, 3), "CLR": (1, 3),
+    # SET/CLR: in-place suffix, destination + suffix, or three explicit operands.
+    "SET": (1, 2, 3), "CLR": (1, 2, 3),
     # ALU – 2 operands
     "LDI": 2, "MOV": 2, "NOT": 2,
     # Branches
@@ -82,8 +82,8 @@ _OPERAND_RANGES: dict[str, list[tuple[int, int, str]]] = {
     # Shifts/bits: OP(31)
     "LSL": [(2, 31, "shift amount (0-31)")],
     "LSR": [(2, 31, "shift amount (0-31)")],
-    "SET": [(2, 31, "bit position (0-31)")],
-    "CLR": [(2, 31, "bit position (0-31)")],
+    "SET": [(2, 255, "bit position encoding (0-255)")],
+    "CLR": [(2, 255, "bit position encoding (0-255)")],
     # Conditional branches: 3rd operand OP(255), except QBBS/QBBC use OP(31)
     "QBEQ": [(2, 255, "8-bit immediate (0-255)")],
     "QBNE": [(2, 255, "8-bit immediate (0-255)")],
@@ -91,8 +91,8 @@ _OPERAND_RANGES: dict[str, list[tuple[int, int, str]]] = {
     "QBGE": [(2, 255, "8-bit immediate (0-255)")],
     "QBLT": [(2, 255, "8-bit immediate (0-255)")],
     "QBLE": [(2, 255, "8-bit immediate (0-255)")],
-    "QBBS": [(2, 31, "bit position (0-31)")],
-    "QBBC": [(2, 31, "bit position (0-31)")],
+    "QBBS": [(2, 255, "bit position encoding (0-255)")],
+    "QBBC": [(2, 255, "bit position encoding (0-255)")],
     # Loop
     "LOOP": [(1, 256, "loop count (0-256)")],
     # Memory ops: 3rd is OP(255), 4th is IM(124)
@@ -414,6 +414,23 @@ class Parser:
             raise SyntaxError(f"line {source_line}: unknown mnemonic or unsupported directive '{parts[0]}'")
         operands: list = []
 
+        # SPRUIJ2 SET/CLR formats and QBBS/QBBC format 2. Normalize the
+        # suffix before parsing so byte/word selectors retain their width.
+        if len(parts) > 1 and opcode in ("SET", "CLR", "QBBS", "QBBC"):
+            tokens = self._split_operands(parts[1])
+            if any(not token.strip() for token in tokens):
+                raise SyntaxError(f"line {source_line}: {opcode} has an empty operand")
+            suffix = re.fullmatch(r"(r\d+(?:\.[bw][0-3])?)\.t(\d+)", tokens[-1].strip(), re.I)
+            short_counts = (1, 2) if opcode in ("SET", "CLR") else (2,)
+            if suffix and len(tokens) in short_counts:
+                reg, bit = suffix.groups()
+                if not 0 <= int(bit) <= 31:
+                    raise SyntaxError(f"line {source_line}: bit suffix must be 0-31")
+                tokens[-1:] = [reg, bit]
+                if opcode in ("SET", "CLR") and len(tokens) == 2:
+                    tokens.insert(0, reg)
+                parts[1] = ", ".join(tokens)
+
         if len(parts) > 1:
             raw_operands = parts[1]
 
@@ -460,15 +477,14 @@ class Parser:
                 )
 
         if opcode in ("SET", "CLR", "QBBS", "QBBC"):
-            short = 1 if opcode in ("SET", "CLR") else 2
-            if len(operands) == short:
-                field = operands[-1]
-                if not isinstance(field, BitField):
-                    raise SyntaxError(f"line {source_line}: {opcode} shorthand requires a register bit suffix")
-                reg = Register(field.reg, 0, 32)
-                operands = ([reg, reg] if short == 1 else [operands[0], reg]) + [Immediate(field.bit)]
-            if not isinstance(operands[1], Register) or (short == 1 and not isinstance(operands[0], Register)):
+            if len(operands) != 3:
+                raise SyntaxError(f"line {source_line}: {opcode} shorthand requires a register bit suffix")
+            if not isinstance(operands[1], Register) or (opcode in ("SET", "CLR") and not isinstance(operands[0], Register)):
                 raise SyntaxError(f"line {source_line}: {opcode} requires register operands")
+            if opcode in ("QBBS", "QBBC") and not isinstance(operands[0], (Immediate, Label)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires a label or instruction address")
+            if any(isinstance(op, Register) and not 0 <= op.index <= 31 for op in operands):
+                raise SyntaxError(f"line {source_line}: register number must be 0-31")
             if not isinstance(operands[2], (Immediate, Register, Label)):
                 raise SyntaxError(f"line {source_line}: {opcode} requires a bit position or register")
 
