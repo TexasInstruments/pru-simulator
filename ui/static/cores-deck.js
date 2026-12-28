@@ -8,7 +8,7 @@ function createCoresDeck(root, handlers) {
   root.innerHTML = `<button type="button" id="cores-toggle" aria-expanded="false" aria-controls="cores-deck">
     <b>CORES</b><span class="cores-pill-items"></span><span class="cores-mode"></span><span class="cores-chevron" aria-hidden="true">▾</span></button>
     <div class="cores-hover-bridge" id="cores-deck" inert><div class="cores-deck-surface">
-    <div class="cores-cards">${PruCores.ORDER.map((core,i) => `<section class="core-card" data-card="${core}" style="--core-color:var(--core-${core});--deck-index:${i};--deck-rotation:${[-6,4,-3,7][i]}deg">
+    <div class="cores-cards">${PruCores.ORDER.map((core,i) => `<section class="core-card" data-card="${core}" style="--core-color:var(--core-${core});--deck-index:${i};--deck-rotation:${[-6,4,-3,7,-5,6][i]}deg">
       <button type="button" class="core-card-heading" data-solo="${core}" title="Show only ${core.toUpperCase()}"><span class="core-status-dot"></span><b>${core.toUpperCase()}</b><small data-core-pc>PC 0</small></button>
       <div class="core-card-toggles"><button type="button" data-use="${core}" aria-pressed="false">${chipIcon}Use</button><button type="button" data-show="${core}" aria-pressed="false">${eyeIcon}Show</button></div>
       <div class="core-card-clock"><b data-core-rate></b></div>
@@ -23,7 +23,7 @@ function createCoresDeck(root, handlers) {
   const indicators = {};
   for (const core of PruCores.ORDER) {
     const indicator = document.createElement('span'); indicator.style.setProperty('--core-color',`var(--core-${core})`);
-    indicator.innerHTML = `<span class="core-status-dot"></span><b><span class="core-name-full">${core.toUpperCase()}</span><span class="core-name-short">${core.replace('pru','P').replace('rtu','R')}</span></b>`;
+    indicator.innerHTML = `<span class="core-status-dot"></span><b><span class="core-name-full">${core.toUpperCase()}</span><span class="core-name-short">${core.replace('tx_pru','T').replace('pru','P').replace('rtu','R')}</span></b>`;
     pill.appendChild(indicator); indicators[core] = indicator;
   }
   function positionDeck() {

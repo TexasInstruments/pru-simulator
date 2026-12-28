@@ -76,7 +76,7 @@ _execution_cores = ["pru0"]
 
 def _selected_execution_cores():
     global _execution_cores
-    available = [name for name in ("pru0", "pru1", "rtu0", "rtu1") if name in sim.cores]
+    available = [name for name in ("pru0", "pru1", "rtu0", "rtu1", "tx_pru0", "tx_pru1") if name in sim.cores]
     _execution_cores = [name for name in available if name in _execution_cores] or available[:1]
     return list(_execution_cores)
 
@@ -131,7 +131,9 @@ def _device_api_for_current_sim() -> PRUSimulatorMCP:
 
 # ---- Step history (for step-back) ----------------------------------------
 _MAX_HISTORY = 500
-_history: dict[str, list] = {"pru0": [], "rtu0": [], "pru1": [], "rtu1": []}
+_history: dict[str, list] = {
+    "pru0": [], "rtu0": [], "pru1": [], "rtu1": [], "tx_pru0": [], "tx_pru1": [],
+}
 _history_order: list[tuple[str, dict]] = []
 
 
@@ -185,6 +187,9 @@ def _snapshot_core(c) -> dict:
         "loopback_mask": c.io_port.loopback_mask,
         "gpo_drive_mask": c.io_port.gpo_drive_mask,
         "gpio_loopback_mask": c.io_port.loopback_mask,
+        "host_interrupts": c.io_port.host_interrupts,
+        "last_r31_event": c.io_port.last_r31_event,
+        "r31_event_flags": c.io_port.r31_event_flags,
         "cycles": c.counters.cycles,
         "stall_cycles": c.counters.stall_cycles,
         "instruction_count": c.counters.instruction_count,
@@ -229,6 +234,9 @@ def _restore_core(c, snap: dict) -> None:
     c.io_port.gpi = snap["gpi"]
     c.io_port.loopback_mask = snap.get("loopback_mask", c.io_port.loopback_mask)
     c.io_port.gpo_drive_mask = snap.get("gpo_drive_mask", c.io_port.gpo_drive_mask)
+    c.io_port.host_interrupts = snap.get("host_interrupts", c.io_port.host_interrupts)
+    c.io_port.last_r31_event = snap.get("last_r31_event", c.io_port.last_r31_event)
+    c.io_port.r31_event_flags = snap.get("r31_event_flags", c.io_port.r31_event_flags)
     c.counters.cycles = snap["cycles"]
     c.counters.stall_cycles = snap["stall_cycles"]
     c.counters.instruction_count = snap["instruction_count"]
@@ -780,7 +788,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 sim.hard_reset()
                 await _send_state(websocket, core)
             elif action == "set_input":
-                sim.set_input(core, msg["pin"], bool(msg["value"]))
+                try:
+                    sim.set_input(core, msg["pin"], bool(msg["value"]))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
                 await _send_state(websocket, core)
             elif action == "get_state":
                 await _send_state(websocket, core, view_only=True)
@@ -1058,7 +1069,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 sim.memory.write(addr, value.to_bytes(4, 'little'))
                 await _send_state(websocket, core)
             elif action == "set_loopback":
-                sim.set_loopback(core, int(msg["group"]), bool(msg["enabled"]))
+                try:
+                    sim.set_loopback(core, int(msg["group"]), bool(msg["enabled"]))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
             elif action == "gpcfg_write":
                 sim.gpcfg_write(core, int(msg.get("mux_sel", 0)))
                 await _send_state(websocket, core)
@@ -1176,20 +1190,23 @@ async def websocket_endpoint(websocket: WebSocket):
                 frames = int(msg.get("frames", 1))
                 pru = sim._get_core(core)
                 trigger_cycle = pru.counters.cycles + 5
-                sim.uart_inject(
-                    core=core,
-                    pin=pin,
-                    payload=payload,
-                    baudrate=baudrate,
-                    trigger_cycle=trigger_cycle,
-                    frames=frames,
-                )
-                await websocket.send_text(json.dumps({
-                    "type": "uart_inject_ok",
-                    "trigger_cycle": trigger_cycle,
-                    "payload_len": len(payload),
-                    "frames": frames,
-                }))
+                try:
+                    sim.uart_inject(
+                        core=core,
+                        pin=pin,
+                        payload=payload,
+                        baudrate=baudrate,
+                        trigger_cycle=trigger_cycle,
+                        frames=frames,
+                    )
+                    await websocket.send_text(json.dumps({
+                        "type": "uart_inject_ok",
+                        "trigger_cycle": trigger_cycle,
+                        "payload_len": len(payload),
+                        "frames": frames,
+                    }))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
             else:
                 await websocket.send_json({"type": "error", "tag": "ws",
                                            "errors": [f"unknown action {action!r}"]})
@@ -1403,7 +1420,7 @@ def _state(core, at_breakpoint=False, captured=False):
     regs[31] = c.io_port.read_r31()
     # GPO pins derived from R30 register value (avoids drift after reset)
     r30 = c.registers.read_full(30)
-    gpo_pins = [(r30 >> i) & 1 for i in range(20)]
+    gpo_pins = [(r30 >> i) & 1 for i in range(20)] if c.io_port.has_gpio_pins else []
     sd_data = sim.sd_state(core)
     perif_data = sim.perif_state(core)
     i2c_data = sim.i2c_state(core)
