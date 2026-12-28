@@ -188,3 +188,19 @@ test('Use reveals a core that was hidden in Source and Registers', () => {
   assert.deepEqual(paneCores(d.sourcePanes).sort(), ['pru0', 'rtu0']);
   assert.deepEqual(paneCores(d.regBody).sort(), ['pru0', 'rtu0']);
 });
+
+test('six cores render into source and register panes with CSS 5/6-pane rules', () => {
+  const six = ['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1'];
+  const d = dashboard({ used: six, shown: six, focus: 'pru0' });
+  d.context.availableCores = six;
+  d.context.renderCorePanes();
+  assert.equal(d.sourcePanes.dataset.count, '6');
+  assert.equal(d.regBody.dataset.count, '6');
+  assert.deepEqual(paneCores(d.sourcePanes), six);
+  assert.deepEqual(paneCores(d.regBody), six);
+  const css = read('cores.css');
+  assert.match(css, /\.source-panes\[data-count="5"\],\.source-panes\[data-count="6"\]/);
+  assert.match(css, /\.register-panes\[data-count="5"\],\.register-panes\[data-count="6"\]/);
+  assert.match(css, /--core-tx_pru0:/);
+  assert.match(css, /--core-tx_pru1:/);
+});

@@ -198,7 +198,7 @@ def test_put_processor_switches_to_am64x(processor_config):
     response = client.put("/config/processor", json={"processor": "AM64x"})
     assert response.status_code == 200 and response.json()["processor"] == "AM64x"
     assert srv.sim.target == "AM64x"
-    assert list(srv.sim.cores) == ["pru0", "rtu0", "pru1", "rtu1"]
+    assert list(srv.sim.cores) == ["pru0", "rtu0", "pru1", "rtu1", "tx_pru0", "tx_pru1"]
     assert client.get("/config/processor").json()["processor"] == "AM64x"
 
 

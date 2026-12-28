@@ -166,3 +166,11 @@ test('normalization and every action leave frozen inputs unchanged', () => {
   assert.deepEqual(state, { used: ['pru1', 'pru0'], shown: ['pru0'], focus: 'pru0' });
   assert.deepEqual(cores, ['rtu0', 'pru1', 'pru0']);
 });
+
+test('six-core ICSSG order includes tx_pru0 and tx_pru1 for use-all and show-all', () => {
+  const six = ['pru0', 'rtu0', 'pru1', 'rtu1', 'tx_pru0', 'tx_pru1'];
+  const usedAll = transition(initial, { type: 'use-all' }, six);
+  assert.deepEqual(usedAll.used, ['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1']);
+  const shownAll = transition(usedAll, { type: 'show-all' }, six);
+  assert.deepEqual(shownAll.shown, ['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1']);
+});

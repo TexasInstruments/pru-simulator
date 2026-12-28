@@ -432,10 +432,11 @@ def test_iep_configured_reset_retains_source_and_session_step_back(fresh_sim, mo
     assert not any(p['type'] == 'error' for p in sent)
     assert sent[1]['iep']['core_clock'] is True
     assert sent[1]['iep']['clock_mhz'] == fresh_sim._pru_clock_mhz
-    assert all(p['iep']['external_mhz'] == 333.333 for p in sent[2:6])
-    assert sent[6]['iep']['external_mhz'] == 211.25
-    assert sent[6]['iep']['override_mhz'] is None
-    assert sent[6]['iep']['core_clock'] is True
+    after_step_back = 2 + len(fresh_sim.cores)
+    assert all(p['iep']['external_mhz'] == 333.333 for p in sent[2:after_step_back])
+    assert sent[after_step_back]['iep']['external_mhz'] == 211.25
+    assert sent[after_step_back]['iep']['override_mhz'] is None
+    assert sent[after_step_back]['iep']['core_clock'] is True
     assert sent[-1]['iep']['external_mhz'] == 211.25
 
 
@@ -473,7 +474,7 @@ def test_unavailable_core_request_keeps_socket_and_advertises_actual_cores(fresh
     assert sent[0]['type'] == 'error'
     assert sent[1]['type'] == 'state'
     assert sent[1]['core'] == 'pru0'
-    assert sent[1]['available_cores'] == ['pru0', 'rtu0', 'pru1']
+    assert sent[1]['available_cores'] == ['pru0', 'rtu0', 'pru1', 'tx_pru0', 'tx_pru1']
     assert any(p['type'] == 'error' and 'partners' in p['errors'][0] for p in sent)
 
 

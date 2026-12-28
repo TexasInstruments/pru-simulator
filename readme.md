@@ -42,7 +42,7 @@ Status per processor:
 | Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI) | ✅ | ✅ | ✅ |
 | General PRU Specs | PRU cores | ✅ | ✅ | ✅ |
 | General PRU Specs | RTU_PRU (Auxiliary PRU) cores | ✅ | N/A | N/A |
-| General PRU Specs | TX_PRU (Transmit PRU) cores | ❌ | N/A | N/A |
+| General PRU Specs | TX_PRU (Transmit PRU) cores | ✅ | N/A | N/A |
 | General PRU Specs | INTC | ❌ | ❌ | ❌ |
 | Accelerators: Data Processing | MPY/MAC | ✅ | ✅ | ✅ |
 | Accelerators: Data Processing | Scratchpad | ✅ | ✅ | ✅ |

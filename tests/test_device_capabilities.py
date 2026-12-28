@@ -54,9 +54,12 @@ def test_icssm_has_only_prus_and_listed_accelerators(sim_config, target):
 @pytest.mark.parametrize("target", ["am243x", "am64x"])
 def test_icssg_keeps_existing_cores_and_widgets(sim_config, target):
     sim = Simulator(sim_config(target=target))
-    assert set(sim.cores) == {"pru0", "pru1", "rtu0", "rtu1"}
+    assert set(sim.cores) == {"pru0", "pru1", "rtu0", "rtu1", "tx_pru0", "tx_pru1"}
     for name, core in sim.cores.items():
-        assert {0xA0, 0xA1, 0xA2, 0x50, 0x51, 0x52, 0x53, 0x54} <= core.accelerators.keys()
+        if name.startswith("tx_pru"):
+            assert set(core.accelerators) == {0, 1, 0x64, 0xA0, 0xA1, 0xA2}
+        else:
+            assert {0xA0, 0xA1, 0xA2, 0x50, 0x51, 0x52, 0x53, 0x54} <= core.accelerators.keys()
         assert (core.task_ring is not None) == name.startswith("rtu")
 
 
