@@ -1,0 +1,47 @@
+"""Keep executable examples and the MCP tool reference in sync with the API."""
+
+from pathlib import Path
+import re
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from mcp_server.server import build_server
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = (ROOT / "docs/python_api.md").read_text(encoding="utf-8")
+BLOCKS = re.findall(r"^```(\w*)\n(.*?)^```", GUIDE, re.M | re.S)
+
+
+def test_python_guide_contains_only_executable_python_blocks():
+    assert BLOCKS
+    assert all(language == "python" for language, _ in BLOCKS)
+
+
+@pytest.mark.parametrize("code", [code for _, code in BLOCKS],
+                         ids=[f"example-{i + 1}" for i in range(len(BLOCKS))])
+def test_python_guide_examples(code, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    exec(compile(code, "docs/python_api.md", "exec"), {"__name__": "__main__"})
+
+
+def test_mcp_tool_table_matches_registered_methods(monkeypatch):
+    registered = set()
+
+    class RecordingServer:
+        def __init__(self, name):
+            pass
+
+        def add_tool(self, method, *, name, description):
+            registered.add(name)
+
+    monkeypatch.setitem(sys.modules, "mcp.server", SimpleNamespace(MCPServer=RecordingServer))
+    build_server()
+    assert registered
+    guide = (ROOT / "docs/mcp_server.md").read_text(encoding="utf-8")
+    table = guide.split("## Tool Reference", 1)[1].split("\n---", 1)[0]
+    documented = re.findall(r"^\| `(pru_\w+)` \|", table, re.M)
+    assert len(documented) == len(set(documented)), "duplicate tool table rows"
+    assert set(documented) == registered

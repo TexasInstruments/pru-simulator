@@ -87,6 +87,33 @@ def test_branch_r31_suffix_reads_input(opcode):
     assert sim.registers("pru0")[1] == 0
 
 
+@pytest.mark.parametrize("bit", range(32))
+def test_r31_suffix_reaches_command_write_hook(bit, monkeypatch):
+    sim = Simulator()
+    commands = []
+    port = sim.cores["pru0"].io_port
+    monkeypatch.setattr(port, "read_r31", lambda: 0)
+    monkeypatch.setattr(port, "write_r31", commands.append)
+    assert sim.load("pru0", f"set r31.t{bit}\nclr r31.t{bit}\nhalt") == []
+    sim.step("pru0", count=2)
+    # With a zero source, SET writes one bit and CLR writes zero (SPRUIJ2).
+    assert commands == [1 << bit, 0]
+    assert sim.cores["pru0"].counters.cycles == 2
+
+
+def test_explicit_fields_zero_extend_source_and_truncate_destination():
+    sim = Simulator()
+    assert sim.load("pru0", "clr r1.b2, r2.w1, r3.b3\nhalt") == []
+    registers = sim.cores["pru0"].registers
+    registers.write_full(1, 0x12345678)
+    registers.write_full(2, 0x00FF0000)
+    registers.write_full(3, 0x08000000)
+    sim.step("pru0")
+    # R2.w1 = 0xFF00; clearing bit 8 gives 0xFE00. Its low byte is zero;
+    # only R1.b2 changes (SPRUIJ2 CLR, register-field example).
+    assert sim.registers("pru0")[1] == 0x12005678
+
+
 @pytest.mark.parametrize("source", [
     "set r1", "clr r1, 5", "set r1.t5, r2.t6", "set r1.t5, r2, 5",
     "clr r1, r2.t5, 5", "set r1, r2, r3.t5", "set r32.t5",

@@ -39,7 +39,7 @@ Status per processor:
 
 | Category | Feature | AM243x, AM64x | AM261x, AM263x | AM62x |
 |---|---|---|---|---|
-| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI) | ✅ | ✅ | ✅ |
+| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI); [Python API](docs/python_api.md), [MCP server](docs/mcp_server.md) | ✅ | ✅ | ✅ |
 | General PRU Specs | PRU cores | ✅ | ✅ | ✅ |
 | General PRU Specs | RTU_PRU (Auxiliary PRU) cores | ✅ | N/A | N/A |
 | General PRU Specs | TX_PRU (Transmit PRU) cores | ❌ | N/A | N/A |
@@ -54,18 +54,18 @@ Status per processor:
 | Accelerators: Data Processing | Task Manager | ❌ | N/A | N/A |
 | Accelerators: Data Processing | Spinlock | ❌ | N/A | N/A |
 | Accelerators: Data Processing | Filter Data Base (FDB) | ❌ | N/A | N/A |
-| Accelerators: Data Movement | XFR2VBUS | ❌ | ❌ | ❌ |
-| Accelerators: Data Movement | PSI TX & RX | ❌ | N/A | N/A |
+| Accelerators: Data Movement | XFR2VBUS ([model limits](docs/xfr2vbus-trm-model-table.md)) | ✅ | ✅ | ✅ |
+| Accelerators: Data Movement | PSI TX & RX (XFRDMA queues; no PSI-L arbitration) | ✅ | N/A | N/A |
 | Accelerators: Data Movement | XFR2TR | ✅ | N/A | N/A |
 | Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A |
 | Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A |
 | Peripherals | UART | ❌ | ❌ | ❌ |
 | Peripherals | eCAP | ❌ | ❌ | ❌ |
-| Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
+| Peripherals | IEP0 timer/compare/capture only; IEP1 and DIGIO/EDIO not simulated ([limits](docs/device_capabilities.md#iep-simulation-limits)) | ✅ | ✅ | ✅ |
 | Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |
 | Peripherals | MDIO | ❌ | ❌ | N/A |
 | Peripherals | SGMII | ❌ | N/A | N/A |
-| Peripherals | PWM | ❌ | N/A | N/A |
+| Peripherals | PWM ([ICSSG PWM model](docs/icssg_pwm.md)) | ✅ | N/A | N/A |
 
 ### PRU I/O modes
 

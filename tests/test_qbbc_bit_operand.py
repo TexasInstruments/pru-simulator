@@ -1,4 +1,4 @@
-"""QBBS/QBBC bit operand must be a literal 0-31, and never crash the simulator.
+"""QBBS/QBBC bit operands must be encodable, and never crash the simulator.
 
 Regression for: an unresolved symbol in the bit slot became
 Label(resolved_addr=-1), passed load() with NO reported error, and then raised a

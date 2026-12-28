@@ -88,19 +88,19 @@ class TestShifts:
 
 
 # ---------------------------------------------------------------------------
-# SET/CLR — OP(31) on 3rd operand (3-operand form)
+# SET/CLR — clpru accepts an 8-bit encoding; execution uses the low five bits.
 # ---------------------------------------------------------------------------
 
 class TestSetClr:
     @pytest.mark.parametrize("op", ["set", "clr"])
     def test_max_valid(self, parser, op):
-        instrs = _parse(parser, f"{op} r0, r1, 31")
+        instrs = _parse(parser, f"{op} r0, r1, 255")
         assert instrs[0].opcode == op.upper()
 
     @pytest.mark.parametrize("op", ["set", "clr"])
     def test_exceeds_bit_position(self, parser, op):
         with pytest.raises(SyntaxError, match="out of range"):
-            _parse(parser, f"{op} r0, r1, 32")
+            _parse(parser, f"{op} r0, r1, 256")
 
 
 # ---------------------------------------------------------------------------
@@ -120,13 +120,13 @@ class TestBranches:
 
     @pytest.mark.parametrize("op", ["qbbs", "qbbc"])
     def test_bit_max_valid(self, parser, op):
-        instrs = _parse(parser, f"target: halt\n{op} target, r1, 31")
+        instrs = _parse(parser, f"target: halt\n{op} target, r1, 255")
         assert any(i.opcode == op.upper() for i in instrs)
 
     @pytest.mark.parametrize("op", ["qbbs", "qbbc"])
     def test_bit_exceeds(self, parser, op):
         with pytest.raises(SyntaxError, match="out of range"):
-            _parse(parser, f"target: halt\n{op} target, r1, 32")
+            _parse(parser, f"target: halt\n{op} target, r1, 256")
 
 
 # ---------------------------------------------------------------------------

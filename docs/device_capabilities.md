@@ -28,6 +28,65 @@ On LP-AM261 ICSSM0 silicon those words read as zero without a fault (reads only,
 measured through the PRU and JTAG; writes not measured). See `docs/icssg_pwm.md`
 and `docs/icssm_absent_blocks.md`.
 
+## IEP simulation limits
+
+The single shared `perif/iep.py` timer represents **IEP0 only**, at local
+`0x2E000`. ICSSG's second timer, **IEP1 at `0x2F000`**, is not simulated
+(SPRUIM2J §6.4.13.2 and Table 6-65). IEP1 accesses do not reach a second timer;
+their result depends on the configured memory mapping. Do not use them to
+validate IEP1 firmware. ICSSM has only IEP0 (SPRUJB6B §7.3.12.2), so IEP1 is
+absent hardware on AM261x; AM263x and the provisional AM62x profile use the
+existing ICSSM capabilities described above.
+
+The implemented subset is:
+
+- A 64-bit counter with enable and default increment, driven by the configured
+  external IEP clock or the selected OCP clock. A 32-bit shadow compare mode
+  is also implemented (SPRUIM2J §§6.4.13.2.1–6.4.13.2.4;
+  SPRUJB6B §§7.3.12.2.1–7.3.12.2.4). See
+  [shadow compare behavior](iep_shadow_compare.md) for the existing model's
+  register measurements and assumptions.
+- Sixteen compare channels, enable/status bits, write-one-to-clear compare
+  status, optional CMP0 counter reset, shadow transfers and compare listeners.
+  ICSSG PWM efficiency status auto-clear is connected to the PWM model
+  (SPRUIM2J §6.4.13.2.3 and Table 14-10186).
+- Ten 64-bit capture slots in register order (CAPR0–CAPR6, CAPF6, CAPR7,
+  CAPF7). `capture_event(n)` is a harness hook: an enabled slot latches the
+  first timestamp until its valid bit is cleared. Source routing, input
+  synchronization and continuous overwrite are not implemented, even when
+  their configuration bits are stored (SPRUIM2J Table 14-10925).
+- Byte-addressed register reads/writes in the first `0x100` bytes
+  (SPRUIM2J Table 14-10902). RXIPG registers store the writable minimum-IPG
+  halves; the read-only measured-IPG halves remain zero because no RX port
+  updates them. GLOBAL_STATUS is stored, without generated overflow events.
+
+**DIGIO/EDIO is not simulated on any target.** This includes input sampling
+and latching, output data/enable/valid signals, watchdog-controlled outputs
+and dedicated EDIO pads. These are distinct from the PRU's direct R30/R31
+GPIO. ICSSG describes DIGIO in SPRUIM2J §6.4.13.2.8; ICSSM also includes it,
+with device-specific EDIO signals (SPRUJB6B §7.3.12.2.8). Neither target's
+DIGIO path is connected to the simulator's pins.
+
+Slow compensation, Sync0/Sync1 generation, watchdog timers, external sync or
+EHRPWM counter reset and programmable count-reset values beyond the mapped
+window are also unmodelled (SPRUIM2J §§6.4.13.2.2, 6.4.13.2.6–6.4.13.2.7;
+SPRUJB6B §§7.3.12.2.2, 7.3.12.2.6–7.3.12.2.7). Within the mapped IEP0 window,
+unimplemented offsets read zero and ignore writes. This is a simulator
+fallback, not a claim about reserved-register hardware behavior. Compare
+status and `add_compare_listener()` are available to a harness, but **INTC
+routing is not connected yet**.
+
+The feature table's PWM and XFR entries describe the models instantiated by
+`core/device_capabilities.py`: ICSSG PWM and XFRDMA are enabled only on
+AM243x/AM64x; XFR2VBUS IDs `0x60–0x63` are enabled on all current profiles.
+The AM62x profile inherits ICSSM capabilities without independent hardware
+validation. The [XFR2VBUS model table](xfr2vbus-trm-model-table.md) records
+its timing and bus simplifications. The XFRDMA model provides queue/status
+transfers, not a complete PSI-L fabric or arbitration model. Other feature
+rows were checked against peripheral and accelerator construction; the Task
+Manager row refers to the task manager itself, separately from the existing
+RTU XFR2TR ring model.
+
 ## Broadside IDs
 
 TRM entries without `0x` are decimal. ICSSM's exact set (SPRUJB6B Table 7-35) is:
