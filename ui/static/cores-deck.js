@@ -100,6 +100,7 @@ function createCoresDeck(root, handlers) {
     },
     update({selection,available,states,clocks,running,busy}) {
       positionDeck();
+      overlay.classList.toggle('six-cores', Array.isArray(available) && available.length > 4);
       root.querySelector('.cores-mode').textContent = '×' + selection.used.length;
       for (const core of PruCores.ORDER) {
         const card = root.querySelector(`[data-card="${core}"]`);

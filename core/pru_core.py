@@ -671,12 +671,16 @@ class PRUCore:
                     self.counters.stall_cycles += 1
                 else:
                     self._write_registers_from_bytes(start_reg, data, start_byte)
-            elif device_id not in self.capabilities.broadside_ids or not self.xfr.supports(device_id, core_name=self.name):
+            elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xin_shifted(device_id, start_reg, length, start_byte)
             else:
+                if not self.xfr.supports(device_id, core_name=self.name):
+                    self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
                 data = self.xfr.xin(device_id, xfr_offset, length, core_name=self.name)
                 self._write_registers_from_bytes(start_reg, data, start_byte)
@@ -696,11 +700,15 @@ class PRUCore:
                     branch_taken = True
                     xfr_held = True
                     self.counters.stall_cycles += 1
-            elif device_id not in self.capabilities.broadside_ids or not self.xfr.supports(device_id, core_name=self.name):
+            elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xout_shifted(device_id, start_reg, length, start_byte)
             else:
+                if not self.xfr.supports(device_id, core_name=self.name):
+                    self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
                 data = self._read_registers_to_bytes(start_reg, length, start_byte)
                 self.xfr.xout(device_id, xfr_offset, data, core_name=self.name)
@@ -723,12 +731,16 @@ class PRUCore:
                     self.counters.stall_cycles += 1
                 else:
                     self._write_registers_from_bytes(start_reg, old_data, start_byte)
-            elif device_id not in self.capabilities.broadside_ids or not self.xfr.supports(device_id, core_name=self.name):
+            elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xchg_shifted(device_id, start_reg, length, start_byte)
             else:
+                if not self.xfr.supports(device_id, core_name=self.name):
+                    self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
                 data = self._read_registers_to_bytes(start_reg, length, start_byte)
                 old_data = self.xfr.xchg(device_id, xfr_offset, data, core_name=self.name)

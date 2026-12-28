@@ -16,7 +16,8 @@
 .cores-mode.multi { color:var(--accent); }
 .cores-chevron { transition:transform 180ms cubic-bezier(.23,1,.32,1); }
 #cores-control.is-open .cores-chevron { transform:rotate(180deg); }
-.cores-hover-bridge { position:absolute; top:100%; left:-6px; padding-top:10px; visibility:hidden; pointer-events:none; width:860px; max-width:calc(100vw - 24px); }
+.cores-hover-bridge { position:absolute; top:100%; left:-6px; padding-top:10px; visibility:hidden; pointer-events:none; width:602px; max-width:calc(100vw - 24px); }
+@media (min-width:761px) { .cores-hover-bridge.six-cores { width:860px; } }
 #cores-control.is-open .cores-hover-bridge { visibility:visible; pointer-events:auto; }
 .cores-deck-surface { padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 16px 30px #0007; }
 .cores-cards { display:flex; gap:6px; }

@@ -188,8 +188,6 @@ def _snapshot_core(c) -> dict:
         "gpo_drive_mask": c.io_port.gpo_drive_mask,
         "gpio_loopback_mask": c.io_port.loopback_mask,
         "host_interrupts": c.io_port.host_interrupts,
-        "last_r31_event": c.io_port.last_r31_event,
-        "r31_event_flags": c.io_port.r31_event_flags,
         "cycles": c.counters.cycles,
         "stall_cycles": c.counters.stall_cycles,
         "instruction_count": c.counters.instruction_count,
@@ -235,8 +233,6 @@ def _restore_core(c, snap: dict) -> None:
     c.io_port.loopback_mask = snap.get("loopback_mask", c.io_port.loopback_mask)
     c.io_port.gpo_drive_mask = snap.get("gpo_drive_mask", c.io_port.gpo_drive_mask)
     c.io_port.host_interrupts = snap.get("host_interrupts", c.io_port.host_interrupts)
-    c.io_port.last_r31_event = snap.get("last_r31_event", c.io_port.last_r31_event)
-    c.io_port.r31_event_flags = snap.get("r31_event_flags", c.io_port.r31_event_flags)
     c.counters.cycles = snap["cycles"]
     c.counters.stall_cycles = snap["stall_cycles"]
     c.counters.instruction_count = snap["instruction_count"]
@@ -862,7 +858,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 c.registers.write_full(idx, val)
                 if idx == 30:
                     c.io_port.write_r30(val)
-                elif idx == 31:
+                elif idx == 31 and c.io_port.has_gpio_pins:
                     c.io_port.set_gpi_word(val)
                 await _send_state(websocket, core)
             elif action == "step_back":

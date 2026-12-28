@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from pathlib import Path
 
@@ -227,17 +228,33 @@ def test_tx_pru_rejects_spad_bank1_bank2_and_ipc_spad(sim_config, caplog, core, 
     with caplog.at_level(logging.WARNING, logger="core.pru_core"):
         _run_until_halt(sim, core)
     assert sim.registers(core)[2] == 0  # fallback zero read
-    assert sim.xfr.snapshot() == bus_before
+    assert sim.xfr.snapshot()["pads"] == bus_before["pads"]
+    assert sim.xfr.snapshot()["tx_pads"] == bus_before["tx_pads"]
     assert pru.unsupported_xfr[xid]["count"] == 2
 
     # Strict mode raises before transfer
     sim.reset(core)
+    strict_before = sim.xfr.snapshot()
     pru.strict_unsupported_xfr = True
     pru.registers.regs[2] = 0x12345678
     assert sim.load(core, f"xout {xid}, &r2, 4\nhalt") == []
     with pytest.raises(UnsupportedXFRError):
         pru.step()
-    assert sim.xfr.snapshot() == bus_before
+    assert sim.xfr.snapshot() == strict_before
+
+
+def test_pru0_unsupported_xfr_logging_matches_base(sim_config, caplog):
+    sim = Simulator(sim_config(target="AM243x"))
+    src = (
+        "xin 0x90, &r2, 4\n"
+        "xout 0xF0, &r2, 4\n"
+        "xin 0x15, &r2, 4\n"
+        "halt\n"
+    )
+    assert sim.load("pru0", src) == []
+    with caplog.at_level(logging.WARNING):
+        _run_until_halt(sim, "pru0")
+    assert len(caplog.records) == 6
 
 
 # ---------------------------------------------------------------------------
@@ -336,23 +353,33 @@ def test_tx_pru_xfr2vbus_dedicated_rx_0x64(sim_config):
 def test_tx_pru_r30_r31_and_unsupported_pin_functions(sim_config):
     sim = Simulator(sim_config(target="AM243x"))
     tx0 = sim.cores["tx_pru0"]
-    events_seen = []
-    tx0.io_port.on_r31_event = events_seen.append
     tx0.io_port.host_interrupts = 0b10  # Host Interrupt 1 -> R31[31]
 
     src = (
         "ldi r30, 0x1234\n"
         "mov r2, r31\n"
-        "ldi r31, 0x25\n"  # bit 5 strobe + event 5
+        "ldi r31, 0x25\n"  # MII TX commands not modelled; R31 write has no effect
+        "mov r3, r31\n"
         "halt\n"
     )
     assert sim.load("tx_pru0", src) == []
     _run_until_halt(sim, "tx_pru0")
     assert sim.registers("tx_pru0")[30] == 0x1234
     assert sim.registers("tx_pru0")[2] == (1 << 31)
-    assert events_seen == [5]
-    assert tx0.io_port.last_r31_event == 5
-    assert tx0.io_port.r31_event_flags == (1 << 5)
+    assert sim.registers("tx_pru0")[3] == (1 << 31)
+    assert tx0.io_port.host_interrupts == 0b10
+    assert tx0.io_port.read_r31() == (1 << 31)
+    assert not hasattr(tx0.io_port, "last_r31_event")
+    assert not hasattr(tx0.io_port, "r31_event_flags")
+    assert not hasattr(tx0.io_port, "on_r31_event")
+
+    # IOPort.reset() and Simulator reset/hard_reset preserve external host_interrupts
+    tx0.io_port.reset()
+    assert tx0.io_port.host_interrupts == 0b10
+    assert tx0.io_port.read_r31() == (1 << 31)
+    sim.hard_reset()
+    assert tx0.io_port.host_interrupts == 0b10
+    assert tx0.io_port.read_r31() == (1 << 31)
 
     # Unsupported pin/peripheral functions refuse cleanly
     assert sim.io("tx_pru0")["gpo_pins"] == []
@@ -365,6 +392,8 @@ def test_tx_pru_r30_r31_and_unsupported_pin_functions(sim_config):
 
     with pytest.raises(ValueError, match="no external GPIO pins"):
         sim.set_input("tx_pru0", 0, True)
+    with pytest.raises(ValueError, match="no external GPIO pins"):
+        tx0.io_port.set_gpi_word(0x1234)
     with pytest.raises(ValueError, match="no external GPIO pins"):
         sim.set_gpio_drive_mask("tx_pru0", 1)
     with pytest.raises(ValueError, match="no external GPIO pins"):
@@ -483,19 +512,56 @@ def test_ws_six_core_run_multicore_and_tx_pru_snapshot_restore(monkeypatch, tmp_
         assert all(v > 0 for v in cycles.values())
         assert max(cycles.values()) - min(cycles.values()) <= 2
 
-    # Step-back snapshot/restore covers TX_PRU R31 flags and 0x64 XFR2VBUS state
+    # Step-back snapshot/restore and deepcopy cover TX_PRU mid-XFR2VBUS read (0x64)
     # Note: ldi32 expands to 2 instructions (w0 + w2), so xout 0x64 is at PC 5.
-    assert fresh.load("tx_pru0", "ldi r18, 0\nxout 0x64, &r18, 4\nldi32 r19, 0x70000000\nldi r20, 0\nxout 0x64, &r19, 8\nldi r31, 0x23\nhalt\n") == []
+    read_src = (
+        "ldi r18, 0\n"
+        "xout 0x64, &r18, 4\n"
+        "ldi32 r19, 0x70000000\n"
+        "ldi r20, 0\n"
+        "xout 0x64, &r19, 8\n"
+        "wait_rd:\n"
+        "xin 0x64, &r18, 4\n"
+        "qbbc wait_rd, r18, 2\n"
+        "xin 0x64, &r2, 4\n"
+        "halt\n"
+    )
+    assert fresh.load("tx_pru0", read_src) == []
     fresh.reset("tx_pru0")
     fresh.step("tx_pru0", 5)
-    snap = srv._snapshot("tx_pru0")
-    fresh.step("tx_pru0", 2)  # submits XFR2VBUS read (PC 5) and writes R31 event 3 (PC 6)
-    assert fresh.cores["tx_pru0"].io_port.r31_event_flags == (1 << 3)
-    assert fresh.cores["tx_pru0"].accelerators[0x64]._busy is True
+    snap_before = srv._snapshot("tx_pru0")
+    fresh.step("tx_pru0", 1)  # submits XFR2VBUS read at PC 5; now mid-read (_busy=True)
+    acc = fresh.cores["tx_pru0"].accelerators[0x64]
+    assert acc._busy is True
+    assert acc._pending == (0x11223344).to_bytes(4, "little")
 
-    srv._restore("tx_pru0", snap)
-    assert fresh.cores["tx_pru0"].io_port.r31_event_flags == 0
+    # deepcopy mid-read preserves independent in-flight 0x64 state
+    cloned = copy.deepcopy(fresh)
+    _run_until_halt(fresh, "tx_pru0")
+    assert fresh.registers("tx_pru0")[2] == 0x11223344
+    assert cloned.cores["tx_pru0"].accelerators[0x64]._busy is True
+    assert cloned.registers("tx_pru0")[2] == 0
+    _run_until_halt(cloned, "tx_pru0")
+    assert cloned.registers("tx_pru0")[2] == 0x11223344
+
+    # step-back mid-read via WebSocket restores 0x64 accelerator state
+    fresh.reset("tx_pru0")
+    srv._clear_history()
+    with client.websocket_connect("/ws") as ws:
+        for _ in range(7):
+            ws.send_json({"action": "step", "core": "tx_pru0", "count": 1})
+            ws.receive_json()
+        assert fresh.cores["tx_pru0"].accelerators[0x64]._busy is True
+        cycles_at_pc7 = fresh.cores["tx_pru0"].accelerators[0x64]._cycles_left
+        ws.send_json({"action": "step_back", "core": "tx_pru0"})
+        for _ in all_cores:
+            ws.receive_json()
+        assert fresh.cores["tx_pru0"].pc == 6
+        assert fresh.cores["tx_pru0"].accelerators[0x64]._cycles_left == cycles_at_pc7 + 1
+
+    srv._restore("tx_pru0", snap_before)
     assert fresh.cores["tx_pru0"].accelerators[0x64]._busy is False
+    assert fresh.cores["tx_pru0"].accelerators[0x64]._pending is None
 
 
 def test_mcp_and_headless_runner_support_tx_pru(sim_config, tmp_path):
@@ -508,6 +574,12 @@ def test_mcp_and_headless_runner_support_tx_pru(sim_config, tmp_path):
     res = mcp.pru_run_until(core="tx_pru1", condition="halt")
     assert res["reason"] == "halted"
     assert int(mcp.pru_registers("tx_pru1")["r4"], 16) == 77
+
+    # MCP pin:/gpi:/gpo: conditions on a TX core raise a clear ValueError
+    assert mcp.pru_load("nop\nhalt\n", core="tx_pru0")["success"]
+    for cond in ("pin:0==1", "gpi:0==1", "gpo:0==1"):
+        with pytest.raises(ValueError, match="no external GPIO pins"):
+            mcp.pru_run_until(core="tx_pru0", condition=cond)
 
     asm = tmp_path / "tx_test.asm"
     asm.write_text("    ldi r5, 99\n    halt\n", encoding="utf-8")

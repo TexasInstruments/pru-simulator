@@ -25,9 +25,8 @@ class IOPort:
 
     When *has_gpio_pins* is False (TX_PRU0/1 per TRM Table 6-51), external
     GPIO, device bus, loopback, Perif and SD functions are unsupported; R31
-    exposes only the INTC host-interrupt bits [31:30] on read (TRM §6.4.7.1)
-    and system-event strobe [5] / vector [3:0] on write (TRM §6.4.5.2.2.2,
-    INTC routing not connected yet).
+    exposes only the INTC host-interrupt bits [31:30] on read (TRM §6.4.7.1),
+    and R31 writes carry MII TX commands, which are not modelled.
     """
 
     def __init__(self, has_gpio_pins: bool = True) -> None:
@@ -45,12 +44,9 @@ class IOPort:
         self._device_pin_mask = 0
         self.gpo_drive_mask: int = 0
         self._device_cycle = 0        # last cycle seen, for write-triggered settles
-        # Plain INTC R31 interface hooks/status flags (INTC routing not connected yet):
-        # bits [1:0] drive R31[31:30] on read; R31[5]=1 writes latch event [3:0].
+        # Plain INTC R31 interface field (INTC routing not connected yet):
+        # bits [1:0] drive R31[31:30] on read.
         self.host_interrupts: int = 0
-        self.last_r31_event: int | None = None
-        self.r31_event_flags: int = 0
-        self.on_r31_event: Callable[[int], None] | None = None
 
     def _require_gpio_pins(self) -> None:
         if not self.has_gpio_pins:
@@ -253,15 +249,12 @@ class IOPort:
 
     def write_r31(self, value: int) -> None:
         """Process R31 write as a Peripheral command (if perif mode active),
-        else as an SD command (if SD mode active), or latch INTC event strobe
-        when the core has no GPIO/Perif/SD pins (SPRUIM2J §6.4.5.2.2.2)."""
+        or as an SD command (if SD mode active).
+
+        R31 writes on TX_PRU carry MII TX commands, which are not modelled,
+        so writes on cores without GPIO pins have no effect.
+        """
         if not self.has_gpio_pins:
-            if value & (1 << 5):
-                event = value & 0xF
-                self.last_r31_event = event
-                self.r31_event_flags |= 1 << event
-                if self.on_r31_event is not None:
-                    self.on_r31_event(event)
             return
         if self.perif is not None and self.perif.enabled:
             self.perif.process_r31_command(value)
@@ -285,8 +278,7 @@ class IOPort:
 
     def set_gpi_word(self, value: int) -> None:
         """Set all GPI bits at once, masked to 20 bits."""
-        if not self.has_gpio_pins:
-            return
+        self._require_gpio_pins()
         self.gpi = value & _MASK_20
 
     # ------------------------------------------------------------------
@@ -300,13 +292,11 @@ class IOPort:
         so GPO follows it, and the peripheral drops its latched status bits
         (overrun/underrun, RX valid/overflow, busy) and FIFOs.  GPI is left
         untouched — it models external stimulus (UI input pins, injected
-        frames), not core state.
+        frames), not core state; `host_interrupts` is also left untouched as
+        an external INTC level.
         """
         self.gpo = 0
         self._device_cycle = 0
-        self.host_interrupts = 0
-        self.last_r31_event = None
-        self.r31_event_flags = 0
         if self.perif is not None:
             self.perif.reset()
         # Devices stay attached across a reset (they model external hardware,

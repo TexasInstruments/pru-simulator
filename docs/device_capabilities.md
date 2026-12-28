@@ -19,7 +19,7 @@ instruction-set restriction.
 |---|---|---|---|---|---|---|
 | AM243x | V4 | ICSSG | true | true | true | SPRUIM2J §§6.4.1–6.4.4, Table 6-60, §6.4.10 (PWM) |
 | AM64x | V4 | ICSSG | true | true | true | SPRUIM2J covers both AM64x and AM243x, same sections |
-| AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
+| AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); TI MCU+ SDK header cslr_icss_m.h; V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
 | AM263x | V4 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
@@ -64,8 +64,12 @@ observations documented in `xfr/xfrdma_accelerator.py`, justify it.
 AM261x/AM263x instantiate only MAC, CRC and XFR2VBUS accelerators. Shared SPAD
 banks remain available. They have no BSWAP, PSI DMA, IPC SPAD or XFR2TR; the
 simulator exposes only PRU0 and PRU1 on those targets, and TX_PRU address windows
-remain absent (`mem/icssm_absent.py`). ICSSG exposes all six cores (`pru0`,
-`rtu0`, `pru1`, `rtu1`, `tx_pru0`, `tx_pru1`).
+remain absent (`mem/icssm_absent.py`). Confirmed against TI MCU+ SDK header
+`cslr_icss_m.h`, which defines ICSSM CFG at `0x26000` (`GPCFG0/1` at `+0x08/+0x0C`
+with `PRU_GP_MUX_SEL` at `[29:26]` reset `0`, `GPECFG0/1` at `+0x14/+0x18` reset
+`0x23`, and no PWM trip registers at `0x130..0x16C`), UART at `0x28000`, ECAP0 at
+`0x30000`, and MDIO at `0x32400`, with no TX_PRU blocks. ICSSG exposes all six
+cores (`pru0`, `rtu0`, `pru1`, `rtu1`, `tx_pru0`, `tx_pru1`).
 
 ### TX_PRU core model (ICSSG only)
 
@@ -75,23 +79,26 @@ Per SPRUIM2J (§6.4.4.4.1.1, Table 6-60, Table 6-62, Table 6-63, §6.4.6.2.3.1,
 - **IRAM and local data view:** Each TX_PRU enforces a 6 KB (1536-instruction)
   IRAM limit on assembly and binary loads. `tx_pru0` maps DRAM0 at `0x0000`
   and DRAM1 at `0x2000`; `tx_pru1` swaps them (`dram_swap=True`). Control
-  blocks sit at `0x25000` (`tx_pru0`) and `0x25800` (`tx_pru1`), with C10/C11/C22
-  pointing to `TM_CFG_TX_PRU0/1` (`0x2A400`/`0x2A500`), TX_PRU control, and
-  RAT `SLICE0/1` (`0x8000`/`0x9000`).
+  blocks sit at `0x25000` (`tx_pru0`) and `0x25800` (`tx_pru1`).
+  **Assumed:** Table 6-65 omits TX_PRU0/1 rows, so C10/C11/C22 follow the pattern
+  of the other cores using Tables 6-62, 6-63, and 14-10057 (`TM_CFG_TX_PRU0/1` at
+  `0x2A400`/`0x2A500`, TX_PRU control at `0x25000`/`0x25800`, and RAT `SLICE0/1`
+  at `0x8000`/`0x9000`).
 - **Scratchpads and accelerators:** Each TX_PRU has one private 30-register
   SPAD Bank0 (`10`) separate from PRU/RTU and from the other TX_PRU; Bank1
   (`11`), Bank2 (`12`), and IPC SPAD (`15`) are unsupported on TX_PRU.
   Per Table 6-60, TX_PRU instantiates MAC (`0`), CRC16/32 (`1`, without CRC
-  FIFO), BSWAP (`0xA0..0xA2`), and dedicated XFR2VBUS RX (`0x64`, modelled with
-  the Table 6-107 read register layout); XFR2PSI (`0x50..0x54`), shared
-  XFR2VBUS (`0x60..0x63`), and XFR2TR (`0x70..0x72`) are unsupported.
+  FIFO), BSWAP (`0xA0..0xA2`), and dedicated XFR2VBUS RX (`0x64`); XFR2PSI
+  (`0x50..0x54`), shared XFR2VBUS (`0x60..0x63`), and XFR2TR (`0x70..0x72`) are
+  unsupported. **Assumed:** Table 6-60 assigns XID `0x64` to TX_PRU XFR2VBUS
+  read without a separate register table, so `0x64` uses the same Table 6-107
+  read register layout and latency as `0x60`/`0x61`.
 - **R30/R31 and pins:** TX_PRU has no external GPIO pins, Peripheral Interface,
   or SD filter; calling GPIO/device/pin APIs on `tx_pru0`/`tx_pru1` raises
   `ValueError`. R30 acts as a 32-bit GP register (MII TX FIFO connection stays
   out of scope). Reading R31 reflects INTC host-interrupt bits `[31:30]` via
-  `IOPort.host_interrupts`; writing R31 with bit 5 set latches event `[3:0]` in
-  `last_r31_event`/`r31_event_flags` and invokes `on_r31_event` (INTC routing is
-  not connected yet).
+  `IOPort.host_interrupts` (INTC routing is not connected yet). R31 writes on
+  TX_PRU carry MII TX commands, which are not modelled.
 
 The web UI follows this: on those targets the scratchpad state has no IPC
 bank and the IPC toggle is hidden.
