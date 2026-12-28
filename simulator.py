@@ -30,6 +30,7 @@ from pru_io.sd_registers import SDRegisters
 from pru_io.tca9538 import TCA9538Device
 from perif.peripheral_interface import PeripheralInterface
 from perif.perif_registers import PerifRegisters
+from perif.gpio_modes import GpioModes
 from perif.gpcfg import GpcfgRegisters, MUX_PERIF
 from perif.loopback import Loopback
 
@@ -78,7 +79,7 @@ class PerifRegisterRegion(MemoryRegion):
 
 
 class GpcfgRegion(MemoryRegion):
-    """Memory region backed by the GPCFG0/1 registers (mux mode select)."""
+    """Memory region backed by the GPCFG0/1 registers (GP configuration and live status)."""
 
     def __init__(self, gpcfg: GpcfgRegisters):
         super().__init__("ICSS_GPCFG", 0x00026008, 0x08, 2, 1, 0)
@@ -91,6 +92,33 @@ class GpcfgRegion(MemoryRegion):
     def write(self, addr: int, data: bytes) -> None:
         self._check_bounds(addr, length=len(data))
         self._gpcfg.write(addr, data)
+
+
+class GpecfgRegion(MemoryRegion):
+    """GPECFG0/1 at CFG+14h/18h, TRM Tables 14-10165/14-10168."""
+
+    def __init__(self, modes):
+        super().__init__("ICSS_GPECFG", 0x26014, 8, 2, 1, 0)
+        self.modes = modes
+
+    def read(self, addr, length):
+        self._check_bounds(addr, length)
+        data = b"".join(mode.ext_value().to_bytes(4, "little") for mode in self.modes)
+        off = addr - self.base_addr
+        return data[off:off + length]
+
+    def write(self, addr, data):
+        self._check_bounds(addr, len(data))
+        off = addr - self.base_addr
+        current = bytearray(self.read(self.base_addr, 8))
+        current[off:off + len(data)] = data
+        for index, mode in enumerate(self.modes):
+            start = index * 4
+            if off < start + 4 and off + len(data) > start:
+                word = int.from_bytes(current[start:start + 4], "little")
+                if not off <= start + 2 < off + len(data):
+                    word &= ~(1 << 17)
+                mode.configure_ext(word)
 
 
 class IepRegisterRegion(MemoryRegion):
@@ -325,6 +353,11 @@ class Simulator:
 
         # GPCFG mux-select register: PRU_GP_MUX_SEL == 1 enables Peripheral mode
         self._gpcfg = GpcfgRegisters()
+        for name in core_order:
+            mode = GpioModes(self.cores[name].io_port)
+            self.cores[name].io_port.gpio_modes = mode
+            self._gpcfg.modes.append(mode)
+        self.memory.add_region(GpecfgRegion(self._gpcfg.modes))
 
         def _on_mux_change(pru_index: int, mux_sel: int) -> None:
             name = core_order[pru_index] if pru_index < len(core_order) else None
@@ -824,6 +857,7 @@ class Simulator:
         (TX/RX FIFOs, overrun/underrun, RX valid/overflow, busy, line history),
         so the UI's status bits start clean.  Configuration entered in the UI --
         perif config registers, GPCFG mux, loopback parameters -- is kept.
+        GP mode fields and GPECFG return to their documented reset values.
         """
         self.iep.hardware_reset()
         if hasattr(self, "pwm"):
@@ -831,6 +865,7 @@ class Simulator:
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
+        self._gpcfg.reset_modes()
         self.xfr.reset()
 
     def uart_inject(

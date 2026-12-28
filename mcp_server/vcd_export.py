@@ -47,6 +47,7 @@ def export_pin_waveform(sim, core: str, path: str, max_steps: int = 10000,
     """Run a loaded PRU core and export selected GPIO pins as deterministic VCD.
 
     Values are sampled before execution and after every retired instruction.
+    Enhanced GP shift-out edges also retain their within-instruction timestamps.
     Timestamps are relative to the capture start while ``start_cycle`` and
     ``end_cycle`` retain the corresponding absolute simulator counter values.
 
@@ -104,19 +105,29 @@ def export_pin_waveform(sim, core: str, path: str, max_steps: int = 10000,
         if pru.halted or pru.pc >= len(pru.instructions):
             break
         before_cycle = pru.counters.cycles
+        gpio = pru.io_port.gpio_modes
+        edge_start = len(gpio.edges) if gpio is not None else 0
         pru.step()
         if pru.counters.cycles == before_cycle:
             break
         steps_executed += 1
         current = snapshot()
-        changes = [signal for signal in signals if current[signal] != previous[signal]]
-        if changes:
-            timestamp = (pru.counters.cycles - start_cycle) * cycle_period_ps
-            lines.append(f"#{timestamp}")
-            for signal in changes:
-                lines.append(f"{current[signal]}{signal_ids[signal]}")
-            transition_count += len(changes)
-        previous = current
+        samples = []
+        if gpio is not None:
+            for cycle, word in gpio.edges[edge_start:]:
+                values = {(kind, pin): (word >> pin) & 1 for kind, pin in signals
+                          if kind == "gpo"}
+                samples.append((cycle, values))
+        samples.append((pru.counters.cycles, current))
+        for cycle, values in samples:
+            changes = [signal for signal in values if values[signal] != previous[signal]]
+            if changes:
+                timestamp = round((cycle - start_cycle) * cycle_period_ps)
+                lines.append(f"#{timestamp}")
+                for signal in changes:
+                    lines.append(f"{values[signal]}{signal_ids[signal]}")
+                transition_count += len(changes)
+            previous.update(values)
 
     output = ("\n".join(lines) + "\n").encode("ascii")
     output_path = Path(path).expanduser().resolve()

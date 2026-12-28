@@ -1268,6 +1268,8 @@ def _capture_due(c, steps: int, stride: int = CAPTURE_STRIDE_GP) -> bool:
     perif = c.io_port.perif
     if perif is not None and perif.enabled:
         return True
+    if c.io_port.gpio_modes is not None and c.io_port.gpio_modes.used:
+        return True
     return steps % stride == 0
 
 
@@ -1296,11 +1298,18 @@ def _capture_sample(c, partners=()) -> list[int]:
                 oe_bits |= 1 << i
             if ch.tx_clk_pin:
                 clk_bits |= 1 << i
-    sample = [c.counters.instruction_count, c.registers.read_full(30) & 0xFFFFF,
+    sample = [c.counters.instruction_count, _gpo_bits(c),
               gpi_bits, out_bits, oe_bits, clk_bits]
     for p in partners:
-        sample += [p.registers.read_full(30) & 0xFFFFF, _gpi_bits(p)]
+        sample += [_gpo_bits(p), _gpi_bits(p)]
     return sample
+
+
+def _gpo_bits(c) -> int:
+    gpio = c.io_port.gpio_modes
+    if gpio is not None and gpio.active and gpio.cfg & (1 << 14):
+        return c.io_port.gpo
+    return c.registers.read_full(30) & 0xFFFFF
 
 
 def _gpi_bits(c) -> int:
@@ -1401,9 +1410,9 @@ def _state(core, at_breakpoint=False, captured=False):
     # R31 display reflects live GPI state (registers.regs[31] is never updated by set_gpi_pin)
     regs = list(c.registers.regs)
     regs[31] = c.io_port.read_r31()
-    # GPO pins derived from R30 register value (avoids drift after reset)
-    r30 = c.registers.read_full(30)
-    gpo_pins = [(r30 >> i) & 1 for i in range(20)]
+    # Hardware shift output overrides R30 command bits at the physical pads.
+    gpo = _gpo_bits(c)
+    gpo_pins = [(gpo >> i) & 1 for i in range(20)]
     sd_data = sim.sd_state(core)
     perif_data = sim.perif_state(core)
     i2c_data = sim.i2c_state(core)
