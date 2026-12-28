@@ -23,6 +23,7 @@ from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RES
 from mem.constant_table import (
     ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
+from xfr.spinlock_accelerator import SPINLOCK_INT_ID, SpinlockBank
 from pru_io.device_model import DeviceBus, DeviceModel
 from pru_io.io_port import IOPort
 from pru_io.sd_filter import SigmaDeltaFilter
@@ -222,13 +223,16 @@ class Simulator:
         target = dev.get("target", "AM243x").split("#", 1)[0].strip()
         self.target: str = target
         self.capabilities = get_device_capabilities(target)
+        self.spinlock = (SpinlockBank()
+                         if SPINLOCK_INT_ID in self.capabilities.broadside_ids else None)
         core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
                       else ["pru0", "pru1"])
         self.cores: dict[str, PRUCore] = {
             name: PRUCore(name.upper(), self.memory, self.xfr, IOPort(),
                           copy.deepcopy(self.constant_table),
                           dram_swap=name.endswith("1"),
-                          vbus_memory=self.vbus_memory, target=target)
+                          vbus_memory=self.vbus_memory, target=target,
+                          spinlock=self.spinlock)
             for name in core_names
         }
 
@@ -832,6 +836,8 @@ class Simulator:
             core.reset()
             core.constant_table.reset_ctrl()
         self.xfr.reset()
+        if self.spinlock is not None:
+            self.spinlock.reset()
 
     def uart_inject(
         self,

@@ -40,6 +40,8 @@ from xfr.bswap_accelerator import (
     BSwapAccelerator,
 )
 from xfr.task_ring_accelerator import attach_task_ring
+from xfr.sum32_accelerator import attach_sum32
+from xfr.spinlock_accelerator import SPINLOCK_INT_ID, SpinlockAccelerator, SpinlockBank
 from xfr.xfr2vbus_accelerator import (
     RD_ID0,
     RD_ID1,
@@ -109,7 +111,8 @@ class PRUCore:
                  vbus_memory: MemoryBus | None = None,
                  cycle_observer: Callable[[int], None] | None = None,
                  reset_observer: Callable[[], None] | None = None,
-                 target: str = "am243x"):
+                 target: str = "am243x",
+                 spinlock: SpinlockBank | None = None):
         self.name = name
         self.target = target.split("#", 1)[0].strip().lower()
         self.capabilities = get_device_capabilities(target)
@@ -170,6 +173,14 @@ class PRUCore:
         # or an error in strict mode).
         self.task_ring = (attach_task_ring(self)
                           if 0x70 in self.capabilities.broadside_ids else None)
+        self.sum32 = (attach_sum32(self)
+                      if 2 in self.capabilities.broadside_ids else None)
+        if SPINLOCK_INT_ID in self.capabilities.broadside_ids:
+            self.spinlock = spinlock if spinlock is not None else SpinlockBank()
+            self.accelerators[SPINLOCK_INT_ID] = SpinlockAccelerator(
+                self.registers, self.spinlock, self.name)
+        else:
+            self.spinlock = None
         # Accelerators whose state changes with time (XFR2VBUS read latency,
         # WR_BUSY) expose advance(cycles); step() feeds them core cycles.
         self._timed_accelerators = tuple(

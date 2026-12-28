@@ -214,6 +214,7 @@ def _snapshot(core: str) -> dict:
         "mem": [bytes(r._data) for r in sim.memory.regions],
         "iep": sim.iep.snapshot(),
         "pwm": sim.pwm.snapshot() if hasattr(sim, "pwm") else None,
+        "spinlock": sim.spinlock.snapshot() if getattr(sim, "spinlock", None) is not None else None,
         "paced_pending": copy.deepcopy(sim._paced_pending),
     }
 
@@ -264,6 +265,8 @@ def _restore(core: str, snap: dict) -> None:
         _apply_iep_override()
     if snap.get("pwm") is not None and hasattr(sim, "pwm"):
         sim.pwm.restore(snap["pwm"])
+    if snap.get("spinlock") is not None and getattr(sim, "spinlock", None) is not None:
+        sim.spinlock.restore(snap["spinlock"])
     if snap.get("device_bus") is not None:
         sim.device_bus.restore(snap["device_bus"])
     if snap.get("xfr") is not None:
