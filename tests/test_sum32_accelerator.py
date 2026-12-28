@@ -64,6 +64,19 @@ class TestSUM32Unit:
         assert unit.sum == 0
         assert int.from_bytes(xin_acc.xin(29, 4, 0), "little") == 0
 
+    def test_accumulate_wraps_at_32_bits(self):
+        from xfr.sum32_accelerator import SUM32Accelerator, SUM32Unit
+
+        unit = SUM32Unit()
+        unit.sum = 0xFFFF_FFF0
+        xout_acc = SUM32Accelerator(unit, 47, "PRU0")
+        xin_acc = SUM32Accelerator(unit, 2, "PRU0")
+
+        # 0xFFFF_FFF0 + 0x0020 wraps modulo 2^32 to 0x0000_0010
+        xout_acc.xout(2, b"\x20\x00" + bytes(30), 0)
+        assert unit.sum == 0x0000_0010
+        assert int.from_bytes(xin_acc.xin(29, 4, 0), "little") == 0x0000_0010
+
     @pytest.mark.parametrize("start_reg,start_byte,length", [
         (3, 0, 32),
         (2, 1, 32),
@@ -297,6 +310,32 @@ class TestSUM32Assembly:
         assert sim.registers("pru0")[3] == 0x1239
         assert sim.cores["pru0"].counters.cycles == 3
 
+    def test_fixed_hand_computed_vector_literal(self):
+        """Hand-computed 32-byte vector 0x01..0x20 verifies 16-bit LE lane sum literally."""
+        sim = _build_icssg_sim()
+        payload = bytes(range(1, 33))
+        _write_bytes_to_shared(sim, 0x10000, payload)
+        asm = """
+            ldi32 r10, 0x10000
+            lbbo &r2, r10, 0, 32
+            xout 47, &r2, 32
+            nop
+            nop
+            nop
+            xin 2, &r29, 4
+            add r28.w0, r29.w0, r29.w2
+            adc r28.w0, r28.w0, 0
+            ldi r27.w0, 0xFFFF
+            xor r28.w0, r28.w0, r27.w0
+            halt
+        """
+        assert sim.load("pru0", asm) == []
+        sim.cores["pru0"].run(100)
+        regs = sim.registers("pru0")
+        # 0x0201 + 0x0403 + ... + 0x201F = 0x11100; folded = 0x1101; ~0x1101 = 0xEEFE
+        assert regs[29] == 0x11100
+        assert regs[28] & 0xFFFF == 0xEEFE
+
 
 # ---------------------------------------------------------------------------
 # Reset, deepcopy, and UI step-back snapshot
@@ -334,16 +373,16 @@ class TestSUM32Lifecycle:
         monkeypatch.setattr(server, "sim", sim)
         assert sim.load("pru0", "ldi r2, 9\nxout 47, &r2, 32\nxin 2, &r29, 4\nhalt") == []
         sim.step("pru0")  # LDI
-        saved = server._snapshot("pru0")
-        sim.step("pru0")  # XOUT
+        sim.step("pru0")  # XOUT -> non-zero sum (9)
         assert sim.cores["pru0"].sum32.sum == 9
-        sim.step("pru0")  # XIN (clears sum)
+        saved = server._snapshot("pru0")
+        sim.step("pru0")  # XIN (clears sum to 0, writes 9 to R29)
         assert sim.registers("pru0")[29] == 9
         assert sim.cores["pru0"].sum32.sum == 0
 
         server._restore("pru0", saved)
-        assert sim.cores["pru0"].sum32.sum == 0
-        sim.step("pru0")  # XOUT
         assert sim.cores["pru0"].sum32.sum == 9
-        sim.step("pru0")  # XIN
+        assert sim.registers("pru0")[29] == 0
+        sim.step("pru0")  # XIN replays and returns 9
         assert sim.registers("pru0")[29] == 9
+        assert sim.cores["pru0"].sum32.sum == 0

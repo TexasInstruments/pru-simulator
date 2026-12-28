@@ -19,24 +19,31 @@ Hardware reference: AM64x/AM243x TRM (SPRUIM2J)
     asserts when a spinlock transitions from 1 (owned) to 0 (freed).
 
 Assumptions where SPRUIM2J Section 6.4.6.2.9 / Table 6-98 is silent or contradicts itself:
-  1. XOUT register operand: Table 6-98's "PRU Register" column lists ``R1.b0``
+  1. XIN register operand: Section 6.4.6.2.9 prose mentions "XIN of R1.b0"
+     while Table 6-98 assigns ``R1.b3[0]`` (``own_req_status``). This model
+     follows Table 6-98 and accepts ``XIN 0x90, &R1.b3, 1`` only.
+  2. XOUT register operand: Table 6-98's "PRU Register" column lists ``R1.b0``
      for ``INT_SPIN_ID 0x90`` XOUT while its "Description" column says
      "during the XOUT R1.b3 transaction". Both ``&R1.b0, 1`` and ``&R1.b3, 1``
      are accepted, using ``R1.b0[5:0]`` as the selected flag.
-  2. Who may release: Table 6-98 does not explicitly state what happens when a
+  3. Who may release: Table 6-98 does not explicitly state what happens when a
      non-owner asserts ``own_req_clr``. Only the current owner of a flag may
      release it; an XOUT from any other core (or on an unowned flag) leaves
      ownership unchanged and increments :attr:`SpinlockBank.ignored_releases`.
-  3. Re-acquisition by owner: If the core that already owns a flag executes
+  4. Re-acquisition by owner: If the core that already owns a flag executes
      ``XIN 0x90, &r1.b3, 1`` for that flag, ``R1.b3[0]`` returns ``1``
      ("1h: owned/won").
-  4. Response latency: Section 6.4.6.2.9 notes a "2 clock cycle response of
+  5. Response latency: Section 6.4.6.2.9 notes a "2 clock cycle response of
      Spinlock status" without specifying a stall rule for ``XIN 0x90``;
      arbitration completes immediately in the executing step.
-  5. Interrupt routing: When an owned flag is released (1 -> 0), bit ``flag``
-     is recorded in :attr:`SpinlockBank.freed_flags` and :attr:`SpinlockBank.on_freed`
-     is invoked if set. INTC routing for ``SPINLOCK_FEED_REQ[63:0]`` is not
-     connected yet.
+  6. Interrupt routing: When an owned flag is released via XOUT (1 -> 0), bit
+     ``flag`` is recorded in :attr:`SpinlockBank.freed_flags` (sticky status,
+     standing in for the 1-clock ``SPINLOCK_FEED_REQ`` pulse) and
+     :attr:`SpinlockBank.on_freed` is invoked if set. INTC routing for
+     ``SPINLOCK_FEED_REQ[63:0]`` is not connected yet.
+  7. Single-core reset: Section 6.4.6.2.9 is silent on per-core reset;
+     ``release_owner()`` drops flags owned by the reset core without setting
+     :attr:`SpinlockBank.freed_flags` or calling :attr:`SpinlockBank.on_freed`.
 """
 
 from __future__ import annotations
@@ -65,7 +72,7 @@ class SpinlockBank:
 
     def __init__(self) -> None:
         self._owners: list[str | None] = [None] * SPINLOCK_FLAG_COUNT
-        # Plain status flag and hook for SPINLOCK_FEED_REQ[63:0] (1 -> 0).
+        # Sticky 64-bit status flag and hook for SPINLOCK_FEED_REQ[63:0] (1 -> 0).
         # INTC routing is not connected yet.
         self.freed_flags: int = 0
         self.ignored_releases: int = 0

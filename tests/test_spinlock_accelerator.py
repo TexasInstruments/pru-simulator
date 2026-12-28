@@ -132,6 +132,23 @@ class TestSpinlockUnit:
         with pytest.raises(ValueError):
             acc.xchg(1, b"\x00", 3)
 
+    def test_bank_reset_clears_owners_and_status_counters(self):
+        from xfr.spinlock_accelerator import SpinlockBank
+
+        bank = SpinlockBank()
+        assert bank.acquire(5, "PRU0") is True
+        assert bank.release(5, "PRU0") is True
+        assert bank.acquire(6, "PRU1") is True
+        assert bank.release(6, "PRU0") is False
+        assert bank.freed_flags == (1 << 5)
+        assert bank.ignored_releases == 1
+
+        bank.reset()
+        assert bank.owner(5) is None
+        assert bank.owner(6) is None
+        assert bank.freed_flags == 0
+        assert bank.ignored_releases == 0
+
     @pytest.mark.parametrize("target", ["am261x", "am263x", "am62x"])
     def test_icssm_targets_leave_spinlock_unsupported(self, sim_config, target):
         sim = Simulator(sim_config(target=target))
@@ -265,12 +282,23 @@ class TestSpinlockLifecycle:
         assert sim.cores["pru0"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
         assert sim.cores["pru1"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
 
+        # Trigger a release (sets freed_flags) and a non-owner XOUT (bumps ignored_releases)
+        sim.cores["pru0"].accelerators[0x90].xout(1, b"\x00", 3)
+        sim.cores["pru0"].registers.write(1, 0, 8, 2)
+        sim.cores["pru0"].accelerators[0x90].xout(1, b"\x00", 3)
+        assert sim.spinlock.freed_flags == (1 << 1)
+        assert sim.spinlock.ignored_releases == 1
+
+        sim.cores["pru0"].registers.write(1, 0, 8, 1)
+        assert sim.cores["pru0"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
         sim.reset("pru0")
         assert sim.spinlock.owner(1) is None
         assert sim.spinlock.owner(2) == "PRU1"
 
         sim.hard_reset()
         assert sim.spinlock.owner(2) is None
+        assert sim.spinlock.freed_flags == 0
+        assert sim.spinlock.ignored_releases == 0
 
     def test_deepcopy_keeps_shared_lock_state_consistent_without_aliasing(self):
         sim = _build_icssg_sim()
