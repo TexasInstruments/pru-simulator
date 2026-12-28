@@ -12,16 +12,14 @@ Bit operand probes (same compiler and disassembler):
 | `clr r1.w1, r2.b3.t31` | `1d1f62a1` |
 | `clr r1.b2, r2.w1, r3.b3` | `1c63a241` |
 | `set r1.w2, r2.b1, 31` | `1f1f22c1` |
-| `set r1, r2, 255` | `1fffe2e1` |
-| `qbbs end, r2, 255` (end at word 1) | `d1ffe201` |
 | `qbbc end, r1.b2, r2.w1` (end at word 1) | `c8a24101` |
 
 `test_bit_suffix_regression.py` compares these words with the source parser
 and simulator disassembler. clpru rejects `set r1, 5`, bit suffixes in explicit
 three-operand forms, a suffixed destination in two-operand forms, register
 numbers above 31, suffix indices above 31 and immediate indices above 255.
-It also rejects QBBS/QBBC two-operand suffix forms, although SPRUIJ2 pp. 42–43
-document them; the simulator supports that documented shorthand.
+It also rejects QBBS/QBBC two-operand suffix forms, and so does the simulator.
+clpru encodes bit immediates up to 255; the simulator refuses values above 31.
 
 These sources were assembled using TI PRU CGT **2.3.3**, default silicon version
 3, and inspected with the matching `dispru`. Tests assert constants, register

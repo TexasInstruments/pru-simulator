@@ -14,13 +14,12 @@ that opened them or none at all.
   work in each register position, including `set r1.b2.t5` and
   `clr r1.w1, r2.b3.t7`. The bit suffix is relative to the selected field.
   These forms were checked against clpru/dispru 2.3.3.
-  `qbbs label, r31.t5` and `qbbc label, r1.b2.t5` follow SPRUIJ2,
-  pp. 42–43, format 2; clpru 2.3.3 rejects this shorthand, so use three
-  operands when assembling with that toolchain. Explicit bit-index immediates
-  accept the assembler's 8-bit encoding (0–255); execution uses the low five
-  bits, as specified by the SET/CLR and QBBS/QBBC operations in SPRUIJ2.
-  Suffix indices must be 0–31. Invalid operand counts, misplaced bit suffixes,
-  register numbers and branch targets are load errors.
+  `qbbs` and `qbbc` take three operands: clpru 2.3.3 rejects
+  `qbbs label, r31.t5`, and so does the simulator. Literal bit positions must
+  be 0–31. clpru encodes literals up to 255, but a position above 31 is almost
+  always a mistake, so the simulator refuses it. A bit position held in a
+  register uses its low five bits. Invalid operand counts, misplaced bit
+  suffixes, register numbers and branch targets are load errors.
 
 - `call target` expands to `jal r3.w2, target`; `ret` expands to `jmp r3.w2`.
   Inline colon labels work. These are simulator conveniences using the R3.w2

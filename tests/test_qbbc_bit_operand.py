@@ -1,4 +1,4 @@
-"""QBBS/QBBC bit operands must be encodable, and never crash the simulator.
+"""QBBS/QBBC bit operand must be a literal 0-31, and never crash the simulator.
 
 Regression for: an unresolved symbol in the bit slot became
 Label(resolved_addr=-1), passed load() with NO reported error, and then raised a
@@ -26,7 +26,7 @@ def _sim():
 
 def test_literal_out_of_range_bit_is_rejected():
     """This already worked; pinned so the new Label check cannot regress it."""
-    errs = _sim().load("pru0", "ldi r1, 0\nqbbc done, r1, 256\ndone:\nhalt")
+    errs = _sim().load("pru0", "ldi r1, 0\nqbbc done, r1, 99\ndone:\nhalt")
     assert errs and "out of range for bit position" in errs[0]
 
 

@@ -406,4 +406,3 @@ def test_wait_bit_accepts_valid_immediate_register_and_constant_bits(opcode, sou
     assert instructions[0].opcode == opcode
     expected = Register(2, 0, 8) if bit == "r2.b0" else Immediate(0 if bit == "0" else 31)
     assert instructions[0].operands[-1] == expected
-

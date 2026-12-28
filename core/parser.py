@@ -37,7 +37,7 @@ _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     "JMP": 1, "QBA": 1,
     "JAL": 2,
     "QBEQ": 3, "QBNE": 3, "QBGT": 3, "QBGE": 3,
-    "QBLT": 3, "QBLE": 3, "QBBS": (2, 3), "QBBC": (2, 3),
+    "QBLT": 3, "QBLE": 3, "QBBS": 3, "QBBC": 3,
     "LOOP": 2,
     # Misc
     "ZERO": 2, "FILL": 2,
@@ -82,8 +82,8 @@ _OPERAND_RANGES: dict[str, list[tuple[int, int, str]]] = {
     # Shifts/bits: OP(31)
     "LSL": [(2, 31, "shift amount (0-31)")],
     "LSR": [(2, 31, "shift amount (0-31)")],
-    "SET": [(2, 255, "bit position encoding (0-255)")],
-    "CLR": [(2, 255, "bit position encoding (0-255)")],
+    "SET": [(2, 31, "bit position (0-31)")],
+    "CLR": [(2, 31, "bit position (0-31)")],
     # Conditional branches: 3rd operand OP(255), except QBBS/QBBC use OP(31)
     "QBEQ": [(2, 255, "8-bit immediate (0-255)")],
     "QBNE": [(2, 255, "8-bit immediate (0-255)")],
@@ -91,8 +91,8 @@ _OPERAND_RANGES: dict[str, list[tuple[int, int, str]]] = {
     "QBGE": [(2, 255, "8-bit immediate (0-255)")],
     "QBLT": [(2, 255, "8-bit immediate (0-255)")],
     "QBLE": [(2, 255, "8-bit immediate (0-255)")],
-    "QBBS": [(2, 255, "bit position encoding (0-255)")],
-    "QBBC": [(2, 255, "bit position encoding (0-255)")],
+    "QBBS": [(2, 31, "bit position (0-31)")],
+    "QBBC": [(2, 31, "bit position (0-31)")],
     # Loop
     "LOOP": [(1, 256, "loop count (0-256)")],
     # Memory ops: 3rd is OP(255), 4th is IM(124)
@@ -414,20 +414,19 @@ class Parser:
             raise SyntaxError(f"line {source_line}: unknown mnemonic or unsupported directive '{parts[0]}'")
         operands: list = []
 
-        # SPRUIJ2 SET/CLR formats and QBBS/QBBC format 2. Normalize the
-        # suffix before parsing so byte/word selectors retain their width.
-        if len(parts) > 1 and opcode in ("SET", "CLR", "QBBS", "QBBC"):
+        # SPRUIJ2 SET/CLR bit-suffix formats. Normalize the suffix before
+        # parsing so byte/word selectors retain their width.
+        if len(parts) > 1 and opcode in ("SET", "CLR"):
             tokens = self._split_operands(parts[1])
             if any(not token.strip() for token in tokens):
                 raise SyntaxError(f"line {source_line}: {opcode} has an empty operand")
             suffix = re.fullmatch(r"(r\d+(?:\.[bw][0-3])?)\.t(\d+)", tokens[-1].strip(), re.I)
-            short_counts = (1, 2) if opcode in ("SET", "CLR") else (2,)
-            if suffix and len(tokens) in short_counts:
+            if suffix and len(tokens) in (1, 2):
                 reg, bit = suffix.groups()
                 if not 0 <= int(bit) <= 31:
                     raise SyntaxError(f"line {source_line}: bit suffix must be 0-31")
                 tokens[-1:] = [reg, bit]
-                if opcode in ("SET", "CLR") and len(tokens) == 2:
+                if len(tokens) == 2:
                     tokens.insert(0, reg)
                 parts[1] = ", ".join(tokens)
 

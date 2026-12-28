@@ -1,15 +1,15 @@
 import pytest
 
 from core.disassembler import disassemble_word
-from core.operands import Immediate
 from core.parser import Parser
 from simulator import Simulator
 
 
-def test_bit_suffix():
-    from simulator import Simulator
+@pytest.mark.parametrize('register', ['r30', 'R30'])
+@pytest.mark.parametrize('suffix', ['t5', 'T5'])
+def test_bit_suffix(register, suffix):
     s = Simulator()
-    assert not s.load('pru0', 'set r30.t5\nclr r30.t5\nhalt')
+    assert not s.load('pru0', f'set {register}.{suffix}\nclr {register}.{suffix}\nhalt')
     s.step('pru0')
     assert s.registers('pru0')[30] == 32
     s.step('pru0')
@@ -26,8 +26,6 @@ def test_bit_suffix():
     ("clr r1.w1, r2.b3.t31", 0x1D1F62A1),
     ("clr r1.b2, r2.w1, r3.b3", 0x1C63A241),
     ("set r1.w2, r2.b1, 31", 0x1F1F22C1),
-    ("set r1, r2, 255", 0x1FFFE2E1),
-    ("qbbs end, r2, 255", 0xD1FFE201),
     ("qbbc end, r1.b2, r2.w1", 0xC8A24101),
 ])
 def test_clpru_bit_operand_encodings(source, word):
@@ -36,8 +34,6 @@ def test_clpru_bit_operand_encodings(source, word):
     assert parsed.opcode == decoded.opcode
     # Branch labels are resolved source objects, disassembly uses immediates.
     start = 1 if parsed.opcode.startswith("QB") else 0
-    if start and isinstance(parsed.operands[2], Immediate):
-        parsed.operands[2] = Immediate(parsed.operands[2].value & 31)
     assert parsed.operands[start:] == decoded.operands[start:]
 
 
@@ -56,35 +52,29 @@ def test_field_suffix_preserves_other_register_bits(opcode, field, shift, width)
     assert sim.cores["pru0"].counters.cycles == 1
 
 
-def test_register_bit_positions_and_branch_suffix_execute():
+def test_register_bit_positions_use_low_five_bits():
     # SPRUIJ2 SET/CLR and QBBS/QBBC operations use the low five bit-index bits.
     sim = Simulator()
     source = """ldi r2, 255
 set r1, r1, r2.b0
 qbbs high, r1, r2.w0
 ldi r4, 99
-high: clr r1, r1.t31
-qbbc clear, r1.t31
+high: qbbc bad, r1, r2
+clr r1, r1, r2
+qbbc clear, r1, r2
 ldi r4, 98
 clear: set r1.b2.t5
-qbbs done, r1.b2.t5
+qbbs done, r1.b2, 5
 ldi r4, 97
-done: halt"""
+done: halt
+bad: ldi r4, 96
+halt"""
     assert sim.load("pru0", source) == []
     sim.cores["pru0"].run(max_steps=20)
     assert sim.cores["pru0"].halted
     assert sim.registers("pru0")[1] == 1 << 21
     assert sim.registers("pru0")[4] == 0
-    assert sim.cores["pru0"].counters.cycles == 8
-
-
-@pytest.mark.parametrize("opcode", ["qbbs", "qbbc"])
-def test_branch_r31_suffix_reads_input(opcode):
-    sim = Simulator()
-    assert sim.load("pru0", f"{opcode} done, r31.t5\nldi r1, 99\ndone: halt") == []
-    sim.set_input("pru0", 5, opcode == "qbbs")
-    sim.cores["pru0"].run(max_steps=5)
-    assert sim.registers("pru0")[1] == 0
+    assert sim.cores["pru0"].counters.cycles == 9
 
 
 @pytest.mark.parametrize("bit", range(32))
@@ -119,7 +109,8 @@ def test_explicit_fields_zero_extend_source_and_truncate_destination():
     "clr r1, r2.t5, 5", "set r1, r2, r3.t5", "set r32.t5",
     "clr r1.t32", "set r1, r32, 1", "set r1.b4.t5", "clr r1.w3.t5",
     "qbbs r1, r2, 5", "qbbc end, r2", "qbbs end, r2.t5, 1",
-    "set r1,, r2.t5", "set r1, r2, 256", "qbbc end, r2, 256",
+    "qbbs end, r31.t5", "qbbc end, r1.b2.t5", "set r1,, r2.t5",
+    "set r1, r2, 32", "clr r1, r2, 32", "qbbs end, r2, 32", "qbbc end, r2, 32",
 ])
 def test_illegal_bit_forms_fail_at_load(source):
     errors = Simulator().load("pru0", source + "\nend: halt")

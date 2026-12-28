@@ -1,5 +1,6 @@
 """Keep executable examples and the MCP tool reference in sync with the API."""
 
+import inspect
 from pathlib import Path
 import re
 import sys
@@ -28,20 +29,22 @@ def test_python_guide_examples(code, monkeypatch):
 
 
 def test_mcp_tool_table_matches_registered_methods(monkeypatch):
-    registered = set()
+    registered = {}
 
     class RecordingServer:
         def __init__(self, name):
             pass
 
         def add_tool(self, method, *, name, description):
-            registered.add(name)
+            registered[name] = [
+                param.name if param.default is param.empty else f"{param.name}={param.default!r}"
+                for param in inspect.signature(method).parameters.values()]
 
     monkeypatch.setitem(sys.modules, "mcp.server", SimpleNamespace(MCPServer=RecordingServer))
     build_server()
     assert registered
     guide = (ROOT / "docs/mcp_server.md").read_text(encoding="utf-8")
     table = guide.split("## Tool Reference", 1)[1].split("\n---", 1)[0]
-    documented = re.findall(r"^\| `(pru_\w+)` \|", table, re.M)
-    assert len(documented) == len(set(documented)), "duplicate tool table rows"
-    assert set(documented) == registered
+    rows = re.findall(r"^\| `(pru_\w+)` \| ([^|]*) \|", table, re.M)
+    assert len(rows) == len(dict(rows)), "duplicate tool table rows"
+    assert {name: re.findall(r"`([^`]*)`", params) for name, params in rows} == registered
