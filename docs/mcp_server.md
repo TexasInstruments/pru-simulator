@@ -77,6 +77,8 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 | `pru_breakpoint_clear` | `core=""` | `{cleared}` | Remove all breakpoints on a core (all cores if empty) |
 | `pru_config` | — | `{processor, pru_clock_mhz, iep_clock_mhz, available_cores, config_path}` | Active processor and clocks (one PRU clock shared by all cores), read-only |
 | `pru_peripherals` | `core="pru0"` | `{io_mode, mux_sel, sd, perif, i2c, perif_loopback, iep, mac, crc, spad, xfr_shift_en, constant_table, device_bus, ...}` | Peripheral state as shown on the dashboard |
+| `pru_vcd_export` | `path: str`, `core="pru0"`, `max_steps=10000`, `pins="0-19"`, `include_gpi=False`, `include_pwm=False` | `{success, complete, path, core, clock_mhz, timescale, cycle_period_ps, start_cycle, end_cycle, steps_executed, halted, stop_reason, signals, transition_count, bytes, sha256}` | Run one core and export selected GPIO (and optional GPI/PWM) waveforms as deterministic VCD |
+| `pru_vcd_export_multicore` | `path: str`, `lead="pru0"`, `followers=None` (`["pru1"]`), `max_steps=10000`, `pins="0-19"`, `include_gpi=False`, `include_pwm=False`, `guard_ns=0.0` | `{success, complete, path, lead, followers, timescale, guard_ns, lead_steps, steps_executed, stop_reason, breakpoint_core?, cores, signals, transition_count, bytes, sha256}` | Run a lead core and one or more followers on the paced scheduler and export one deterministic VCD with one scope per core (and `pwm` scope if `include_pwm=True`) on a shared 1ps time axis |
 
 Integer and boolean parameters are strictly typed: a bool is not accepted as an integer, and a string is not accepted as a boolean.
 
