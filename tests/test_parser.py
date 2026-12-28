@@ -99,7 +99,7 @@ class TestSubRegisterOperands:
 
     def test_bit_field(self):
         instrs = parse("clr r5.t7")
-        assert instrs[0].operands[0] == BitField(5, 7)
+        assert instrs[0].operands == [Register(5, 0, 32), Register(5, 0, 32), Immediate(7)]
 
     def test_ampersand_prefix(self):
         instrs = parse("lbbo &r2, r1, 0, 4")
@@ -406,3 +406,4 @@ def test_wait_bit_accepts_valid_immediate_register_and_constant_bits(opcode, sou
     assert instructions[0].opcode == opcode
     expected = Register(2, 0, 8) if bit == "r2.b0" else Immediate(0 if bit == "0" else 31)
     assert instructions[0].operands[-1] == expected
+

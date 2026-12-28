@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 from core.preprocessor import Preprocessor, SourceLine
-from core.operands import parse_operand, Immediate, Label, Register, MVIOperand
+from core.operands import parse_operand, Immediate, Label, Register, MVIOperand, BitField
 
 # Supported opcodes and their expected operand counts.
 # A tuple means any of those counts is acceptable (e.g. SET/CLR have 1- and 3-operand forms).
@@ -37,7 +37,7 @@ _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     "JMP": 1, "QBA": 1,
     "JAL": 2,
     "QBEQ": 3, "QBNE": 3, "QBGT": 3, "QBGE": 3,
-    "QBLT": 3, "QBLE": 3, "QBBS": 3, "QBBC": 3,
+    "QBLT": 3, "QBLE": 3, "QBBS": (2, 3), "QBBC": (2, 3),
     "LOOP": 2,
     # Misc
     "ZERO": 2, "FILL": 2,
@@ -458,6 +458,19 @@ class Parser:
                     f"line {source_line}: {opcode} expects {allowed} operand"
                     f"{'s' if max(counts) != 1 else ''}, got {len(operands)}{hint}"
                 )
+
+        if opcode in ("SET", "CLR", "QBBS", "QBBC"):
+            short = 1 if opcode in ("SET", "CLR") else 2
+            if len(operands) == short:
+                field = operands[-1]
+                if not isinstance(field, BitField):
+                    raise SyntaxError(f"line {source_line}: {opcode} shorthand requires a register bit suffix")
+                reg = Register(field.reg, 0, 32)
+                operands = ([reg, reg] if short == 1 else [operands[0], reg]) + [Immediate(field.bit)]
+            if not isinstance(operands[1], Register) or (short == 1 and not isinstance(operands[0], Register)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires register operands")
+            if not isinstance(operands[2], (Immediate, Register)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires a bit position or register")
 
         if (opcode in ("WBS", "WBC") and len(operands) == 2
                 and not isinstance(operands[0], Register)):
