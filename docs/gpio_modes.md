@@ -6,13 +6,17 @@ output on every configured target. These modes apply only when
 routing retain their existing behavior; RTU cores have no separate GP port.
 
 The sources are AM64x/AM243x SPRUIM2J sections 6.4.5.2.2.3.2 through
-6.4.5.2.2.3.4.2.1, Tables 6-69 through 6-73, and the GPCFG/GPECFG register
-sections 6.4.14.5.3 through 6.4.14.5.7 (Tables 14-10158 and 14-10167 in the
-register-volume extraction). AM261x SPRUJB6B sections 7.3.4.2.3, 7.3.4.3 and
-7.3.5.2.2.3.2 through 7.3.5.2.2.3.4.2 describe the same modes and divider
-fields. No GP mode difference was found between ICSSG and ICSSM. AM263x and
-AM62x follow the existing ICSSM target profiles; the AM62x equivalence remains
-an unverified target assumption in `core/device_capabilities.py`.
+6.4.5.2.2.3.4.2.1, Tables 6-70 through 6-73, and the GPCFG/GPECFG register
+sections 6.4.14.5.3 through 6.4.14.5.7 (Tables 14-10158 and 14-10167).
+AM261x SPRUJB6B sections 7.3.4.2.3, 7.3.4.3 and 7.3.5.2.2.3.2 through
+7.3.5.2.2.3.4.2 describe the same modes and divider fields, and TI MCU+ SDK
+header cslr_icss_m.h confirms the AM261x ICSSM GPCFG0/1 (`0x08`/`0x0c`) and
+GPECFG0/1 (`0x14`/`0x18`) offsets, fields and reset values (`0` and `0x23`).
+No GP mode difference was found between ICSSG and ICSSM. AM263x and AM62x
+follow the existing ICSSM target profiles in `core/device_capabilities.py`;
+their register offsets and GP mode equivalence are assumed equal to
+ICSSM/ICSSG and were not separately verified against an AM263x or AM62x
+TRM or register header.
 
 ## Registers
 
@@ -47,8 +51,8 @@ GPECFG bits read zero; reserved GPCFG bits retain written values as before.
 
 Parallel mode captures GPI0:15 on the selected edge of GPI16 (CLOCKIN).
 R31[15:0] holds the captured data; R31[16] reads CLOCKIN. Pins do not overwrite
-latched data between strobes. The capture-edge selector does not invert the
-readable clock. R31[31:17] reads zero: Figure 6-29 defines only bits 0:16, and
+latched data between strobes. The capture-edge selector is assumed not to invert
+the readable clock (see assumptions below). R31[31:17] reads zero: Figure 6-29 defines only bits 0:16, and
 the TRM does not specify the other bits in this mode.
 
 Shift input samples GPI0 (DATAIN) into bit 0, moves previous bits toward bit 27,
@@ -86,10 +90,16 @@ clock edges. These reserved-value choices are simulator assumptions, not
 silicon guarantees.
 
 GPO2:15 follows R30 unless GPECFG[6] selects the separate R30 shadow, loaded
-when R30[28] is high. GPO16:19 remains direct (Table 6-72). The existing device
+when R30[28] is high. GPO16:19 remains direct (Table 6-72). Leaving serial
+output mode restores physical GPO pins to `R30[19:0]`. The existing device
 bus and pin loopback see generated physical pins. Signal Graph samples these
 pins after instructions; fast clocks may alias there. VCD export additionally
-uses recorded shift-output transitions, including within multi-cycle loads.
+records and emits shift-output transitions within multi-cycle instructions
+(edge history is not collected when VCD export is inactive). R30-caused output
+changes (enable, first fixed-mode bit, GPO2:15 updates, or leaving serial
+output) are stamped at the instruction start cycle (`_device_cycle` at commit),
+whereas cycle-driven clock edges use exact half-period times and direct-mode
+VCD samples are stamped at instruction end.
 
 ## Timing, reset and modelling assumptions
 
@@ -105,9 +115,13 @@ initial phase or duty cycle. The model uses the ideal product with evenly
 spaced half-period output edges and samples input at whole-core-cycle
 boundaries. It does not reproduce the separate dividers' internal jitter.
 Mode/divider changes restart phase; an input-mode change preserves the output
-shadow selection and running state. Simultaneous output and input activity is
-resolved output-first within a core tick. Cross-core wires use the simulator's
-existing scheduling and bus resolution, without a new timing scheduler.
+shadow selection and running state. Ticks run for all elapsed cycles of the
+instruction that writes GPCFG, so phase advances for cycles within that
+instruction before the write took effect. Simultaneous output and input activity is
+resolved output-first within a core tick. Cross-core wires (`add_gpio_wire`)
+use the simulator's existing scheduling and bus resolution without a new timing
+scheduler, and require enabling the driving core's `set_gpio_drive_mask` for
+the wired output pins (e.g. `0x3` for DATAOUT/CLOCKOUT).
 
 The TRM shows synchronization flops but does not give an unambiguous latency
 contract here. External setters observe capture edges immediately; timed
@@ -125,12 +139,12 @@ entry says "29-bit" and shifts through bit 28; the dedicated functional section
 and block diagram instead define 28 data bits plus CNT16 and SB. This model
 uses that dedicated 28-bit definition.
 
-`hard_reset()` clears GP datapaths, flags, shadows, recorded edges and defined
+`hard_reset()` clears GP datapaths, flags, shadows, any recorded edges and defined
 GP configuration fields; GPECFG returns to `0x23`. The existing UI mux selection
 is retained for compatibility with the simulator's reset behavior. A core-only
 reset clears datapath state while retaining configuration. Step-back restores
-registers, phases, pending completion, shadows and physical-pin history without
-replaying writes. Clocks progress only while simulated core time advances.
+registers, phases, pending completion and shadows without replaying writes or
+copying edge history. Clocks progress only while simulated core time advances.
 
 The three `source/gpio_*.asm` examples and `tests/test_gpio_modes.py` exercise
 both capture edges, start-bit/clear/freeze, integer and fractional divider

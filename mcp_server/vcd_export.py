@@ -101,33 +101,44 @@ def export_pin_waveform(sim, core: str, path: str, max_steps: int = 10000,
     start_cycle = pru.counters.cycles
     steps_executed = 0
     transition_count = 0
-    for _ in range(max_steps):
-        if pru.halted or pru.pc >= len(pru.instructions):
-            break
-        before_cycle = pru.counters.cycles
-        gpio = pru.io_port.gpio_modes
-        edge_start = len(gpio.edges) if gpio is not None else 0
-        pru.step()
-        if pru.counters.cycles == before_cycle:
-            break
-        steps_executed += 1
-        current = snapshot()
-        samples = []
+    gpio = pru.io_port.gpio_modes
+    prev_record = gpio.record_edges if gpio is not None else False
+    if gpio is not None:
+        gpio.record_edges = True
+    try:
+        for _ in range(max_steps):
+            if pru.halted or pru.pc >= len(pru.instructions):
+                break
+            before_cycle = pru.counters.cycles
+            edge_start = len(gpio.edges) if gpio is not None else 0
+            pru.step()
+            if pru.counters.cycles == before_cycle:
+                break
+            steps_executed += 1
+            current = snapshot()
+            samples = []
+            if gpio is not None:
+                for cycle, word in gpio.edges[edge_start:]:
+                    values = {(kind, pin): (word >> pin) & 1 for kind, pin in signals
+                              if kind == "gpo"}
+                    samples.append((cycle, values))
+                if not prev_record:
+                    gpio.edges.clear()
+            samples.append((pru.counters.cycles, current))
+            for cycle, values in samples:
+                changes = [signal for signal in values if values[signal] != previous[signal]]
+                if changes:
+                    timestamp = round((cycle - start_cycle) * cycle_period_ps)
+                    lines.append(f"#{timestamp}")
+                    for signal in changes:
+                        lines.append(f"{values[signal]}{signal_ids[signal]}")
+                    transition_count += len(changes)
+                previous.update(values)
+    finally:
         if gpio is not None:
-            for cycle, word in gpio.edges[edge_start:]:
-                values = {(kind, pin): (word >> pin) & 1 for kind, pin in signals
-                          if kind == "gpo"}
-                samples.append((cycle, values))
-        samples.append((pru.counters.cycles, current))
-        for cycle, values in samples:
-            changes = [signal for signal in values if values[signal] != previous[signal]]
-            if changes:
-                timestamp = round((cycle - start_cycle) * cycle_period_ps)
-                lines.append(f"#{timestamp}")
-                for signal in changes:
-                    lines.append(f"{values[signal]}{signal_ids[signal]}")
-                transition_count += len(changes)
-            previous.update(values)
+            gpio.record_edges = prev_record
+            if not prev_record:
+                gpio.edges.clear()
 
     output = ("\n".join(lines) + "\n").encode("ascii")
     output_path = Path(path).expanduser().resolve()

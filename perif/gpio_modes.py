@@ -1,8 +1,9 @@
 """Enhanced GP datapath.
 
 SPRUIM2J 6.4.5.2.2.3.2-.4.2.1, Tables 14-10158/14-10167;
-SPRUJB6B 7.3.4.2.3, 7.3.5.2.2.3.2-.4.2. See docs/gpio_modes.md
-for clock phase, synchronization and conflicting TRM text assumptions.
+SPRUJB6B 7.3.4.2.3, 7.3.5.2.2.3.2-.4.2; TI MCU+ SDK header cslr_icss_m.h.
+See docs/gpio_modes.md for clock phase, synchronization and conflicting TRM
+text assumptions.
 """
 import copy
 from fractions import Fraction
@@ -13,6 +14,7 @@ class GpioModes:
         self.port = port
         self.cfg = 0
         self.ext = 0x23  # GPECFG: FREE, SHIFT_EN, SB_P reset to one.
+        self.record_edges = False
         self.reset()
 
     @property
@@ -35,11 +37,13 @@ class GpioModes:
         self.clock = self.data = 0
         self.running = self.stop_pending = self.done = False
         self.clear_data_pending = False
-        self.edges = []  # (core cycle, physical GPO word), fractional cycles allowed
+        self.edges = []  # (core cycle, physical GPO word) when record_edges is True
 
     def configure(self, value):
         old = self.cfg
+        was_out = not ((old >> 26) & 15) and bool(old & (1 << 14))
         self.cfg = value & ~((1 << 13) | (1 << 25))
+        is_out = self.active and bool(self.cfg & (1 << 14))
         if value & (1 << 13):  # GPCFG SB W1C, including register and counter.
             self.shift = self.count = 0
             self.sb = self.cnt16 = False
@@ -51,7 +55,11 @@ class GpioModes:
             self.running = self.stop_pending = False
             self.selected = self.position = self.sent = 0
             self.clock = self.data = 0
-            self.drive(self.port._device_cycle)
+            self.clear_data_pending = False
+            if is_out:
+                self.drive(self.port._device_cycle)
+            elif was_out:
+                self._apply_gpo(self.port._device_cycle, self.r30 & 0xFFFFF)
 
     def configure_ext(self, value):
         if value & (1 << 17):  # GPECFG CLK_DONE W1C, Table 14-10167.
@@ -129,6 +137,13 @@ class GpioModes:
             self.running = False
             self.done = True
 
+    def _apply_gpo(self, cycle, word):
+        if word != self.port.gpo:
+            self.port.gpo = word
+            if self.record_edges:
+                self.edges.append((cycle, word))
+            self.port._settle_gpo()
+
     def drive(self, cycle):
         if not self.active or not self.cfg & (1 << 14):
             return
@@ -136,10 +151,7 @@ class GpioModes:
         gp = self.gp_shadow if self.ext & 64 else self.r30
         word = ((self.r30 & 0xF0000) | (gp & 0xFFFC)
                 | self.data | (self.clock << 1))
-        if word != self.port.gpo:
-            self.port.gpo = word
-            self.edges.append((cycle, word))
-            self.port._settle_gpo()
+        self._apply_gpo(cycle, word)
 
     def tick(self, cycle):
         self.observe_input()
@@ -179,7 +191,9 @@ class GpioModes:
                         self.sb = True
 
     def snapshot(self):
-        return copy.deepcopy({k: v for k, v in self.__dict__.items() if k != "port"})
+        return copy.deepcopy({k: v for k, v in self.__dict__.items()
+                              if k not in ("port", "edges", "record_edges")})
 
     def restore(self, state):
         self.__dict__.update(copy.deepcopy(state))
+        self.edges.clear()
