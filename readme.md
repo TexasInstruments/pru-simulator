@@ -60,7 +60,7 @@ Status per processor:
 | Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A |
 | Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A |
 | Peripherals | UART | ❌ | ❌ | ❌ |
-| Peripherals | eCAP | ❌ | ❌ | ❌ |
+| Peripherals | eCAP | ✅ Capture/APWM | ✅ Capture/APWM | ✅ Capture/APWM |
 | Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
 | Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |
 | Peripherals | MDIO | ❌ | ❌ | N/A |

@@ -871,6 +871,7 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
+        self.ecap.reset()
         if hasattr(self, "pwm"):
             self.pwm.reset()
         for core in self.cores.values():

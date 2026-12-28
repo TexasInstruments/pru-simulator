@@ -213,6 +213,8 @@ def _snapshot(core: str) -> dict:
         "loopback": sim._loopback.snapshot(),
         "mem": [bytes(r._data) for r in sim.memory.regions],
         "iep": sim.iep.snapshot(),
+        "ecap": sim.ecap.snapshot(),
+        "ecap_gpi": sim._ecap_gpi,
         "pwm": sim.pwm.snapshot() if hasattr(sim, "pwm") else None,
         "paced_pending": copy.deepcopy(sim._paced_pending),
     }
@@ -262,6 +264,9 @@ def _restore(core: str, snap: dict) -> None:
     if snap.get("iep") is not None:
         sim.iep.restore(snap["iep"])
         _apply_iep_override()
+    if snap.get("ecap") is not None:
+        sim.ecap.restore(snap["ecap"])
+        sim._ecap_gpi = snap.get("ecap_gpi")
     if snap.get("pwm") is not None and hasattr(sim, "pwm"):
         sim.pwm.restore(snap["pwm"])
     if snap.get("device_bus") is not None:
@@ -1417,6 +1422,7 @@ def _state(core, at_breakpoint=False, captured=False):
         "gpo_drive_mask": c.io_port.gpo_drive_mask,
         "gpio_loopback_mask": c.io_port.loopback_mask,
     }
+    io_section["ecap_output"] = sim.ecap.output
     if hasattr(sim, "pwm"):
         io_section["pwm_pins"] = list(sim.pwm.levels)    # pads PWMm_k POS/NEG, None = Z
     demo = ssi_demo_state(sim)

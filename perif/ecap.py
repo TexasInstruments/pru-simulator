@@ -21,7 +21,7 @@ RUN, SYNCEN, SWSYNC, APWM, POL = (1 << n for n in (20, 21, 24, 25, 26))
 class Ecap:
     def __init__(self, clock_mhz=250):
         # Plain pulse hook; INTC routing is not connected yet (12.4.2.4.1.1.6).
-        self.clock_hz = Fraction(str(clock_mhz)) * 1_000_000
+        self.clock_hz = Fraction(str(clock_mhz).split("#", 1)[0].strip()) * 1_000_000
         if self.clock_hz <= 0:
             raise ValueError("eCAP clock must be positive")
         self.on_interrupt = None
@@ -102,6 +102,7 @@ class Ecap:
                 self.control = merged & 0x07ffffff & ~(SWSYNC | REARM)
                 if value & SWSYNC and self.control & SYNCEN:
                     self.count = self.phase
+                    self.pending_reset = False
                 if value & REARM:
                     self.event = 0
                     self.frozen = False
@@ -111,6 +112,7 @@ class Ecap:
                 self._interrupt()
             elif word == ECCLR:
                 self.flags &= ~(value & 0xff)
+                self._interrupt()
             elif word == ECFRC:
                 self._flag(value)
 
@@ -217,3 +219,19 @@ class Ecap:
         else:
             # Functional text explicitly wraps all four in continuous mode.
             self.event = (event + 1) & 3
+
+    def snapshot(self):
+        """Copy registers, sequencer and exact clock phase; retain no live lists."""
+        return {
+            "clock_hz": self.clock_hz, "time": self.time, "ticks": self.ticks,
+            "count": self.count, "phase": self.phase, "cap": list(self.cap),
+            "control": self.control, "enable": self.enable, "flags": self.flags,
+            "event": self.event, "frozen": self.frozen,
+            "input_level": self.input_level, "prescale_count": self.prescale_count,
+            "prescale_level": self.prescale_level, "pending_reset": self.pending_reset,
+        }
+
+    def restore(self, state):
+        """Restore without generating interrupt pulses or replacing the hook."""
+        for key, value in state.items():
+            setattr(self, key, list(value) if key == "cap" else value)

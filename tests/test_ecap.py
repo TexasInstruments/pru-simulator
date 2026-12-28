@@ -1,5 +1,9 @@
 """ICSS eCAP register checks: SPRUIM2J 14.3.6.1.6, Tables 14-10436..10469."""
+from fractions import Fraction
+
 import pytest
+
+from simulator import Simulator
 
 from perif.ecap import Ecap
 
@@ -53,10 +57,6 @@ def test_force_clear_and_global_interrupt_hook():
     wr(e, 0x2e, 0xffff, 2)
     assert rd(e, 0x2e, 2) == 3
 # Counter/capture rules: SPRUIM2J 12.4.2.4.1.1.1..6; SPRUJB6B 7.3.9.2.2.
-from fractions import Fraction
-from simulator import Simulator
-
-
 def advance(e, ticks):
     e.sync(e.time + Fraction(ticks, e.clock_hz))
 
@@ -286,3 +286,125 @@ loop: jmp loop
         assert sim.io("pru0")["ecap_output"] == int(count < 4)
         sim.step("pru0", 1)
     assert sim.ecap.flags == 0xc0
+
+@pytest.mark.parametrize("mode", [0, 1 << 25])
+def test_hard_reset_and_core_reset(tmp_path, mode):
+    sim = clocked_sim(tmp_path)
+    assert sim.load("pru0", "nop\njmp 0") == []
+    wr(sim.ecap, 0x28, mode | (1 << 20) | 0x100)
+    wr(sim.ecap, 8, 9)
+    wr(sim.ecap, 12, 3)
+    sim.step("pru0", 20)
+    sim.set_ecap_input(True)
+    pulses = []
+    sim.ecap.on_interrupt = lambda: pulses.append(1)
+    wr(sim.ecap, 0x2c, 0xfe)
+    wr(sim.ecap, 0x34, 0xfe)
+    before = sim.ecap.snapshot()
+    sim.cores["pru0"].reset()
+    assert sim.ecap.snapshot() == before  # core reset does not reset shared hardware
+    sim.hard_reset()
+    assert sim.ecap.snapshot() == Ecap().snapshot()
+    assert sim.ecap.on_interrupt is not None
+    assert sim.load("pru0", "nop\njmp 0") == []
+    wr(sim.ecap, 0x28, 1 << 20)
+    sim.step("pru0", 8)
+    assert sim.ecap.count == 10  # no stale global time after reset
+
+
+def test_snapshot_preserves_prescaler_and_no_list_aliasing():
+    e = Ecap()
+    wr(e, 0x28, (1 << 20) | 0x100 | (3 << 9))
+    advance(e, 10)
+    e.set_input(True)
+    e.set_input(False)
+    snap = e.snapshot()
+    for _ in range(2):
+        advance(e, 10)
+        e.set_input(True)
+        e.set_input(False)
+    assert e.cap[0] == 30
+    assert snap["cap"] == [0] * 4
+    e.restore(snap)
+    assert e.prescale_count == 1
+    for _ in range(2):
+        advance(e, 10)
+        e.set_input(True)
+        e.set_input(False)
+    assert e.cap[0] == 30
+    assert snap["cap"] == [0] * 4
+
+
+def test_server_snapshot_replays_pending_apwm_reset(tmp_path, monkeypatch):
+    from ui import server
+    sim = clocked_sim(tmp_path)
+    monkeypatch.setattr(server, "sim", sim)
+    monkeypatch.setattr(server, "_iep_clock_override", None)
+    assert sim.load("pru0", "nop\njmp 0") == []
+    wr(sim.ecap, 0x28, (1 << 25) | (1 << 20))
+    wr(sim.ecap, 8, 8)
+    wr(sim.ecap, 12, 3)
+    wr(sim.ecap, 16, 7)
+    wr(sim.ecap, 20, 2)
+    sim.tie_ecap_input("pru0", 7)
+    sim.step("pru0", 7)  # floor(7*1.25)=8: equality, before next-clock reset
+    assert sim.ecap.pending_reset
+    snap = server._snapshot("pru0")
+    sim.step("pru0", 53)
+    expected = sim.ecap.snapshot()
+    sim.tie_ecap_input()
+    server._restore("pru0", snap)
+    assert sim._ecap_gpi == ("pru0", 7)
+    sim.step("pru0", 53)
+    assert sim.ecap.snapshot() == expected
+
+
+def test_clearing_global_flag_with_pending_source_reasserts():
+    e = Ecap()
+    pulses = []
+    e.on_interrupt = lambda: pulses.append(1)
+    wr(e, 0x2c, 2)
+    wr(e, 0x34, 2)
+    wr(e, 0x30, 1)  # source still pending: the interrupt gate remains asserted
+    assert e.flags == 3
+    assert len(pulses) == 2
+    wr(e, 0x30, 3)
+    assert e.flags == 0
+
+
+def test_apwm_stop_and_sync_override_pending_period_reset():
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 9)
+    wr(e, 12, 3)
+    advance(e, 9)
+    assert e.pending_reset
+    wr(e, 4, 4)
+    wr(e, 0x28, (1 << 25) | (1 << 21) | (1 << 24))
+    assert e.count == 4 and not e.pending_reset
+    advance(e, 100)
+    assert e.count == 4 and e.output == 0
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    advance(e, 6)
+    assert e.count == 0
+
+
+def test_snapshot_frozen_capture_rearm_and_hook():
+    e = Ecap()
+    wr(e, 0x28, (1 << 16) | (1 << 20) | 0x100)
+    wr(e, 0x2c, 2)
+    advance(e, 7)
+    e.set_input(True)
+    snap = e.snapshot()
+    assert snap["frozen"] and snap["cap"][0] == 7
+    pulses = []
+    e.on_interrupt = lambda: pulses.append(1)
+    wr(e, 0x30, 3)
+    wr(e, 0x28, (1 << 19) | (1 << 20))
+    e.restore(snap)
+    assert e.frozen and e.flags == 3
+    assert pulses == []
+    e.set_input(False)
+    advance(e, 10)
+    e.set_input(True)
+    assert e.cap[0] == 7

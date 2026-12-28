@@ -1,0 +1,153 @@
+# ICSS eCAP
+
+The simulator provides one shared eCAP at PRU-local `0x30000` (c3) on all
+supported targets. Firmware uses LBCO/SBCO or LBBO/SBBO. Harnesses drive the
+capture input with `sim.set_ecap_input(level)`. An optional
+`sim.tie_ecap_input("pru0", 7)` samples that core's raw GPI7; call
+`sim.tie_ecap_input()` to disconnect. This is harness wiring, not a model of
+device pin multiplexing. `sim.io(core)["ecap_output"]` and
+`sim.ecap.output` expose APWM's 0/1 level, or `None` in capture mode. The server
+state's `io.ecap_output` exposes the same level. APWM does not change R31.
+
+## Register contract
+
+Offsets, fields, access and resets follow SPRUIM2J section 14.3.6.1.6,
+Tables 14-10436 through 14-10469 (the register descriptions also cross-reference
+older table numbers 14-6985 through 14-7005). All values are little-endian;
+byte and halfword writes affect only their addressed lanes.
+
+| Offset | Register | Reset / implemented fields | Source |
+|---|---|---|---|
+| `0x00` | TSCNT | 32-bit read/write counter, zero | Tables 14-10437..10439 |
+| `0x04` | CNTPHS | 32-bit read/write phase, zero | Tables 14-10440..10442 |
+| `0x08..0x14` | CAP1..CAP4 | Four 32-bit read/write registers, zero | Tables 14-10443..10454 |
+| `0x28` | ECCTL1/ECCTL2 | `0x00060000` | Tables 14-10455..10457 |
+| `0x2c` | ECEINT/ECFLG | Enable bits 7:1, flags 23:16, zero | Tables 14-10458..10460 |
+| `0x30` | ECCLR | Write-one-to-clear flags 7:0, reads zero | Tables 14-10461..10463 |
+| `0x34` | ECFRC | Write-one-to-force events 7:1, reads zero | Tables 14-10464..10466 |
+| `0x5c` | PID / REVID | Read-only `0x44d22100` | Tables 14-10467..10469 |
+
+ECCTL1 has CAPnPOL at bits 0/2/4/6 (0 rising, 1 falling), CTRRSTn at
+1/3/5/7, CAPLDEN at 8, EVTFLTPS at 13:9, and stored emulation controls at
+15:14. ECCTL2 occupies the upper halfword: CONT_ONESHT at 16, STOPVALUE
+(also called STOP_WRAP) at 18:17, REARM_RESET at 19, TSCNTSTP at 20,
+SYNCI_EN at 21, SYNCO_SEL at 23:22, SWSYNC at 24, CAP_APWM at 25,
+and APWMPOL at 26. FILTER at 31:27 reads zero. These encodings and resets
+come from Table 14-10457. SWSYNC and REARM are self-clearing commands.
+Reserved and unspecified/X bits read zero and ignore writes.
+
+## Capture and interrupts
+
+SPRUIM2J 12.4.2.4.1.1.1 through 12.4.2.4.1.1.7 describe the capture path.
+Each event has independent edge polarity and optional counter reset after
+latching. CAPLDEN gates timestamp writes. The input prescaler bypasses at
+zero; encodings 1..31 divide by 2..62. Figure 12-307 places the prescaler
+before polarity selection: its output toggles every N input rising edges for
+encoding N, so rising/falling selectors apply to the divided signal.
+
+The mod4 sequence selects CAP1 through CAP4. Continuous mode wraps all four
+slots: section 12.4.2.4.1.1.3 explicitly says `0->1->2->3->0` and ignores
+the one-shot action. One-shot stops after STOPVALUE+1 captures, clears CAPLDEN
+and blocks further capture events. TSCNT keeps counting until TSCNTSTP is
+cleared. REARM resets the sequence, unfreezes it and enables CAPLDEN, following
+Table 14-10457. Software synchronization loads CNTPHS only with SYNCI_EN set
+(section 6.4.9.1 and Table 14-10457).
+
+Event flags are CEVT1..4 at bits 1..4, CNTOVF at 5, PRDEQ at 6 and CMPEQ
+at 7; bit 0 is global INT. Overflow means `0xffffffff -> 0`. Flags latch
+independently of enables. An enabled pending event sets INT and calls the
+plain zero-argument `sim.ecap.on_interrupt` hook once while INT is clear.
+Clear the serviced source and INT with ECCLR before expecting another pulse.
+INTC routing is not connected yet. The interrupt gate is reevaluated after
+flag, enable and clear writes; clearing only INT with an enabled source still
+pending immediately reasserts it. Sources: section 12.4.2.4.1.1.6,
+Figure 12-310 and Tables 14-10460/10463/10466.
+
+## APWM
+
+Section 12.4.2.4.1.2 specifies CAP1 as active period, CAP2 as active compare,
+and CAP3/CAP4 as their shadows. Active writes also update their shadow;
+shadow writes wait for period equality. Capture input events are ignored in
+APWM. The counter occupies counts 0 through CAP1 inclusive, then resets:
+period length is CAP1+1 clocks. Shadow transfer occurs at equality, with the
+reset retained for the next clock even if the new period is smaller.
+
+Output is active for CAP2 clocks, with APWMPOL selecting high or low as active.
+The TRM's explicit examples give zero duty for CAP2=0, one active clock for
+CAP2=1, and full duty for CAP2>=CAP1+1. PRDEQ and CMPEQ latch their event flags;
+CEVT flags are exclusive to capture mode. CNTOVF works in both modes
+(section 12.4.2.4.1.1.7).
+
+## Clock and simulation resolution
+
+The counter uses the system/VBUS clock, not the selectable IEP clock or the
+PRU instruction count (section 12.4.2.4.1.1.4, Figure 12-309).
+SPRUIM2J Table 6-55 identifies ICSSG's interface clock as
+SYSCLK0_RSTISO/2; section 6.4.4.2.1 gives ICLK as 250 MHz. The ICSSG profile
+therefore defaults eCAP to 250 MHz. SPRUJB6B section 7.3.9.2.2.4 also says
+system clock; its ICSS integration diagrams (Figures 7-20/7-21) connect
+SYS_CLK to VBUSP, and Table 7-31 permits 200/250 MHz operating modes.
+The ICSSM profile uses the 200 MHz mode by default. The target defaults live
+in `core/device_capabilities.py`. Set `[device] ecap_clock_mhz` to represent
+another system-clock configuration, including 250 MHz ICSSM operation. This
+does not change `pru_clock_mhz` or `iep_clock_mhz`.
+
+Like IEP, eCAP advances to the furthest shared core time. Exact rational
+arithmetic retains clock phase and prevents fractional-frequency drift.
+Memory stalls and multi-cycle instructions count as elapsed time. A harness
+edge is applied at the current instruction boundary. GPI ties sample the
+resolved pin at step boundaries; an edge within a multi-cycle instruction is
+stamped at its end at worst. Multiple transitions entirely within one step
+can be missed. No analog delay, metastability or synchronizer latency is
+inferred from the TRM. Clock phase continues while TSCNT is stopped.
+
+`hard_reset` clears registers, flags, sequencing and elapsed time. A core-only
+reset preserves shared eCAP state and rebases that core through the existing
+IEP timeline. Server snapshots include eCAP registers, exact time, prescaler,
+input state, pending APWM reset and the optional GPI tie; restoring generates
+no interrupt hook calls.
+
+## Assumptions and limits
+
+SPRUJB6B 7.3.9.2.2.1..7 and 7.3.9.2.3 describe the same capture/APWM
+operations as ICSSG. Its local memory map puts eCAP at `0x30000`. It does not
+provide a complete ICSS eCAP register/reset table in the supplied edition;
+the model assumes ICSSG offsets, reset values and REVID for ICSSM. AM263x and
+AM62x inherit the existing ICSSM capability profile; their eCAP clock/reset
+values have not been independently verified. Clock defaults are operating
+configuration assumptions, not reset-programming of SoC PLLs.
+
+Where wording differs, the implementation uses these explicit readings:
+
+- Reset starts the input and prescaler output low, the mod4 sequencer at
+  event 1 and the sequence unfrozen. Changing EVTFLTPS restarts the divider
+  phase. The functional prescaler description does not specify its live
+  reprogramming phase; this chooses a deterministic fresh divider.
+- CAPLDEN gates register loads only; polarity, event flags, sequencing and
+  CTRRST still operate. The TRM describes the bit as a load enable but does
+  not explicitly specify every downstream interaction when it is zero.
+- REARM enables CAPLDEN, following the register table's three-step definition;
+  the functional text instead qualifies loads with "providing CAPLDEN is set".
+- APWM level is the combinational comparison `TSCNT < CAP2`, inverted by
+  APWMPOL. An immediate active write or software sync can therefore change
+  output immediately. The TRM specifies duty examples but not all live-write
+  or sync corner cases. Enabling APWM at counter zero starts at the active
+  level; CMP=0 produces its flag at a subsequent counter reset.
+- Period equality transfers shadows, then the next clock resets; this matches
+  the TRM's equality trigger and its CAP2=CAP1 duty example. No extra input
+  pipeline cycles are added.
+- Interrupt reassertion after clearing only INT is immediate, using the
+  Figure 12-310 level gate; sub-clock interrupt pulse width is not modelled.
+
+External hardware sync pins/chaining are not modelled (ICSSM explicitly lacks
+them in 7.3.9.2.2.4). SYNCO_SEL and emulation fields store their documented
+bits, but sync output, emulator suspend and subsystem clock gating are not
+connected. No INTC delivery, DMA, pinmux, or electrical pad behaviour is added.
+Register-bus latencies use the existing ICSS-local register convention and
+have not been measured for eCAP. Firmware that never uses eCAP retains its
+instruction and cycle counts.
+
+Tests in `tests/test_ecap.py` include real PRU assembly for period/duty
+measurement in both capture modes and APWM sampling over multiple periods.
+Register, reset, overflow, prescaler, shadow and snapshot expectations are
+computed from these TRM rules and clock ratios.
