@@ -469,7 +469,7 @@ class Parser:
                 operands = ([reg, reg] if short == 1 else [operands[0], reg]) + [Immediate(field.bit)]
             if not isinstance(operands[1], Register) or (short == 1 and not isinstance(operands[0], Register)):
                 raise SyntaxError(f"line {source_line}: {opcode} requires register operands")
-            if not isinstance(operands[2], (Immediate, Register)):
+            if not isinstance(operands[2], (Immediate, Register, Label)):
                 raise SyntaxError(f"line {source_line}: {opcode} requires a bit position or register")
 
         if (opcode in ("WBS", "WBC") and len(operands) == 2
@@ -581,3 +581,4 @@ class Parser:
             if needle in clean or clean.endswith(needle):
                 return idx
         return 0
+
