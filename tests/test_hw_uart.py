@@ -411,7 +411,7 @@ def test_iir_priority_rls_over_rda_and_trigger_14_and_rto_restart_on_rbr():
     # 3. RTO timer restarts when RBR is read and FIFO remains non-empty
     uart.write32(FCR, 0x41 | 0x02)  # trigger 4, RXCLR
     uart.inject_rx(b"XY")
-    now[0] += 2 * frame_ns
+    now[0] += 4 * frame_ns  # read two character times after the last arrival
     assert uart.read32(RBR) == ord("X")  # 'Y' remains; RTO timer restarts here
     t_read = now[0]
     now[0] = t_read + rto_ns - Fraction(1, 10)
