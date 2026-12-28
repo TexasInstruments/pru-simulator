@@ -423,11 +423,11 @@ def test_leaving_serial_output_restores_r30_pins():
     # Leaving via mux change also restores R30 control.
     wr(sim, 8, (1 << 14) | (2 << 15))
     port.write_r30((1 << 29) | 0xF0F5)
-    port.write_r30(0x80001234)
+    port.write_r30(0x800A1234)
     advance(port, 1)
-    assert port.gpo == 0x01237
+    assert port.gpo == 0xA1237
     wr(sim, 8, (1 << 26) | (1 << 14))
-    assert port.gpo == 0x01234
+    assert port.gpo == 0xA1234
 
 
 def test_free_clock_does_not_grow_edges_or_snapshots(monkeypatch):
