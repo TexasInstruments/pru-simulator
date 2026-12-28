@@ -52,3 +52,154 @@ def test_force_clear_and_global_interrupt_hook():
     assert rd(e, 0x30) == rd(e, 0x34) == 0
     wr(e, 0x2e, 0xffff, 2)
     assert rd(e, 0x2e, 2) == 3
+# Counter/capture rules: SPRUIM2J 12.4.2.4.1.1.1..6; SPRUJB6B 7.3.9.2.2.
+from fractions import Fraction
+from simulator import Simulator
+
+
+def advance(e, ticks):
+    e.sync(e.time + Fraction(ticks, e.clock_hz))
+
+
+def test_counter_overflow_stop_and_software_sync():
+    e = Ecap()
+    wr(e, 0, 0xfffffffe)
+    advance(e, 10)
+    assert e.count == 0xfffffffe
+    wr(e, 0x28, 1 << 20)
+    advance(e, 3)
+    assert e.count == 1
+    assert rd(e, 0x2e, 2) == 0x20
+    wr(e, 4, 123)
+    wr(e, 0x28, (1 << 24))
+    assert e.count == 1  # SYNCI_EN is required
+    wr(e, 0x28, (1 << 24) | (1 << 21))
+    assert e.count == 123
+    assert not rd(e, 0x28) & (1 << 24)
+
+
+@pytest.mark.parametrize("oneshot", [False, True])
+def test_capture_sequence_and_rearm(oneshot):
+    e = Ecap()
+    # Rise, fall, rise, fall; reset after every capture: timestamps are deltas.
+    ctl = 0x60000 | (1 << 20) | 0x100 | 0xee | int(oneshot) << 16
+    wr(e, 0x28, ctl)
+    for ticks, level in [(10, True), (4, False), (6, True), (4, False)]:
+        advance(e, ticks)
+        e.set_input(level)
+    assert e.cap == [10, 4, 6, 4]
+    assert e.flags == 0x1e
+    advance(e, 6)
+    e.set_input(True)
+    assert e.cap[0] == (10 if oneshot else 6)
+    if oneshot:
+        assert not e.control & 0x100
+        wr(e, 0x28, ctl | (1 << 19))
+        assert e.control & 0x100
+        e.set_input(False)
+        advance(e, 5)
+        e.set_input(True)
+        assert e.cap[0] == 11  # counter kept running while sequence was frozen
+
+
+@pytest.mark.parametrize("stop", range(4))
+def test_one_shot_stop_value(stop):
+    e = Ecap()
+    wr(e, 0x28, (1 << 20) | (1 << 16) | stop << 17 | 0x100)
+    for n in range(8):
+        advance(e, 1)
+        e.set_input(True)
+        e.set_input(False)
+    assert e.cap == list(range(1, stop + 2)) + [0] * (3 - stop)
+    assert e.flags == sum(1 << n for n in range(1, stop + 2))
+
+
+def test_caplden_blocks_load_but_not_event_sequencing():
+    e = Ecap()
+    wr(e, 0x28, (1 << 20) | 0x60000)
+    advance(e, 10)
+    e.set_input(True)
+    assert e.cap == [0] * 4
+    assert e.flags == 2
+    assert e.event == 1
+
+
+@pytest.mark.parametrize("prescale", [1, 2, 3, 31])
+def test_prescaler_precedes_polarity(prescale):
+    e = Ecap()
+    wr(e, 0x28, 0x60000 | (1 << 20) | 0x100 | prescale << 9 | 0x44)
+    # PSout toggles every prescale input rising edges; /2N output has both edges.
+    for n in range(1, 4 * prescale + 1):
+        advance(e, 3)
+        e.set_input(True)
+        advance(e, 2)
+        e.set_input(False)
+    assert e.cap == [5 * prescale - 2, 10 * prescale - 2,
+                     15 * prescale - 2, 20 * prescale - 2]
+
+
+def clocked_sim(tmp_path, target="am243x", core="200", ecap=None):
+    cfg = tmp_path / "ecap.cfg"
+    cfg.write_text("[device]\n" + f"target = {target}\npru_clock_mhz = {core}\n"
+                   + (f"ecap_clock_mhz = {ecap}\n" if ecap else ""), encoding="utf-8")
+    with cfg.open("a", encoding="utf-8") as stream:
+        stream.write("\n[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n")
+    (tmp_path / "constants_am243x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    return Simulator(str(cfg))
+
+
+@pytest.mark.parametrize("oneshot", [False, True])
+@pytest.mark.parametrize("target,rate", [("am243x", 250), ("am261x", 200)])
+def test_firmware_period_and_duty(tmp_path, oneshot, target, rate):
+    sim = clocked_sim(tmp_path, target)
+    # Firmware configures c3 and computes rising-to-rising period and high time.
+    ctl = 0x60000 | (1 << 20) | 0x100 | 0x44 | int(oneshot) << 16
+    src = f"""ldi32 r0, {ctl}
+    sbco &r0, c3, 0x28, 4
+wait: qbbc wait, r31, 19
+    lbco &r4, c3, 8, 16
+    sub r8, r6, r4
+    sub r9, r5, r4
+    halt
+"""
+    assert sim.load("pru0", src) == []
+    core = sim.cores["pru0"]
+    sim.step("pru0", 4)
+    # Branch loop: every instruction is one core cycle. Input period = 40 cycles,
+    # high time = 16 cycles. At 200 MHz these are 200 ns and 80 ns.
+    for steps, level in [(20, True), (16, False), (24, True), (16, False)]:
+        sim.step("pru0", steps)
+        sim.set_ecap_input(level)
+    sim.set_input("pru0", 19, True)
+    core.run(max_steps=30)
+    assert core.halted and core.fault is None
+    assert core.registers.read(8, 0, 32) == rate // 5
+    assert core.registers.read(9, 0, 32) == rate * 2 // 25
+    assert sim.ecap.frozen == oneshot
+
+
+def test_shared_time_fractional_clock_and_multicycle_instruction(tmp_path):
+    sim = clocked_sim(tmp_path, core="200", ecap="125.5")
+    for name in ("pru0", "pru1"):
+        assert sim.load(name, "lbbo &r0, r1, 0, 4\njmp 0") == []
+    wr(sim.ecap, 0x28, (1 << 20) | 0x100)
+    sim.step("pru0", 20)
+    cycles = sim.cores["pru0"].counters.cycles
+    assert cycles > 20  # memory latency contributes to elapsed time
+    sim.set_ecap_input(True)
+    assert sim.ecap.cap[0] == cycles * 251 // 400
+    sim.step("pru1", 20)
+    assert sim.ecap.count == cycles * 251 // 400  # shared, not summed
+
+
+def test_gpi_tie(tmp_path):
+    sim = clocked_sim(tmp_path)
+    assert sim.load("pru0", "nop\njmp 0") == []
+    sim.tie_ecap_input("pru0", 7)
+    wr(sim.ecap, 0x28, (1 << 20) | 0x100)
+    sim.step("pru0", 8)
+    sim.set_input("pru0", 7, True)
+    assert sim.ecap.cap[0] == 10
+    sim.tie_ecap_input()
+    sim.set_input("pru0", 7, False)
+    assert sim.ecap.input_level

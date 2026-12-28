@@ -6,6 +6,8 @@ counterpart. See docs/ecap.md for integration and explicit assumptions.
 """
 from __future__ import annotations
 
+from fractions import Fraction
+
 TSCNT, CNTPHS = 0x00, 0x04
 CAP1, CAP2, CAP3, CAP4 = 0x08, 0x0c, 0x10, 0x14
 ECCTL, ECINT, ECCLR, ECFRC, REVID = 0x28, 0x2c, 0x30, 0x34, 0x5c
@@ -17,13 +19,18 @@ RUN, SYNCEN, SWSYNC, APWM, POL = (1 << n for n in (20, 21, 24, 25, 26))
 
 
 class Ecap:
-    def __init__(self):
+    def __init__(self, clock_mhz=250):
         # Plain pulse hook; INTC routing is not connected yet (12.4.2.4.1.1.6).
+        self.clock_hz = Fraction(str(clock_mhz)) * 1_000_000
+        if self.clock_hz <= 0:
+            raise ValueError("eCAP clock must be positive")
         self.on_interrupt = None
         self.reset()
 
     def reset(self):
         """Register resets: Tables 14-10438..10469; reserved/X bits read zero."""
+        self.time = Fraction(0)
+        self.ticks = 0
         self.count = self.phase = 0
         self.cap = [0] * 4
         self.control = 0x60000
@@ -81,6 +88,9 @@ class Ecap:
             elif CAP1 <= word <= CAP4:
                 self.cap[(word - CAP1) // 4] = merged
             elif word == ECCTL:
+                if (merged ^ self.control) & (0x1f << 9):
+                    self.prescale_count = 0
+                    self.prescale_level = False
                 self.control = merged & 0x07ffffff & ~(SWSYNC | REARM)
                 if value & SWSYNC and self.control & SYNCEN:
                     self.count = self.phase
@@ -95,3 +105,60 @@ class Ecap:
                 self.flags &= ~(value & 0xff)
             elif word == ECFRC:
                 self._flag(value)
+
+    def sync(self, time):
+        """Advance to exact shared time in seconds (12.4.2.4.1.1.4).
+
+        Global clock phase is retained while stopped. Harness edges are stamped
+        at instruction boundaries; no input synchronizer delay is invented.
+        """
+        if time <= self.time:
+            return
+        target = int(time * self.clock_hz)
+        elapsed = target - self.ticks
+        self.time, self.ticks = time, target
+        if self.control & RUN:
+            total = self.count + elapsed
+            self.count = total & MASK32
+            if total > MASK32:
+                self._flag(1 << 5)
+
+    def set_input(self, level):
+        """Drive capture pin; prescaler precedes edge qualification.
+
+        SPRUIM2J 12.4.2.4.1.1.1..5, Fig 12-307; SPRUJB6B
+        7.3.9.2.2.1..5. Divide-by-2N toggles PSout every N rising edges.
+        """
+        level = bool(level)
+        if level == self.input_level:
+            return
+        self.input_level = level
+        if self.control & APWM:
+            return
+        prescale = (self.control >> 9) & 31
+        if prescale:
+            if not level:
+                return
+            self.prescale_count += 1
+            if self.prescale_count < prescale:
+                return
+            self.prescale_count = 0
+            self.prescale_level = not self.prescale_level
+            level = self.prescale_level
+        if self.frozen:
+            return
+        event = self.event
+        falling = bool(self.control & (1 << (event * 2)))
+        if level == falling:
+            return
+        if self.control & CAPLDEN:
+            self.cap[event] = self.count
+        self._flag(1 << (event + 1))
+        if self.control & (2 << (event * 2)):
+            self.count = 0
+        if self.control & ONESHOT and event == (self.control >> 17) & 3:
+            self.frozen = True
+            self.control &= ~CAPLDEN
+        else:
+            # Functional text explicitly wraps all four in continuous mode.
+            self.event = (event + 1) & 3

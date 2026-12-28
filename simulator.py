@@ -15,6 +15,7 @@ from fractions import Fraction
 from core.pru_core import PRUCore
 from core.device_capabilities import get_device_capabilities
 from perif.pwm import IcssgPwm
+from perif.ecap import Ecap, ECAP_SIZE
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
@@ -91,6 +92,22 @@ class GpcfgRegion(MemoryRegion):
     def write(self, addr: int, data: bytes) -> None:
         self._check_bounds(addr, length=len(data))
         self._gpcfg.write(addr, data)
+
+
+class EcapRegisterRegion(MemoryRegion):
+    """SPRUIM2J Table 6-63; SPRUJB6B local map: eCAP at 0x30000."""
+
+    def __init__(self, ecap):
+        super().__init__("ICSS_ECAP", 0x30000, ECAP_SIZE, 2, 1, 0)
+        self.ecap = ecap
+
+    def read(self, addr, length):
+        self._check_bounds(addr, length)
+        return self.ecap.read(addr - self.base_addr, length)
+
+    def write(self, addr, data):
+        self._check_bounds(addr, len(data))
+        self.ecap.write(addr - self.base_addr, data)
 
 
 class IepRegisterRegion(MemoryRegion):
@@ -342,6 +359,9 @@ class Simulator:
             global_cfg_reset=(GLOBAL_CFG_RESET_AM261X if target.lower() == "am261x"
                               else GLOBAL_CFG_RESET),
         )
+        self.ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz))
+        self._ecap_gpi = None
+        self.memory.add_region(EcapRegisterRegion(self.ecap))
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
         if self.capabilities.icssg_pwm:
@@ -354,6 +374,7 @@ class Simulator:
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
+                self._sync_ecap()
 
             core.cycle_observer = observe_cycles
 
@@ -646,6 +667,29 @@ class Simulator:
     def set_input(self, core: str, pin: int, value: bool) -> None:
         """Set a single GPI pin on *core*'s I/O port."""
         self._get_core(core).io_port.set_gpi_pin(pin, value)
+        if self._ecap_gpi == (core, pin):
+            self.set_ecap_input(value)
+
+    def _sync_ecap(self):
+        self.ecap.sync(Fraction(self.iep.global_time_units,
+                                self.iep.time_units_per_second))
+        if self._ecap_gpi is not None:
+            core, pin = self._ecap_gpi
+            self.ecap.set_input(bool(self.cores[core].io_port.gpi & (1 << pin)))
+
+    def set_ecap_input(self, value: bool) -> None:
+        """Drive the dedicated capture input at the current instruction boundary."""
+        self._sync_ecap()
+        self.ecap.set_input(value)
+
+    def tie_ecap_input(self, core: str | None = None, pin: int = 0) -> None:
+        """Harness wiring to a raw GPI pin; None disconnects the optional tie."""
+        if core is not None:
+            self._get_core(core)
+            if not 0 <= pin < 20:
+                raise ValueError("eCAP GPI pin must be in 0..19")
+        self._ecap_gpi = None if core is None else (core, pin)
+        self._sync_ecap()
 
     def set_pwm_trip_input(self, setno: int, source: int, value: bool) -> None:
         """Drive a PWM trip source pin (TRIP_VEC encoding 0..8; 5 = PWMn_TZ_IN).
