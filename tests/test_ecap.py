@@ -56,6 +56,16 @@ def test_force_clear_and_global_interrupt_hook():
     assert rd(e, 0x30) == rd(e, 0x34) == 0
     wr(e, 0x2e, 0xffff, 2)
     assert rd(e, 0x2e, 2) == 3
+    wr(e, 0x30, 0xff)
+    for bit in range(1, 8):
+        mask = 1 << bit
+        before_pulses = len(pulses)
+        wr(e, 0x2c, mask, 2)
+        wr(e, 0x34, mask)
+        assert rd(e, 0x2e, 2) == mask | 1
+        assert len(pulses) == before_pulses + 1
+        wr(e, 0x30, mask | 1)
+        assert rd(e, 0x2e, 2) == 0
 # Counter/capture rules: SPRUIM2J 12.4.2.4.1.1.1..6; SPRUJB6B 7.3.9.2.2.
 def advance(e, ticks):
     e.sync(e.time + Fraction(ticks, e.clock_hz))
@@ -350,10 +360,12 @@ def test_server_snapshot_replays_pending_apwm_reset(tmp_path, monkeypatch):
     sim.step("pru0", 7)  # floor(7*1.25)=8: equality, before next-clock reset
     assert sim.ecap.pending_reset
     snap = server._snapshot("pru0")
+    before = sim.ecap.snapshot()
     sim.step("pru0", 53)
     expected = sim.ecap.snapshot()
     sim.tie_ecap_input()
     server._restore("pru0", snap)
+    assert sim.ecap.snapshot() == before
     assert sim._ecap_gpi == ("pru0", 7)
     sim.step("pru0", 53)
     assert sim.ecap.snapshot() == expected
@@ -408,3 +420,152 @@ def test_snapshot_frozen_capture_rearm_and_hook():
     advance(e, 10)
     e.set_input(True)
     assert e.cap[0] == 7
+
+
+def test_one_shot_freeze_blocks_reset_and_events():
+    e = Ecap()
+    # One-shot stop at event 2 (STOPVALUE=1), CTRRST on all events, CAPLDEN=1.
+    wr(e, 0x28, (1 << 20) | (1 << 17) | (1 << 16) | 0x100 | 0xee)
+    advance(e, 4)
+    e.set_input(True)
+    advance(e, 3)
+    e.set_input(False)
+    assert e.frozen
+    assert e.cap[:2] == [4, 3]
+    assert e.flags == 0x06
+    # Clear flags and drive more edges while frozen: no flags and no CTRRST.
+    wr(e, 0x30, 0xff)
+    assert e.flags == 0
+    advance(e, 5)
+    e.set_input(True)
+    advance(e, 2)
+    e.set_input(False)
+    assert e.flags == 0
+    assert e.count == 7
+    assert e.cap[:2] == [4, 3]
+
+
+def test_gpi_tie_samples_loopback_and_direct_gpi_without_set_input(tmp_path):
+    sim = clocked_sim(tmp_path)
+    sim.set_loopback("pru0", 1, True)
+    sim.tie_ecap_input("pru0", 7)
+    ctl = 0x60000 | (1 << 20) | 0x100
+    assert sim.load("pru0", f"""ldi32 r0, {ctl}
+    sbco &r0, c3, 0x28, 4
+    nop
+    set r30, r30, 7
+    nop
+    halt
+""") == []
+    sim.step("pru0", 5)
+    # LDI32 takes 2 cycles (2 ticks) before SBCO enables RUN; SET finishes at cycle 6 (7 ticks -> TSCNT=5).
+    assert sim.ecap.flags & 2
+    assert sim.ecap.cap[0] == 5
+    # Direct io_port.set_gpi_pin (bypassing Simulator.set_input) is sampled on step.
+    sim.set_loopback("pru0", 1, False)
+    wr(sim.ecap, 0x28, ctl | (1 << 2))  # CAP2POL = falling
+    sim.cores["pru0"].io_port.set_gpi_pin(7, False)
+    sim.step("pru0", 1)
+    # NOP finishes at cycle 7 (floor(7*1.25)=8 ticks -> TSCNT=6).
+    assert sim.ecap.flags & 4
+    assert sim.ecap.cap[1] == 6
+
+
+def test_apwm_cap1_max_and_overflow_distance():
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 0xffffffff)
+    wr(e, 12, 0)
+    wr(e, 0, 0xfffffffe)
+    advance(e, 2)
+    assert e.count == 0
+    assert e.flags & 0xe0 == 0xe0  # CNTOVF, PRDEQ, CMPEQ
+    # Also verify overflow distance math when TSCNT starts above CAP1.
+    e.reset()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 5)
+    wr(e, 12, 2)
+    wr(e, 0, 0xfffffffe)
+    advance(e, 3)
+    assert e.count == 1
+    assert e.flags & 0x20
+
+
+def test_apwm_period_zero_shadow_transfer():
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 0)
+    wr(e, 12, 0)
+    wr(e, 16, 4)
+    wr(e, 20, 2)
+    advance(e, 1)
+    assert e.flags & 0xc0 == 0xc0
+    assert e.cap[:2] == [4, 2]
+    assert e.pending_reset
+    advance(e, 1)
+    assert e.count == 0
+    levels = []
+    for _ in range(5):
+        levels.append(e.output)
+        advance(e, 1)
+    assert levels == [1, 1, 0, 0, 0]
+
+
+def test_evtfltps_reprogram_restarts_divider():
+    e = Ecap()
+    wr(e, 0x28, (1 << 20) | 0x100 | (3 << 9))
+    for _ in range(2):
+        advance(e, 1)
+        e.set_input(True)
+        e.set_input(False)
+    assert e.prescale_count == 2
+    assert e.flags == 0
+    wr(e, 0x28, (1 << 20) | 0x100 | (2 << 9))
+    assert e.prescale_count == 0
+    advance(e, 1)
+    e.set_input(True)
+    e.set_input(False)
+    assert e.flags == 0  # restarted divider needs 2 rising edges, not 1
+    advance(e, 1)
+    e.set_input(True)
+    assert e.flags == 2
+    assert e.cap[0] == 4
+
+
+def test_lazy_sync_catches_up_on_register_and_hook_boundaries(tmp_path):
+    sim = clocked_sim(tmp_path)
+    # Capture mode running with no hook and no GPI tie catches up on LBCO/set_ecap_input.
+    ctl = 0x60000 | (1 << 20) | 0x100
+    assert sim.load("pru0", f"""ldi32 r0, {ctl}
+    sbco &r0, c3, 0x28, 4
+    nop
+    nop
+    nop
+    lbco &r1, c3, 0x00, 4
+    halt
+""") == []
+    sim.cores["pru0"].run(max_steps=10)
+    # LDI32 (2 cycles = 2 ticks) runs before SBCO enables RUN; LBCO reads at cycle 7 (8 ticks -> TSCNT=6).
+    assert sim.cores["pru0"].registers.read_full(1) == 6
+    # Hook in capture mode fires at the exact CNTOVF boundary step.
+    sim.hard_reset()
+    cap_pulses = []
+    sim.ecap.on_interrupt = lambda: cap_pulses.append(sim.cores["pru0"].counters.cycles)
+    wr(sim.ecap, 0, 0xfffffffe)
+    wr(sim.ecap, 0x2c, 0x20)
+    wr(sim.ecap, 0x28, 1 << 20)
+    assert sim.load("pru0", "nop\nnop\nnop\nhalt\n") == []
+    sim.cores["pru0"].run(max_steps=10)
+    # Cycle 1 -> 1 tick (0xffffffff); cycle 2 -> 2 ticks (0x100000000 -> CNTOVF).
+    assert cap_pulses == [2]
+    # Hook in APWM mode fires at the exact CMPEQ boundary step.
+    sim.hard_reset()
+    apwm_pulses = []
+    sim.ecap.on_interrupt = lambda: apwm_pulses.append(sim.cores["pru0"].counters.cycles)
+    wr(sim.ecap, 8, 3)
+    wr(sim.ecap, 12, 2)
+    wr(sim.ecap, 0x2c, 0xc0)
+    wr(sim.ecap, 0x28, (1 << 25) | (1 << 20))
+    assert sim.load("pru0", "nop\nnop\nnop\nnop\nhalt\n") == []
+    sim.cores["pru0"].run(max_steps=10)
+    assert apwm_pulses == [2]

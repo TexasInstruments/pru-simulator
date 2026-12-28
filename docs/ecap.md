@@ -13,8 +13,11 @@ state's `io.ecap_output` exposes the same level. APWM does not change R31.
 
 Offsets, fields, access and resets follow SPRUIM2J section 14.3.6.1.6,
 Tables 14-10436 through 14-10469 (the register descriptions also cross-reference
-older table numbers 14-6985 through 14-7005). All values are little-endian;
-byte and halfword writes affect only their addressed lanes.
+older table numbers 14-6985 through 14-7005). For ICSSM (AM261x), TI MCU+ SDK
+header `cslr_icss_m.h` (`ECAP_SLV`) confirms the `0x30000` base address, the
+same register offsets, bitfield positions, and reset values (`0x00060000` for
+ECCTL2_ECCTL1, `0x44d22100` for PID, and zero for the rest). All values are
+little-endian; byte and halfword writes affect only their addressed lanes.
 
 | Offset | Register | Reset / implemented fields | Source |
 |---|---|---|---|
@@ -86,36 +89,48 @@ SPRUIM2J Table 6-55 identifies ICSSG's interface clock as
 SYSCLK0_RSTISO/2; section 6.4.4.2.1 gives ICLK as 250 MHz. The ICSSG profile
 therefore defaults eCAP to 250 MHz. SPRUJB6B section 7.3.9.2.2.4 also says
 system clock; its ICSS integration diagrams (Figures 7-20/7-21) connect
-SYS_CLK to VBUSP, and Table 7-31 permits 200/250 MHz operating modes.
-The ICSSM profile uses the 200 MHz mode by default. The target defaults live
-in `core/device_capabilities.py`. Set `[device] ecap_clock_mhz` to represent
-another system-clock configuration, including 250 MHz ICSSM operation. This
-does not change `pru_clock_mhz` or `iep_clock_mhz`.
+SYS_CLK to VBUSP, and Table 7-31 lists 200 MHz (MODE1, 400 MHz R5 devices)
+and 250 MHz (MODE2, 500 MHz R5 devices). In the AM261x datasheet Operating
+Performance Points (Section 6.6), speed grades L (400 MHz R5) and P (200 MHz
+R5) run ICSS at 200 MHz, while speed grade O (500 MHz R5) lists 225 MHz for
+ICSS. The ICSSM 200 MHz default stands for the L and P speed grades (MODE1);
+set `[device] ecap_clock_mhz` (for example `225` or `250`) to cover the O speed
+grade or another system-clock configuration. This does not change
+`pru_clock_mhz` or `iep_clock_mhz`.
 
 Like IEP, eCAP advances to the furthest shared core time. Exact rational
-arithmetic retains clock phase and prevents fractional-frequency drift.
-Memory stalls and multi-cycle instructions count as elapsed time. A harness
-edge is applied at the current instruction boundary. GPI ties sample the
-resolved pin at step boundaries; an edge within a multi-cycle instruction is
-stamped at its end at worst. Multiple transitions entirely within one step
-can be missed. No analog delay, metastability or synchronizer latency is
-inferred from the TRM. Clock phase continues while TSCNT is stopped.
+arithmetic retains clock phase and prevents fractional-frequency drift. While
+the counter is stopped or running in capture mode without a GPI tie or
+interrupt hook, eCAP catches up lazily on register or simulator access with no
+per-instruction overhead. Memory stalls and multi-cycle instructions count as
+elapsed time. A harness edge is applied at the current instruction boundary.
+GPI ties sample the resolved pin at step boundaries; an edge within a
+multi-cycle instruction is stamped at its end at worst. Multiple transitions
+entirely within one step can be missed. Because the cycle observer runs at the
+end of `step()`, firmware reads of TSCNT, CAP1-4 or ECFLG also observe the
+value as of the previous instruction boundary (matching IEP), and a lagging
+paced core reads the furthest shared time. No analog delay, metastability or
+synchronizer latency is inferred from the TRM. Clock phase continues while
+TSCNT is stopped.
 
-`hard_reset` clears registers, flags, sequencing and elapsed time. A core-only
-reset preserves shared eCAP state and rebases that core through the existing
-IEP timeline. Server snapshots include eCAP registers, exact time, prescaler,
-input state, pending APWM reset and the optional GPI tie; restoring generates
-no interrupt hook calls.
+`hard_reset` clears registers, flags, sequencing and elapsed time; it keeps any
+`tie_ecap_input` wiring while resetting `input_level` to 0, so a tied pin left
+high produces an edge on the next sync. A core-only reset preserves shared eCAP
+state and rebases that core through the existing IEP timeline. Server snapshots
+include eCAP registers, exact time, prescaler, input state, pending APWM reset
+and the optional GPI tie; restoring generates no interrupt hook calls.
 
 ## Assumptions and limits
 
 SPRUJB6B 7.3.9.2.2.1..7 and 7.3.9.2.3 describe the same capture/APWM
-operations as ICSSG. Its local memory map puts eCAP at `0x30000`. It does not
-provide a complete ICSS eCAP register/reset table in the supplied edition;
-the model assumes ICSSG offsets, reset values and REVID for ICSSM. AM263x and
-AM62x inherit the existing ICSSM capability profile; their eCAP clock/reset
-values have not been independently verified. Clock defaults are operating
-configuration assumptions, not reset-programming of SoC PLLs.
+operations as ICSSG, and its local memory map puts eCAP at `0x30000`.
+TI MCU+ SDK header `cslr_icss_m.h` (`ECAP_SLV`) confirms the ICSSM `0x30000`
+base address, all register offsets (`0x00`..`0x5c`), bitfield positions and
+reset values (`0x00060000` for ECCTL2_ECCTL1, `0x44d22100` for PID, and zero
+for the rest), matching ICSSG. AM263x and AM62x inherit the existing ICSSM
+capability profile; their eCAP clock/reset values have not been independently
+verified. Clock defaults are operating configuration assumptions, not
+reset-programming of SoC PLLs.
 
 Where wording differs, the implementation uses these explicit readings:
 
