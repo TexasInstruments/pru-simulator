@@ -1,0 +1,97 @@
+"""Shared ICSS eCAP register block.
+
+SPRUIM2J 14.3.6.1.6, Tables 14-10436..10469 specify offsets, resets and
+fields; 12.4.2.4 specifies operation. SPRUJB6B 7.3.9 describes the ICSSM
+counterpart. See docs/ecap.md for integration and explicit assumptions.
+"""
+from __future__ import annotations
+
+TSCNT, CNTPHS = 0x00, 0x04
+CAP1, CAP2, CAP3, CAP4 = 0x08, 0x0c, 0x10, 0x14
+ECCTL, ECINT, ECCLR, ECFRC, REVID = 0x28, 0x2c, 0x30, 0x34, 0x5c
+ECAP_SIZE = 0x60
+MASK32 = 0xffffffff
+# Table 14-10457: ECCTL1 bits 0..15, ECCTL2 bits 16..26.
+CAPLDEN, ONESHOT, REARM = 1 << 8, 1 << 16, 1 << 19
+RUN, SYNCEN, SWSYNC, APWM, POL = (1 << n for n in (20, 21, 24, 25, 26))
+
+
+class Ecap:
+    def __init__(self):
+        # Plain pulse hook; INTC routing is not connected yet (12.4.2.4.1.1.6).
+        self.on_interrupt = None
+        self.reset()
+
+    def reset(self):
+        """Register resets: Tables 14-10438..10469; reserved/X bits read zero."""
+        self.count = self.phase = 0
+        self.cap = [0] * 4
+        self.control = 0x60000
+        self.enable = self.flags = 0
+        self.event = 0
+        self.frozen = False
+        self.input_level = False
+        self.prescale_count = 0
+        self.prescale_level = False
+
+    def _interrupt(self):
+        if self.flags & self.enable & 0xfe and not self.flags & 1:
+            self.flags |= 1
+            if self.on_interrupt is not None:
+                self.on_interrupt()
+
+    def _flag(self, bits):
+        self.flags |= bits & 0xfe
+        self._interrupt()
+
+    def _word(self, offset):
+        if offset == TSCNT:
+            return self.count
+        if offset == CNTPHS:
+            return self.phase
+        if CAP1 <= offset <= CAP4:
+            return self.cap[(offset - CAP1) // 4]
+        if offset == ECCTL:
+            return self.control
+        if offset == ECINT:
+            return self.enable | self.flags << 16
+        if offset == REVID:
+            return 0x44d22100  # Table 14-10469
+        return 0
+
+    def read(self, offset, length):
+        return bytes((self._word(a & ~3) >> (8 * (a & 3))) & 0xff
+                     for a in range(offset, offset + length))
+
+    def write(self, offset, data):
+        # Merge only addressed byte lanes; command registers never replay old bits.
+        words = {}
+        masks = {}
+        for a, byte in enumerate(data, offset):
+            word, shift = a & ~3, 8 * (a & 3)
+            words[word] = words.get(word, 0) | byte << shift
+            masks[word] = masks.get(word, 0) | 0xff << shift
+        for word, value in words.items():
+            mask = masks[word]
+            merged = (self._word(word) & ~mask) | value
+            if word == TSCNT:
+                self.count = merged
+            elif word == CNTPHS:
+                self.phase = merged
+            elif CAP1 <= word <= CAP4:
+                self.cap[(word - CAP1) // 4] = merged
+            elif word == ECCTL:
+                self.control = merged & 0x07ffffff & ~(SWSYNC | REARM)
+                if value & SWSYNC and self.control & SYNCEN:
+                    self.count = self.phase
+                if value & REARM:
+                    self.event = 0
+                    self.frozen = False
+                    self.control |= CAPLDEN
+            elif word == ECINT:
+                self.enable = merged & 0xfe
+                self._interrupt()
+            elif word == ECCLR:
+                self.flags &= ~(value & 0xff)
+            elif word == ECFRC:
+                self._flag(value)
