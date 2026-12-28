@@ -1,0 +1,762 @@
+"""Hardware UART0 (PRU-local 0x28000, c7) unit, firmware, reset and step-back tests.
+
+Register offsets, reset values, field encodings, oversampling formulas and
+interrupt priorities follow AM64x/AM243x TRM SPRUIM2J section 6.4.8 and
+sections 14.3.6.1.9-24, and AM261x TRM SPRUJB6B section 7.3.8.
+"""
+
+from fractions import Fraction
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.device_capabilities import get_device_capabilities  # noqa: E402
+from perif.uart import IcssUart0                            # noqa: E402
+from simulator import Simulator                              # noqa: E402
+import ui.server as ui_server                                # noqa: E402
+
+UART_BASE = 0x00028000
+RBR = 0x00
+THR = 0x00
+IER = 0x04
+IIR = 0x08
+FCR = 0x08
+LCR = 0x0C
+MCR = 0x10
+LSR = 0x14
+MSR = 0x18
+SCR = 0x1C
+DLL = 0x20
+DLH = 0x24
+REVID1 = 0x28
+REVID2 = 0x2C
+PWREMU_MGMT = 0x30
+MDR = 0x34
+
+# LSR bits (SPRUIM2J Table 14-10871)
+LSR_DR = 1 << 0
+LSR_OE = 1 << 1
+LSR_PE = 1 << 2
+LSR_FE = 1 << 3
+LSR_BI = 1 << 4
+LSR_THRE = 1 << 5
+LSR_TEMT = 1 << 6
+LSR_RXFIFOE = 1 << 7
+
+# LCR bits (SPRUIM2J Table 14-10865)
+LCR_WLS_5 = 0x00
+LCR_WLS_6 = 0x01
+LCR_WLS_7 = 0x02
+LCR_WLS_8 = 0x03
+LCR_STB = 1 << 2
+LCR_PEN = 1 << 3
+LCR_EPS = 1 << 4
+LCR_SP = 1 << 5
+LCR_BC = 1 << 6
+LCR_DLAB = 1 << 7
+
+# PWREMU_MGMT bits (SPRUIM2J Table 14-10889)
+PWR_FREE = 1 << 0
+PWR_URRST = 1 << 13
+PWR_UTRST = 1 << 14
+PWR_ENABLE_ALL = PWR_UTRST | PWR_URRST | PWR_FREE  # 0x6001
+
+
+def _make_uart(clock_mhz: float = 192.0) -> tuple[IcssUart0, list[Fraction]]:
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=clock_mhz, time_provider=lambda: now[0])
+    return uart, now
+
+
+def _init_uart(uart: IcssUart0, divisor: int = 1, lcr: int = LCR_WLS_8,
+               fcr: int = 0, mdr: int = 0) -> None:
+    uart.write32(DLL, divisor & 0xFF)
+    uart.write32(DLH, (divisor >> 8) & 0xFF)
+    uart.write32(MDR, mdr)
+    uart.write32(LCR, lcr)
+    uart.write32(FCR, fcr)
+    uart.write32(PWREMU_MGMT, PWR_ENABLE_ALL)
+
+
+# ---------------------------------------------------------------------------
+# Unit tests: reset values, shared offsets, FIFOs, format, LSR, IIR, timing
+# ---------------------------------------------------------------------------
+
+def test_reset_register_values_match_trm():
+    uart, _ = _make_uart()
+    assert uart.read32(RBR) == 0x00
+    assert uart.read32(IER) == 0x00
+    assert uart.read32(IIR) == 0x01          # IPEND=1, FIFOEN=0
+    assert uart.read32(LCR) == 0x00
+    assert uart.read32(MCR) == 0x00
+    assert uart.read32(LSR) == 0x60          # THRE=1, TEMT=1
+    assert uart.read32(MSR) == 0x00
+    assert uart.read32(SCR) == 0x00
+    assert uart.read32(DLL) == 0x00
+    assert uart.read32(DLH) == 0x00
+    assert uart.read32(REVID1) == 0x44141102
+    assert uart.read32(REVID2) == 0x00000000
+    assert uart.read32(PWREMU_MGMT) == 0x0002  # reserved bit 1 resets to 1
+    assert uart.read32(MDR) == 0x00
+
+
+def test_shared_offsets_follow_lcr_dlab_and_dedicated_latches():
+    uart, _ = _make_uart()
+    # DLAB = 0: 0x04 is IER, dedicated 0x20/0x24 still reach DLL/DLH
+    uart.write32(IER, 0x05)
+    uart.write32(DLL, 0x68)
+    uart.write32(DLH, 0x01)
+    assert uart.read32(IER) == 0x05
+    assert uart.read32(DLL) == 0x68
+    assert uart.read32(DLH) == 0x01
+
+    # DLAB = 1: 0x00 -> DLL, 0x04 -> DLH
+    uart.write32(LCR, LCR_DLAB | LCR_WLS_8)
+    assert uart.read32(0x00) == 0x68
+    assert uart.read32(0x04) == 0x01
+    uart.write32(0x00, 0x34)
+    uart.write32(0x04, 0x12)
+    assert uart.read32(DLL) == 0x34
+    assert uart.read32(DLH) == 0x12
+
+    # Back to DLAB = 0: IER was untouched
+    uart.write32(LCR, LCR_WLS_8)
+    assert uart.read32(IER) == 0x05
+
+
+def test_scr_and_readonly_registers():
+    uart, _ = _make_uart()
+    uart.write32(SCR, 0x123456AB)
+    assert uart.read32(SCR) == 0xAB
+    uart.write32(REVID1, 0xFFFFFFFF)
+    uart.write32(REVID2, 0xFFFFFFFF)
+    uart.write32(LSR, 0xFFFFFFFF)
+    uart.write32(MSR, 0xFFFFFFFF)
+    assert uart.read32(REVID1) == 0x44141102
+    assert uart.read32(REVID2) == 0x00
+    assert uart.read32(LSR) == 0x60
+    assert uart.read32(MSR) == 0x00
+
+
+def test_baud_rate_16x_and_13x_elapsed_time_and_divisor_zero():
+    uart, now = _make_uart(192.0)
+    # 192 MHz, divisor=1, 8N1 (10 bits):
+    # 16x -> 10 * 16 * 1 / 192e6 s = 160 / 192e6 s = 2500 / 3 ns (833.333... ns)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, mdr=0)
+    uart.write32(THR, 0x5A)
+    assert (uart.read32(LSR) & (LSR_THRE | LSR_TEMT)) == LSR_THRE  # moved to TSR
+    now[0] = Fraction(2499, 3)
+    assert (uart.read32(LSR) & LSR_TEMT) == 0
+    assert uart.read_tx() == []
+    now[0] = Fraction(2500, 3)
+    assert (uart.read32(LSR) & LSR_TEMT) == LSR_TEMT
+    tx = uart.read_tx(clear=True)
+    assert len(tx) == 1
+    assert tx[0]["byte"] == 0x5A
+    assert tx[0]["timestamp_ns"] == Fraction(2500, 3)
+
+    # 13x -> 10 * 13 * 1 / 192e6 s = 130 / 192e6 s = 4062.5 / 6 ns = 2031.25 / 3 = 16250 / 24 ns
+    expected_13x = Fraction(10 * 13 * 1_000_000_000, 192_000_000)
+    uart.write32(MDR, 1)
+    start_t = now[0]
+    uart.write32(THR, 0xA5)
+    now[0] = start_t + expected_13x - Fraction(1, 10)
+    assert uart.read_tx() == []
+    now[0] = start_t + expected_13x
+    tx = uart.read_tx(clear=True)
+    assert len(tx) == 1
+    assert tx[0]["byte"] == 0xA5
+    assert tx[0]["timestamp_ns"] == start_t + expected_13x
+
+    # Divisor == 0: BCLK does not operate (TRM 6.4.8.3.9.1)
+    uart.write32(DLL, 0)
+    uart.write32(DLH, 0)
+    uart.write32(THR, 0x77)
+    now[0] += Fraction(1_000_000)
+    assert uart.read_tx() == []
+    assert (uart.read32(LSR) & (LSR_THRE | LSR_TEMT)) == 0
+
+
+def test_stop_bits_and_word_length_masking():
+    uart, now = _make_uart(192.0)
+    # 5-bit, 1.5 stop bits (STB=1, WLS=0), parity disabled -> 1 + 5 + 1.5 = 7.5 bits
+    # At 16x, divisor=1 -> 7.5 * 16 = 120 input clocks = 625 ns
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_5 | LCR_STB, mdr=0)
+    uart.write32(THR, 0xFF)  # masked to 5 bits -> 0x1F
+    now[0] = Fraction(624)
+    assert uart.read_tx() == []
+    now[0] = Fraction(625)
+    tx = uart.read_tx(clear=True)
+    assert tx[0]["byte"] == 0x1F
+    assert tx[0]["timestamp_ns"] == Fraction(625)
+
+    # 6-bit, 2 stop bits (STB=1, WLS=1), odd parity (PEN=1) -> 1 + 6 + 1 + 2 = 10 bits -> 2500/3 ns
+    uart.write32(LCR, LCR_WLS_6 | LCR_STB | LCR_PEN)
+    t0 = now[0]
+    uart.write32(THR, 0xFF)  # masked to 6 bits -> 0x3F
+    now[0] = t0 + Fraction(2500, 3)
+    tx = uart.read_tx(clear=True)
+    assert tx[0]["byte"] == 0x3F
+
+
+def test_non_fifo_overrun_overwrites_rbr_and_clears_oe_on_lsr_read():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0)
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+
+    uart.inject_rx(0x11)
+    uart.inject_rx(0x22)
+    now[0] = frame_ns
+    assert (uart.read32(LSR) & (LSR_DR | LSR_OE)) == LSR_DR  # only 0x11 arrived
+
+    now[0] = 2 * frame_ns
+    # RBR was unread, so 0x22 overwrites 0x11 and sets OE
+    assert uart.read32(RBR) == 0x22
+    # Reading RBR clears DR, NOT OE (TRM Table 14-10871)
+    lsr1 = uart.read32(LSR)
+    assert (lsr1 & LSR_DR) == 0
+    assert (lsr1 & LSR_OE) == LSR_OE
+    # Second LSR read sees OE cleared
+    assert (uart.read32(LSR) & LSR_OE) == 0
+
+
+def test_fifo_mode_16_bytes_and_overrun_preserves_fifo():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x01)
+    assert (uart.read32(IIR) & 0xC0) == 0xC0
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+
+    # Inject 17 bytes; 17th overflows when FIFO has 16 bytes
+    for i in range(17):
+        uart.inject_rx(0x30 + i)
+    now[0] = 16 * frame_ns
+    assert (uart.read32(LSR) & (LSR_DR | LSR_OE)) == LSR_DR
+    now[0] = 17 * frame_ns
+    lsr = uart.read32(LSR)
+    assert (lsr & LSR_OE) == LSR_OE
+    assert (uart.read32(LSR) & LSR_OE) == 0
+
+    # All 16 bytes preserved in FIFO; 17th was not transferred (TRM Table 14-10871)
+    received = [uart.read32(RBR) for _ in range(16)]
+    assert received == [0x30 + i for i in range(16)]
+    assert (uart.read32(LSR) & LSR_DR) == 0
+
+
+def test_fifo_error_flags_per_entry_and_rxfifoe():
+    uart, now = _make_uart(192.0)
+    # 8E1 (11 bits)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8 | LCR_PEN | LCR_EPS, fcr=0x01)
+    frame_ns = Fraction(11 * 16 * 1_000_000_000, 192_000_000)
+
+    uart.inject_rx(0x41)                       # clean
+    uart.inject_rx(0x42, parity_error=True)    # PE
+    uart.inject_rx(0x43, framing_error=True)   # FE
+    uart.inject_rx(0x00, break_error=True)     # BI
+    now[0] = 4 * frame_ns
+
+    # Top of FIFO is clean 0x41 -> PE/FE/BI are 0, but RXFIFOE is 1
+    lsr = uart.read32(LSR)
+    assert (lsr & (LSR_DR | LSR_PE | LSR_FE | LSR_BI | LSR_RXFIFOE)) == (LSR_DR | LSR_RXFIFOE)
+
+    assert uart.read32(RBR) == 0x41
+    lsr = uart.read32(LSR)
+    assert (lsr & (LSR_PE | LSR_FE | LSR_BI | LSR_RXFIFOE)) == (LSR_PE | LSR_RXFIFOE)
+
+    assert uart.read32(RBR) == 0x42
+    lsr = uart.read32(LSR)
+    assert (lsr & (LSR_PE | LSR_FE | LSR_BI | LSR_RXFIFOE)) == (LSR_FE | LSR_RXFIFOE)
+
+    assert uart.read32(RBR) == 0x43
+    lsr = uart.read32(LSR)
+    assert (lsr & (LSR_PE | LSR_FE | LSR_BI | LSR_RXFIFOE)) == (LSR_BI | LSR_RXFIFOE)
+
+    assert uart.read32(RBR) == 0x00
+    lsr = uart.read32(LSR)
+    assert (lsr & (LSR_DR | LSR_PE | LSR_FE | LSR_BI | LSR_RXFIFOE)) == 0
+
+
+def test_parity_error_ignored_when_pen_disabled():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0)  # PEN=0
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+    uart.inject_rx(0x41, parity_error=True)
+    now[0] = frame_ns
+    assert (uart.read32(LSR) & (LSR_DR | LSR_PE | LSR_RXFIFOE)) == LSR_DR
+
+
+def test_stick_parity_settings_accepted_and_checked():
+    uart, now = _make_uart(192.0)
+    # Stick parity 1 (SP=1, EPS=0, PEN=1) and stick parity 0 (SP=1, EPS=1, PEN=1)
+    for lcr in (LCR_WLS_8 | LCR_PEN | LCR_SP, LCR_WLS_8 | LCR_PEN | LCR_EPS | LCR_SP):
+        _init_uart(uart, divisor=1, lcr=lcr, fcr=0)
+        t0 = now[0]
+        frame_ns = Fraction(11 * 16 * 1_000_000_000, 192_000_000)
+        uart.inject_rx(0x55, parity_error=True)
+        now[0] = t0 + frame_ns
+        assert (uart.read32(LSR) & LSR_PE) == LSR_PE
+        assert uart.read32(RBR) == 0x55
+
+
+def test_fcr_trigger_levels_iir_priority_rto_and_hook():
+    uart, now = _make_uart(192.0)
+    events: list[tuple[bool, int]] = []
+    uart.on_interrupt = lambda pending, intid: events.append((pending, intid))
+
+    # Enable FIFO with 4-byte trigger (RXFITL=1 -> 0x41) and ERBI | ETBEI | ELSI (0x07)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x41)
+    uart.write32(IER, 0x07)
+    assert uart.irq_pending is True
+    # THR empty -> INTID=1 (0x02), FIFOs enabled (0xC0)
+    assert uart.read32(IIR) == 0xC2
+    # Reading IIR cleared THREINT while LSR.THRE remains 1
+    assert uart.read32(IIR) == 0xC1
+    assert (uart.read32(LSR) & LSR_THRE) == LSR_THRE
+    assert uart.irq_pending is False
+
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+    # 2 bytes < trigger 4 -> no RDAINT yet
+    uart.inject_rx(b"AB")
+    now[0] += 2 * frame_ns
+    assert uart.read32(IIR) == 0xC1
+
+    # 4 character times for 8-bit word = 44 bit times (TRM Table 6-122) -> RTOINT (INTID=6 -> 0xCC)
+    rto_ns = Fraction(44 * 16 * 1_000_000_000, 192_000_000)
+    now[0] += rto_ns - Fraction(1, 10)
+    assert uart.read32(IIR) == 0xC1
+    now[0] += Fraction(1, 10)
+    assert uart.read32(IIR) == 0xCC
+    assert uart.irq_pending is True
+
+    # Reading one character clears RTOINT
+    assert uart.read32(RBR) == ord("A")
+    assert uart.read32(IIR) == 0xC1
+
+    # Now inject 3 more bytes (total 4 == trigger) -> RDAINT (INTID=2 -> 0xC4)
+    uart.inject_rx(b"CDE")
+    now[0] += 3 * frame_ns
+    assert uart.read32(IIR) == 0xC4
+
+    # Inject a 5th byte with framing error; drain until it reaches head -> RLSINT (INTID=3 -> 0xC6)
+    uart.inject_rx(0xFF, framing_error=True)
+    now[0] += frame_ns
+    assert uart.read32(IIR) == 0xC4  # head is 'B' (clean), trigger 4 still met -> RDAINT
+    for _ in range(4):
+        uart.read32(RBR)
+    # Now erroneous 0xFF is at head -> RLSINT (priority 1)
+    assert uart.read32(IIR) == 0xC6
+    assert uart.read32(RBR) == 0xFF
+    assert uart.read32(IIR) == 0xC1
+    assert any(p and iid == 3 for p, iid in events)
+    assert events[-1] == (False, 0)
+
+
+def test_mcr_loopback_data_and_modem_status():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x01)
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+
+    # Enable loopback + DTR(bit0) + RTS(bit1) + OUT1(bit2) + OUT2(bit3)
+    uart.write32(MCR, 0x1F)
+    msr = uart.read32(MSR)
+    assert (msr & 0xF0) == 0xF0  # CTS, DSR, RI, CD reflect MCR[3:0]
+    assert (msr & 0x0F) == 0x0F  # delta bits set on transition
+    assert (uart.read32(MSR) & 0x0F) == 0x00  # cleared on read
+
+    # External RX is disconnected in loopback mode (TRM Table 14-10868)
+    uart.inject_rx(0x99)
+    now[0] += frame_ns
+    assert (uart.read32(LSR) & LSR_DR) == 0
+
+    # TX bytes loop back into RBR after frame_ns, and are not emitted externally
+    t0 = now[0]
+    uart.write32(THR, 0x55)
+    now[0] = t0 + frame_ns - Fraction(1, 10)
+    assert (uart.read32(LSR) & LSR_DR) == 0
+    now[0] = t0 + frame_ns
+    assert (uart.read32(LSR) & LSR_DR) == LSR_DR
+    assert uart.read32(RBR) == 0x55
+    assert uart.read_tx() == []
+
+
+def test_pwremu_mgmt_reset_bits_preserve_config_and_reset_state_machines():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=10, lcr=LCR_WLS_7 | LCR_PEN, fcr=0x01, mdr=1)
+    uart.write32(SCR, 0x5E)
+
+    # Put a byte in TX and a byte in RX, then assert UTRST=0 & URRST=0
+    uart.write32(THR, 0x33)
+    uart.inject_rx(0x44)
+    now[0] += Fraction(100)  # mid-TX/RX
+    uart.write32(PWREMU_MGMT, PWR_FREE)  # UTRST=0, URRST=0
+
+    # Config registers survive (TRM 6.4.8.3.2.1)
+    assert uart.read32(DLL) == 10
+    assert uart.read32(LCR) == (LCR_WLS_7 | LCR_PEN)
+    assert uart.read32(MDR) == 1
+    assert uart.read32(SCR) == 0x5E
+    assert (uart.read32(IIR) & 0xC0) == 0xC0
+    # TX/RX state machines reset
+    assert (uart.read32(LSR) & (LSR_THRE | LSR_TEMT | LSR_DR)) == (LSR_THRE | LSR_TEMT)
+    now[0] += Fraction(1_000_000)
+    assert uart.read_tx() == []
+    assert (uart.read32(LSR) & LSR_DR) == 0
+
+
+def test_uart_timing_depends_on_simulated_time_not_instruction_count(sim_config):
+    """At different PRU core clocks, byte completion follows real simulated ns."""
+    # Firmware configures 12 Mbaud (divisor=1, 16x, 192 MHz -> 833.333 ns/byte),
+    # sends 'A', and polls LSR.TEMT while counting loop iterations in R10.
+    src = """
+        ldi32 r1, 0x00028000
+        ldi r0, 1
+        sbbo &r0, r1, 0x20, 4
+        ldi r0, 0x03
+        sbbo &r0, r1, 0x0C, 4
+        ldi32 r0, 0x6001
+        sbbo &r0, r1, 0x30, 4
+        ldi r0, 0x41
+        sbbo &r0, r1, 0x00, 4
+        ldi r10, 0
+    poll:
+        add r10, r10, 1
+        lbbo &r2, r1, 0x14, 4
+        qbbc poll, r2, 6
+        halt
+    """
+    counts = {}
+    times_ns = {}
+    for mhz in (200, 250):
+        sim = Simulator(sim_config(pru_clock_mhz=mhz))
+        assert sim.load("pru0", src) == []
+        sim.cores["pru0"].run(max_steps=5000)
+        assert sim.cores["pru0"].halted
+        counts[mhz] = sim.registers("pru0")[10]
+        tx = sim.hw_uart_read_tx()
+        assert len(tx) == 1
+        assert tx[0]["byte"] == 0x41
+        times_ns[mhz] = tx[0]["timestamp_ns"]
+
+    # 250 MHz core executes more polling iterations in the same ~833.33 ns byte time
+    assert counts[250] > counts[200]
+    # Actual completion time matches frame duration (2500/3 ns) + write start offset
+    assert times_ns[250] - times_ns[200] < Fraction(50)  # both ~833 ns + setup cycles
+
+
+# ---------------------------------------------------------------------------
+# Acceptance & Firmware Integration Tests (PRU assembly via constant c7)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("target", ["AM243x", "AM64x", "AM261x", "AM263x", "AM62x"])
+def test_device_capabilities_and_mapping_across_targets(sim_config, target):
+    caps = get_device_capabilities(target)
+    assert caps.uart is True
+    sim = Simulator(sim_config(target=target))
+    assert hasattr(sim, "uart")
+    assert sim.cores["pru0"].constant_table.resolve(7) == UART_BASE
+    assert int.from_bytes(sim.memory_read(UART_BASE + REVID1, 4), "little") == 0x44141102
+
+
+def test_firmware_acceptance_baud_tx_rx_overrun_and_parity_error(nominal_config):
+    """Acceptance test:
+    PRU0 firmware configures baud rate (DLL/DLH via DLAB=1) & 8E1 FIFO mode,
+    transmits 'OK!' using c7, polls LSR to receive 'Hi' into DRAM0[0..1],
+    and detects an overrun error (LSR.OE) and parity error (LSR.PE) into DRAM0[4..7].
+    """
+    sim = Simulator(nominal_config)
+    # 1. Init 8E1, FIFOEN=1, divisor=1 via DLAB=1, PWREMU_MGMT=0x6001
+    # 2. Send 'O', 'K', '!' polling LSR.THRE (bit 5), then wait for LSR.TEMT (bit 6)
+    # 3. Signal Python via R10=1 (by looping until Python injects RX bytes, or
+    #    running phase 1 up to a known state, injecting, and continuing!)
+    src = """
+        ; Phase 1: configure 8E1 (LCR=0x1B) + DLAB=1 (0x9B), divisor=1, FIFOEN=1
+        ldi r0, 0x9B
+        sbco &r0, c7, 0x0C, 4
+        ldi r0, 1
+        sbco &r0, c7, 0x00, 4       ; DLL = 1 (DLAB=1)
+        ldi r0, 0
+        sbco &r0, c7, 0x04, 4       ; DLH = 0 (DLAB=1)
+        ldi r0, 0x1B
+        sbco &r0, c7, 0x0C, 4       ; LCR = 0x1B (8E1, DLAB=0)
+        ldi r0, 0x01
+        sbco &r0, c7, 0x08, 4       ; FCR = 0x01 (FIFOEN=1)
+        ldi32 r0, 0x6001
+        sbco &r0, c7, 0x30, 4       ; PWREMU_MGMT = UTRST | URRST | FREE
+
+        ; Send "OK!" polling LSR.THRE (bit 5)
+        ldi r11, 0x4F               ; 'O'
+        jal r12, tx_byte
+        ldi r11, 0x4B               ; 'K'
+        jal r12, tx_byte
+        ldi r11, 0x21               ; '!'
+        jal r12, tx_byte
+    wait_temt:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_temt, r2, 6       ; wait LSR.TEMT
+
+        ; Notify test harness via R10 = 1 and wait for 2 RX bytes ('H', 'i')
+        ldi r10, 1
+        ldi r14, 0                  ; DRAM0 write offset
+    rx_two:
+        lbco &r2, c7, 0x14, 4
+        qbbc rx_two, r2, 0          ; poll LSR.DR
+        lbco &r3, c7, 0x00, 4       ; read RBR
+        sbco &r3.b0, c24, r14, 1
+        add r14, r14, 1
+        qbgt rx_two, r14, 2         ; loop while r14 < 2 (PRU qbgt: OP2 > OP1)
+
+        ; Phase 2: signal R10 = 2, wait for overrun (17th byte) -> capture LSR.OE
+        ldi r10, 2
+    wait_oe:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_oe, r2, 1         ; poll LSR.OE (bit 1)
+        ldi r15, 1
+        sbco &r15.b0, c24, 4, 1     ; DRAM0[4] = 1 (OE seen)
+
+        ; Drain the 16 overrun-test bytes so FIFO is empty again
+        ldi r14, 0
+    drain16:
+        lbco &r3, c7, 0x00, 4
+        add r14, r14, 1
+        qbgt drain16, r14, 16       ; loop while r14 < 16
+
+        ; Phase 3: signal R10 = 3, wait for parity-error byte -> capture LSR.PE
+        ldi r10, 3
+    wait_pe:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_pe, r2, 0         ; poll LSR.DR
+        sbco &r2.b0, c24, 5, 1      ; DRAM0[5] = LSR (expect PE bit 2 & RXFIFOE bit 7)
+        lbco &r3, c7, 0x00, 4       ; read erroneous byte
+        sbco &r3.b0, c24, 6, 1      ; DRAM0[6] = byte
+        lbco &r4, c7, 0x14, 4       ; LSR after RBR read -> PE & RXFIFOE cleared
+        sbco &r4.b0, c24, 7, 1      ; DRAM0[7] = LSR after read
+        halt
+
+    tx_byte:
+        lbco &r2, c7, 0x14, 4
+        qbbc tx_byte, r2, 5         ; wait LSR.THRE
+        sbco &r11, c7, 0x00, 4
+        jmp r12
+    """
+    assert sim.load("pru0", src) == []
+
+    # Run until R10 == 1 (TX done, ready for RX)
+    for _ in range(5000):
+        sim.step("pru0")
+        if sim.registers("pru0")[10] == 1:
+            break
+    assert sim.registers("pru0")[10] == 1
+    assert bytes(e["byte"] for e in sim.hw_uart_read_tx()) == b"OK!"
+
+    # Inject "Hi"
+    sim.hw_uart_inject_rx(b"Hi")
+    for _ in range(5000):
+        sim.step("pru0")
+        if sim.registers("pru0")[10] == 2:
+            break
+    assert sim.registers("pru0")[10] == 2
+    assert sim.memory_read(0x0000, 2) == b"Hi"
+
+    # Inject 17 bytes to cause FIFO overrun
+    sim.hw_uart_inject_rx(bytes(range(17)))
+    for _ in range(20000):
+        sim.step("pru0")
+        if sim.registers("pru0")[10] == 3:
+            break
+    assert sim.registers("pru0")[10] == 3
+    assert sim.memory_read(0x0004, 1) == b"\x01"
+
+    # Inject byte with parity error
+    sim.hw_uart_inject_rx(0x5A, parity_error=True)
+    sim.cores["pru0"].run(max_steps=5000)
+    assert sim.cores["pru0"].halted
+    assert sim.cores["pru0"].fault is None
+
+    lsr_pe = sim.memory_read(0x0005, 1)[0]
+    rx_byte = sim.memory_read(0x0006, 1)[0]
+    lsr_after = sim.memory_read(0x0007, 1)[0]
+    assert (lsr_pe & (LSR_DR | LSR_PE | LSR_RXFIFOE)) == (LSR_DR | LSR_PE | LSR_RXFIFOE)
+    assert rx_byte == 0x5A
+    assert (lsr_after & (LSR_DR | LSR_PE | LSR_RXFIFOE)) == 0
+
+
+def test_firmware_loopback_and_13x_iep_measured_duration(nominal_config):
+    """PRU0 configures 13x oversampling + MCR.LOOP=1, sends a byte, measures
+    IEP elapsed time until LSR.DR=1, and reads the byte back from RBR."""
+    sim = Simulator(nominal_config)
+    # Configure IEP (c26) at 200 MHz (DEFAULT_INC=5 -> 1 tick = 5 ns -> count is in ns)
+    # Configure UART0 at 13x (MDR=1), divisor=2, 8N1 (10 bits)
+    # Expected frame duration = 10 * 13 * 2 / 192e6 s = 260 / 192e6 s = 1354.166... ns
+    src = """
+        ldi r0, 0x11                ; IEP CNT_ENABLE=1, DEFAULT_INC=1 (5 ns/tick at 200 MHz)
+        sbco &r0, c26, 0x00, 4
+        ldi r0, 2
+        sbco &r0, c7, 0x20, 4       ; DLL = 2
+        ldi r0, 1
+        sbco &r0, c7, 0x34, 4       ; MDR = 1 (13x)
+        ldi r0, 0x03
+        sbco &r0, c7, 0x0C, 4       ; LCR = 8N1
+        ldi r0, 0x10
+        sbco &r0, c7, 0x10, 4       ; MCR = LOOP
+        ldi32 r0, 0x6001
+        sbco &r0, c7, 0x30, 4
+
+        ldi r0, 0xA7
+        sbco &r0, c7, 0x00, 4       ; THR = 0xA7
+        lbco &r5, c26, 0x10, 4      ; start IEP count right after THR write
+    wait_dr:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_dr, r2, 0         ; poll LSR.DR
+        lbco &r6, c26, 0x10, 4      ; end IEP count
+        lbco &r7, c7, 0x00, 4       ; read RBR
+        halt
+    """
+    assert sim.load("pru0", src) == []
+    sim.cores["pru0"].run(max_steps=5000)
+    assert sim.cores["pru0"].halted
+    regs = sim.registers("pru0")
+    assert regs[7] == 0xA7
+    assert sim.hw_uart_read_tx() == []  # loopback does not drive external TXD
+
+    elapsed_ns = (regs[6] - regs[5]) * 5  # 200 MHz IEP with DEFAULT_INC=1 -> 5 ns/tick
+    expected_ns = Fraction(10 * 13 * 2 * 1_000_000_000, 192_000_000)  # 1354.166... ns
+    # Polling loop latency is within one poll iteration (4 cycles = 20 ns)
+    assert float(expected_ns) - 15 <= elapsed_ns <= float(expected_ns) + 35
+
+
+def test_hard_reset_restores_uart_state(nominal_config):
+    sim = Simulator(nominal_config)
+    sim.load("pru0", "spin:\n qba spin\n")
+    sim.uart.write32(DLL, 5)
+    sim.uart.write32(LCR, LCR_WLS_8 | LCR_PEN)
+    sim.uart.write32(FCR, 0x01)
+    sim.uart.write32(IER, 0x07)
+    sim.uart.write32(SCR, 0xDE)
+    sim.uart.write32(PWREMU_MGMT, PWR_ENABLE_ALL)
+    sim.uart.write32(THR, 0x41)
+    sim.hw_uart_inject_rx(0x42, parity_error=True)
+    sim.step("pru0", 1200)
+
+    assert len(sim.hw_uart_read_tx()) == 1
+    assert (sim.uart.read32(LSR) & LSR_DR) == LSR_DR
+
+    sim.hard_reset()
+
+    assert sim.uart.read32(DLL) == 0
+    assert sim.uart.read32(LCR) == 0
+    assert sim.uart.read32(IER) == 0
+    assert sim.uart.read32(SCR) == 0
+    assert sim.uart.read32(IIR) == 0x01
+    assert sim.uart.read32(LSR) == 0x60
+    assert sim.uart.read32(PWREMU_MGMT) == 0x02
+    assert sim.hw_uart_read_tx() == []
+
+
+def test_ui_step_back_restores_uart_registers_fifos_and_inflight_timers(
+        monkeypatch, nominal_config):
+    fresh = Simulator(nominal_config)
+    monkeypatch.setattr(ui_server, "sim", fresh)
+    ui_server._clear_history()
+
+    src = """
+        ldi r0, 1
+        sbco &r0, c7, 0x20, 4
+        ldi r0, 0x03
+        sbco &r0, c7, 0x0C, 4
+        ldi r0, 0x01
+        sbco &r0, c7, 0x08, 4
+        ldi32 r0, 0x6001
+        sbco &r0, c7, 0x30, 4
+        ldi r0, 0x55
+        sbco &r0, c7, 0x00, 4       ; start TX of 0x55
+    wait_rx:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_rx, r2, 0
+        lbco &r3, c7, 0x00, 4       ; read RBR
+        halt
+    """
+    assert fresh.load("pru0", src) == []
+    # Run until just after THR write (pc == 10, TX in flight)
+    fresh.cores["pru0"].run(max_steps=10)
+    assert fresh.cores["pru0"].pc == 10
+    fresh.hw_uart_inject_rx(0x7A)
+    snap = ui_server._snapshot("pru0")
+
+    # Step past completion of TX & RX and past RBR read
+    fresh.cores["pru0"].run(max_steps=500)
+    assert fresh.cores["pru0"].halted
+    assert len(fresh.hw_uart_read_tx()) == 1
+    assert fresh.registers("pru0")[3] == 0x7A
+    assert (fresh.uart.read32(LSR) & LSR_DR) == 0
+
+    # Step back to snap: in-flight TX/RX restored, TX history empty, RBR unread
+    ui_server._restore("pru0", snap)
+    assert fresh.cores["pru0"].pc == 10
+    assert fresh.hw_uart_read_tx() == []
+    assert (fresh.uart.read32(LSR) & LSR_DR) == 0
+
+    # Re-running completes identically
+    fresh.cores["pru0"].run(max_steps=500)
+    assert fresh.cores["pru0"].halted
+    assert len(fresh.hw_uart_read_tx()) == 1
+    assert fresh.registers("pru0")[3] == 0x7A
+
+
+def test_byte_accesses_and_fcr_clear_rules():
+    uart, now = _make_uart(192.0)
+    # Write FCR with FIFOEN=0 -> RXFITL/RXCLR/TXCLR are not programmed (Table 14-10898)
+    uart.write(FCR, bytes([0xC6]))
+    assert uart.fifo_en is False
+    assert uart.rx_trigger_code == 0
+
+    # Enable FIFO, write PWREMU_MGMT via byte-1 write at offset 0x31 (UTRST=bit6, URRST=bit5)
+    uart.write(DLL, bytes([1]))
+    uart.write(LCR, bytes([LCR_WLS_8]))
+    uart.write(FCR, bytes([0x01]))
+    uart.write(PWREMU_MGMT + 1, bytes([0x60]))  # sets bits 14:13, keeps bit 1 = 1
+    assert uart.read32(PWREMU_MGMT) == 0x6002
+
+    # Queue 2 TX bytes: byte 0 enters TSR, byte 1 sits in TX FIFO. TXCLR clears FIFO only.
+    uart.write(THR, bytes([0x11]))
+    uart.write(THR, bytes([0x22]))
+    assert (uart.read(LSR, 1)[0] & (LSR_THRE | LSR_TEMT)) == 0
+    uart.write(FCR, bytes([0x01 | 0x04]))  # TXCLR
+    assert (uart.read(LSR, 1)[0] & (LSR_THRE | LSR_TEMT)) == LSR_THRE
+    now[0] += Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+    tx = uart.read_tx(clear=True)
+    assert [e["byte"] for e in tx] == [0x11]
+
+    # RXCLR clears unread RX FIFO bytes without clearing a byte still in wire RSR
+    uart.inject_rx(b"\xAA\xBB")
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+    now[0] += frame_ns  # 0xAA landed, 0xBB still arriving
+    assert (uart.read(LSR, 1)[0] & LSR_DR) == LSR_DR
+    uart.write(FCR, bytes([0x01 | 0x02]))  # RXCLR
+    assert (uart.read(LSR, 1)[0] & LSR_DR) == 0
+    now[0] += frame_ns  # 0xBB finishes arriving
+    assert uart.read(RBR, 1) == b"\xBB"
+
+
+def test_pru1_can_access_uart0_via_c7(nominal_config):
+    sim = Simulator(nominal_config)
+    src = """
+        ldi r0, 1
+        sbco &r0, c7, 0x20, 4
+        ldi r0, 0x03
+        sbco &r0, c7, 0x0C, 4
+        ldi32 r0, 0x6001
+        sbco &r0, c7, 0x30, 4
+        ldi r0, 0x39
+        sbco &r0, c7, 0x00, 4
+    wait_temt:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_temt, r2, 6
+        halt
+    """
+    assert sim.load("pru1", src) == []
+    sim.cores["pru1"].run(max_steps=5000)
+    assert sim.cores["pru1"].halted
+    assert [e["byte"] for e in sim.hw_uart_read_tx()] == [0x39]
+

@@ -80,10 +80,9 @@ def test_neighbouring_blocks_are_not_swallowed(sim_config, target):
     # IEP0 starts right after the C10/C13 window, CFG registers sit below C12.
     assert sim.memory.regions and sim.memory._find_region(0x2E000).name == "ICSS_IEP"
     assert sim.memory._find_region(0x26030).name == "ICSS_IEPCLK"
+    assert sim.memory._find_region(0x28000).name == "ICSS_UART0"
     with pytest.raises(ValueError):
         sim.memory.read(0x24C00, 4)          # PROTECT: not modelled, not reserved-zero
-    with pytest.raises(ValueError):
-        sim.memory.read(0x28000, 4)          # UART0: not modelled
 
 
 @pytest.mark.parametrize("target", TARGETS)
