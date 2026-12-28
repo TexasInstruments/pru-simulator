@@ -82,6 +82,11 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 
 Integer and boolean parameters are strictly typed: a bool is not accepted as an integer, and a string is not accepted as a boolean.
 
+Notes for `pru_vcd_export_multicore`:
+- The time axis handles different core clocks; the configuration does not offer them yet (all cores share `pru_clock_mhz`).
+- Followers only advance while the lead steps; if the lead halts while any follower still has instructions left, export stops with `stop_reason="lead_halted"` and `complete=False`.
+- Samples are taken at instruction retirement (end of the instruction), same as `pru_vcd_export`: a wire-driven follower GPI edge is stamped on the lead step that drove it, a follower instruction that overshoots the lead time can be stamped after the lead's edge, and PWM edges (IEP-driven, ICSSG only — ICSS-M CFG has no PWM registers per TI MCU+ SDK header `cslr_icss_m.h`) are stamped on the lead's steps before the events are sorted into non-decreasing order.
+
 ---
 
 ## Example 1 — UART TX: Single Character (`source/uart_tx.asm`)
