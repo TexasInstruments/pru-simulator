@@ -1,0 +1,322 @@
+"""Enhanced GP modes: SPRUIM2J 6.4.5.2.2.3 / SPRUJB6B 7.3.5.2.2.3."""
+from pathlib import Path
+
+import pytest
+
+from simulator import Simulator
+
+
+def make_sim():
+    sim = Simulator(config_path="nonexistent.cfg")
+    sim.cores["pru0"].constant_table.set(4, 0x26000)
+    return sim
+
+
+def run(sim, src):
+    assert sim.load("pru0", src) == []
+    sim.cores["pru0"].run(max_steps=2000)
+    assert sim.cores["pru0"].halted
+    assert sim.cores["pru0"].fault is None
+    return sim.registers("pru0")
+
+
+@pytest.mark.parametrize("negative", [False, True])
+def test_parallel_firmware(negative):
+    sim = make_sim()
+    # Table 14-10158: mode=1, bit2 selects the falling edge.
+    assert sim.load("pru0", f"ldi r0, {1 | (4 if negative else 0)}\n"
+                    "sbco &r0, c4, 8, 4\n mov r1, r31\n mov r2, r31\n halt\n") == []
+    core = sim.cores["pru0"]
+    core.step()
+    core.step()
+    sim.set_input("pru0", 16, negative)
+    core.io_port.set_gpi_word(0xA55A | (int(negative) << 16))
+    core.step()
+    core.io_port.set_gpi_word(0x1234 | (int(not negative) << 16))
+    core.step()
+    # Data is latched only at the selected edge, clock remains readable.
+    assert sim.registers("pru0")[1] & 0xFFFF == 0
+    core.io_port.set_gpi_word(0x5678 | (int(not negative) << 16))
+    assert core.io_port.read_r31() & 0xFFFF == 0x1234
+
+
+def wr(sim, off, value):
+    sim.memory.write(0x26000 + off, value.to_bytes(4, "little"))
+
+
+def rd(sim, off):
+    return int.from_bytes(sim.memory_read(0x26000 + off, 4), "little")
+
+
+def advance(port, cycles):
+    port.advance_devices(cycles, lambda cycle, gpi: port.gpio_modes.tick(cycle))
+
+
+@pytest.mark.parametrize("a,b", [(0, 0), (2, 0), (1, 0), (1, 1), (23, 2), (30, 30)])
+def test_shift_in_dividers_and_order(a, b):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 8, 2 | (a << 3) | (b << 8))
+    # For 37 core clocks: floor(37 / ((1+a/2)*(1+b/2))) samples.
+    port.set_gpi_word(1)
+    advance(port, 37)
+    samples = 148 // ((a + 2) * (b + 2))
+    assert port.read_r31() & 0xFFFFFFF == (1 << min(samples, 28)) - 1
+    assert bool(port.read_r31() & (1 << 29)) == bool(samples)
+    # Freeze the shift; active-low start bit and an explicit hand-worked stream.
+    wr(sim, 20, 0)
+    wr(sim, 8, 2 | (1 << 13))
+    advance(port, 5)
+    assert port.read_r31() == 0
+    wr(sim, 20, 2)
+    for bit in [1, 0, 1, 1, 0]:
+        port.set_gpi_word(bit)
+        advance(port, 1)
+    assert port.read_r31() == (1 << 29) | 0b10110
+
+
+def test_register_status_w1c_partial_writes_and_count16():
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    assert rd(sim, 8) == rd(sim, 12) == 0
+    assert rd(sim, 20) == rd(sim, 24) == 0x23
+    wr(sim, 8, 2)
+    port.set_gpi_word(1)
+    advance(port, 1)  # start bit; sixteen subsequent samples assert CNT16
+    advance(port, 15)
+    assert port.read_r31() & (1 << 28) == 0
+    advance(port, 1)
+    assert port.read_r31() & (1 << 28)
+    assert rd(sim, 8) & (1 << 13)
+    # An unrelated byte write must not clear the live W1C status.
+    sim.memory.write(0x2600B, b"\x00")
+    assert rd(sim, 8) & (1 << 13)
+    advance(port, 1)
+    assert port.read_r31() & (1 << 28) == 0
+    sim.memory.write(0x26009, b"\x20")
+    assert port.read_r31() == 0
+    assert rd(sim, 8) & (1 << 13) == 0
+    assert rd(sim, 12) == 0  # independent core register
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_shadow_load_order_free_clock_and_disable(swap):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 8, (1 << 14) | (6 << 15))  # divider 4, clock edges every 2 cycles
+    wr(sim, 20, 0x23 | (16 if swap else 0))
+    advance(port, 6)
+    assert any(word & 2 for _, word in port.gpio_modes.edges)  # clock without enable
+    port.write_r30((1 << 29) | 0xA55A)
+    port.write_r30((1 << 30) | 0x3CC3)
+    port.write_r30(1 << 31)
+    data = []
+    for _ in range(32):
+        # out_phase has 2 cycles remaining until next rising edge here.
+        advance(port, 4)
+        data.append(port.gpo & 1)
+    words = [0xA55A, 0x3CC3]
+    expected = [(word >> bit) & 1 for word in words
+                for bit in (range(15, -1, -1) if swap else range(16))]
+    assert data == expected
+    port.write_r30(0)  # finish current shadow, then stop data; clock remains free
+    # Every remaining bit, including bit15, must be present on its rising edge.
+    for bit in (range(15, -1, -1) if swap else range(16)):
+        advance(port, 4)
+        assert port.gpo & 1 == (0xA55A >> bit) & 1
+    advance(port, 2)  # clear DATAOUT after the final bit's falling clock edge
+    assert not port.gpio_modes.running
+    assert port.gpo & 1 == 0
+    assert rd(sim, 8) & (1 << 25) == 0
+
+
+@pytest.mark.parametrize("high", [False, True])
+def test_fixed_count_done_and_pin_shadow(high):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 20, (4 << 8) | (int(high) << 16) | 64)
+    wr(sim, 8, (1 << 14) | (6 << 15))
+    port.write_r30((1 << 28) | (1 << 29) | 0x555D)
+    port.write_r30(1 << 31)
+    assert port.gpo & 1 == 1  # first bit before first edge, then bits 0,1,1
+    assert port.gpo & 0xFFFC == 0x555C
+    advance(port, 16)
+    assert rd(sim, 20) & (1 << 17)
+    assert port.gpo & 3 == 1 | (int(high) << 1)
+    before = list(port.gpio_modes.edges)
+    advance(port, 20)
+    assert port.gpio_modes.edges == before
+    sim.memory.write(0x26014, b"\x40")  # do not clear DONE via another byte
+    assert rd(sim, 20) & (1 << 17)
+    sim.memory.write(0x26016, bytes([2 | int(high)]))
+    assert not rd(sim, 20) & (1 << 17)
+
+
+def test_shift_in_assembly_and_multicycle_instruction():
+    sim = make_sim()
+    sim.cores["pru0"].io_port.set_gpi_word(1)
+    src = Path("source/gpio_shift_in.asm").read_text(encoding="utf-8-sig")
+    regs = run(sim, src)
+    # Sixteen post-start samples plus SB, all ones. Divider product is three.
+    assert regs[1] & 0xFFFFFFF >= (1 << 17) - 1
+    assert regs[1] & (1 << 29)
+    # A load takes multiple cycles. Shift exactly once per elapsed core cycle.
+    sim.cores["pru0"].reset()
+    wr(sim, 8, 2 | (1 << 13))
+    wr(sim, 20, 3)
+    assert sim.load("pru0", "lbco &r4, c4, 8, 8\n halt\n") == []
+    core = sim.cores["pru0"]
+    before = core.counters.cycles
+    core.step()
+    elapsed = core.counters.cycles - before
+    assert elapsed > 1
+    assert core.io_port.read_r31() & 0xFFFFFFF == (1 << elapsed) - 1
+
+
+def test_snapshot_and_hard_reset(monkeypatch):
+    import ui.server as server
+    sim = make_sim()
+    monkeypatch.setattr(server, "sim", sim)
+    port = sim.cores["pru0"].io_port
+    wr(sim, 8, 2 | (1 << 14) | (1 << 15))
+    port.set_gpi_word(1)
+    port.write_r30((1 << 29) | 0xA55A)
+    port.write_r30(1 << 31)
+    advance(port, 11)
+    snap = server._snapshot("pru0")
+    advance(port, 13)
+    expected = port.gpio_modes.snapshot()
+    server._restore("pru0", snap)
+    advance(port, 13)
+    assert port.gpio_modes.snapshot() == expected
+    sim.hard_reset()
+    assert port.gpio_modes.shift == 0
+    assert port.gpio_modes.shadows == [0, 0]
+    assert port.gpio_modes.edges == []
+    assert rd(sim, 8) == 0
+    assert rd(sim, 20) == 0x23
+
+
+@pytest.mark.parametrize("target", ["am243x", "am64x", "am261x", "am263x", "am62x"])
+def test_modes_on_all_targets(sim_config, target):
+    sim = Simulator(sim_config(target=target))
+    sim.cores["pru0"].constant_table.set(4, 0x26000)
+    sim.cores["pru0"].io_port.set_gpi_word(1)
+    regs = run(sim, "ldi r0, 2\n sbco &r0, c4, 8, 4\n mov r1, r31\n halt\n")
+    assert regs[1] & 1
+    assert regs[1] & (1 << 29)
+
+
+@pytest.mark.parametrize("mux", [1, 2, 3])
+def test_other_mux_modes_do_not_run_gp(mux):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 8, (mux << 26) | (1 << 14) | 2)
+    port.write_r30(0x12345)
+    advance(port, 30)
+    assert port.gpo == 0x12345
+    assert port.gpio_modes.shift == 0
+    assert port.gpio_modes.edges == []
+
+
+
+def test_shift_out_assembly_and_pin_loopback():
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    port.set_loopback_group(0, True)
+    # Output firmware initializes both shadows. During the wait loop the input
+    # divider is set to the same product, three cycles, and cleared on a known
+    # output-word boundary. One bit is sampled in the middle of each data cell.
+    src = Path("source/gpio_shift_out.asm").read_text(encoding="utf-8-sig")
+    assert sim.load("pru0", src) == []
+    core = sim.cores["pru0"]
+    while not core.io_port.gpio_modes.running:
+        core.step()
+        assert not core.halted
+    mode = port.gpio_modes
+    # Advance to the end of SH1, without taking time from firmware instructions.
+    # Input is still direct. This is an external pin loop, not an R31 shortcut.
+    while mode.sent < 32:
+        core.step()
+        assert not core.halted
+    while mode.clock:
+        core.step()
+    # Disable input, then start both dividers with phase zero at a word boundary.
+    wr(sim, 20, 0x21)
+    wr(sim, 8, mode.cfg | 2 | (2 << 3) | (1 << 8) | (1 << 13))
+    wr(sim, 20, 0x23)
+    # Output rising edges at 1.5+3n, input samples at 3+3n: 28 samples in 84
+    # cycles. SH0 sends bits 0..15, then SH1 sends bits 0..11.
+    before = core.counters.cycles
+    while core.counters.cycles - before < 84:
+        core.step()
+        assert not core.halted
+    assert core.counters.cycles - before == 84
+    bits = [(0xA55A >> i) & 1 for i in range(16)]
+    bits += [(0x3CC3 >> i) & 1 for i in range(12)]
+    expected = sum(bit << (27 - i) for i, bit in enumerate(bits))
+    assert port.read_r31() & 0xFFFFFFF == expected
+    assert port.gpi & 1 == port.gpo & 1
+    assert mode.sb
+
+
+def test_vcd_retains_clock_edges_during_multicycle_load(tmp_path):
+    from mcp_server.vcd_export import export_pin_waveform
+    sim = make_sim()
+    wr(sim, 8, (1 << 14) | (2 << 15))  # period two, one toggle each cycle
+    assert sim.load("pru0", "lbco &r4, c4, 8, 8\n halt\n") == []
+    result = export_pin_waveform(sim, "pru0", str(tmp_path / "gpio.vcd"), pins="0-1")
+    text = (tmp_path / "gpio.vcd").read_text()
+    # A multi-cycle load contains several pin transitions, not just its final one.
+    assert result["transition_count"] >= 3
+    assert "#5000\n" in text  # 200 MHz default => first edge at 5 ns
+
+
+def test_direct_mode_identical_values_and_cycles():
+    from core.pru_core import PRUCore
+    sim = make_sim()
+    core = sim.cores["pru0"]
+    # Compare an unattached port against the integrated port, instruction by
+    # instruction, including cycle counts. No new register is touched.
+    from pru_io.io_port import IOPort
+    plain = PRUCore("pru0", sim.memory, sim.xfr, IOPort())
+    src = "ldi32 r30, 0xA0DCBA98\n mov r2, r31\n add r30, r30, 1\n halt\n"
+    assert sim.load("pru0", src) == []
+    assert plain.load_asm(src) == []
+    for port in (core.io_port, plain.io_port):
+        port.set_gpi_word(0xABCDE)
+    while not core.halted:
+        core.step()
+        plain.step()
+        assert core.io_port.gpo == plain.io_port.gpo
+        assert core.io_port.read_r31() == plain.io_port.read_r31()
+        assert core.counters.cycles == plain.counters.cycles
+
+
+
+@pytest.mark.parametrize("a,b", [(0, 0), (2, 0), (1, 0), (1, 1), (23, 2), (30, 30)])
+def test_shift_out_divider_edge_times(a, b):
+    from fractions import Fraction
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 8, (1 << 14) | (a << 15) | (b << 20))
+    advance(port, 37)
+    half_period = Fraction((a + 2) * (b + 2), 8)
+    toggles = int(37 / half_period)
+    expected = [(half_period * n, 2 if n % 2 else 0) for n in range(1, toggles + 1)]
+    assert port.gpio_modes.edges == expected
+
+
+def test_parallel_example_firmware():
+    sim = make_sim()
+    src = Path("source/gpio_parallel_capture.asm").read_text(encoding="utf-8-sig")
+    assert sim.load("pru0", src) == []
+    core = sim.cores["pru0"]
+    core.step()
+    core.step()
+    core.io_port.set_gpi_word(0x1234)
+    core.step()  # wait for external strobe
+    core.io_port.set_gpi_word(0x11234)
+    core.run(max_steps=20)
+    assert core.halted
+    assert sim.registers("pru0")[1] == 0x11234
