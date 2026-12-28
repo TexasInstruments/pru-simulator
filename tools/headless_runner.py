@@ -26,7 +26,7 @@ EXIT_OK = 0
 EXIT_INPUT = 2
 EXIT_UNMET = 3
 EXIT_INTERNAL = 4
-_CORES = ("pru0", "pru1", "rtu0", "rtu1")
+_CORES = ("pru0", "pru1", "rtu0", "rtu1", "tx_pru0", "tx_pru1")
 _ELF_HEADER_SIZE = 52
 _ELF_SECTION_HEADER_SIZE = 40
 _ELF_PROGRAM_HEADER_SIZE = 32
@@ -151,6 +151,7 @@ def _compile_condition(sim: Simulator, core: str, expression: str) -> Callable[[
 
     match = re.fullmatch(r"(gpi|gpo):(\d+)==([01])", expression, re.IGNORECASE)
     if match:
+        pru.io_port._require_gpio_pins()
         bank = f"{match.group(1).lower()}_pins"
         pin = int(match.group(2))
         if not 0 <= pin < 20:

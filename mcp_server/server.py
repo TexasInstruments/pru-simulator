@@ -311,6 +311,7 @@ class PRUSimulatorMCP:
             pin_prefix = next((prefix for prefix in ("pin:", "gpi:", "gpo:")
                                if condition.startswith(prefix)), None)
             if pin_prefix:
+                c.io_port._require_gpio_pins()
                 pin, value = condition[len(pin_prefix):].split("==", 1)
                 index = int(pin, 0)
                 target = int(value, 0)

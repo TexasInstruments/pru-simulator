@@ -21,9 +21,17 @@ _I2C_SDA_BIT = 1
 
 
 class IOPort:
-    """20-bit general-purpose output (GPO) and input (GPI) port with SD mode."""
+    """20-bit general-purpose output (GPO) and input (GPI) port with SD mode.
 
-    def __init__(self) -> None:
+    When *has_gpio_pins* is False (TX_PRU0/1 per TRM Table 6-51), external
+    GPIO, device bus, loopback, Perif and SD functions are unsupported; R31
+    exposes only the INTC host-interrupt bits [31:30] on read (TRM §6.4.7.1)
+    and system-event strobe [5] / vector [3:0] on write (TRM §6.4.5.2.2.2,
+    INTC routing not connected yet).
+    """
+
+    def __init__(self, has_gpio_pins: bool = True) -> None:
+        self.has_gpio_pins: bool = has_gpio_pins
         self.gpo: int = 0             # driven by writes to R30
         self.gpi: int = 0             # sampled by reads from R31
         self.sd_filter: SigmaDeltaFilter | None = None
@@ -37,6 +45,16 @@ class IOPort:
         self._device_pin_mask = 0
         self.gpo_drive_mask: int = 0
         self._device_cycle = 0        # last cycle seen, for write-triggered settles
+        # Plain INTC R31 interface hooks/status flags (INTC routing not connected yet):
+        # bits [1:0] drive R31[31:30] on read; R31[5]=1 writes latch event [3:0].
+        self.host_interrupts: int = 0
+        self.last_r31_event: int | None = None
+        self.r31_event_flags: int = 0
+        self.on_r31_event: Callable[[int], None] | None = None
+
+    def _require_gpio_pins(self) -> None:
+        if not self.has_gpio_pins:
+            raise ValueError("This core has no external GPIO pins (TRM Table 6-51)")
 
     # ------------------------------------------------------------------
     # R30 / GPO
@@ -54,6 +72,8 @@ class IOPort:
         """
         old_gpo = self.gpo
         self.gpo = value & _MASK_20
+        if not self.has_gpio_pins:
+            return
         if self.perif is not None:
             self.perif.process_r30(value, wstrb)
         if self.sd_filter is not None:
@@ -86,6 +106,7 @@ class IOPort:
         The generic replacement for attach_i2c_device: any number of devices,
         on any pins, sharing nets. Opt-in, like everything else here.
         """
+        self._require_gpio_pins()
         if (self.i2c_device is not None and isinstance(device, TCA9538Model)
                 and {0, 1}.intersection(device.nets)):
             raise ValueError("generic TCA9538 pins overlap the legacy I2C device")
@@ -99,12 +120,14 @@ class IOPort:
 
     def bind_device_bus(self, bus: DeviceBus, endpoint: str) -> None:
         """Join a simulator-wide electrical bus under this core's name."""
+        self._require_gpio_pins()
         self.device_bus = bus
         self._device_endpoint = endpoint
         bus.register_port(endpoint, self)
 
     def set_gpo_drive_mask(self, mask: int) -> None:
         """Set which pins this core is currently driving as GPIO outputs."""
+        self._require_gpio_pins()
         if (not isinstance(mask, int) or isinstance(mask, bool)
                 or not 0 <= mask <= _MASK_20):
             raise ValueError("GPIO drive mask must be a 20-bit integer")
@@ -188,6 +211,7 @@ class IOPort:
         Opt-in: bits 0/1 already mean SCLK/MOSI to spi_master_tx.asm, so an
         attached device must never be on by default.
         """
+        self._require_gpio_pins()
         if device is not None and any(
                 isinstance(attached, TCA9538Model)
                 and self.device_bus._device_ports.get(id(attached)) == self._device_endpoint
@@ -202,6 +226,7 @@ class IOPort:
         group 0 → bits 3:0, group 1 → bits 7:4, ..., group 4 → bits 19:16.
         Raises ValueError if group is out of range 0-4.
         """
+        self._require_gpio_pins()
         if group < 0 or group > 4:
             raise ValueError(f"Loopback group {group} out of range 0-4")
         mask = 0xF << (group * 4)
@@ -216,7 +241,10 @@ class IOPort:
 
     def read_r31(self) -> int:
         """Return R31 value: Peripheral status if perif mode active, else SD
-        status if sd_en active, else GPI masked to 20 bits."""
+        status if sd_en active, else GPI masked to 20 bits (or INTC host
+        interrupts [31:30] when the core has no external GPIO pins)."""
+        if not self.has_gpio_pins:
+            return (self.host_interrupts & 0x3) << 30
         if self.perif is not None and self.perif.enabled:
             return self.perif.get_r31_status()
         if self.sd_filter is not None and self.sd_filter.sd_en:
@@ -225,7 +253,16 @@ class IOPort:
 
     def write_r31(self, value: int) -> None:
         """Process R31 write as a Peripheral command (if perif mode active),
-        else as an SD command (if SD mode active)."""
+        else as an SD command (if SD mode active), or latch INTC event strobe
+        when the core has no GPIO/Perif/SD pins (SPRUIM2J §6.4.5.2.2.2)."""
+        if not self.has_gpio_pins:
+            if value & (1 << 5):
+                event = value & 0xF
+                self.last_r31_event = event
+                self.r31_event_flags |= 1 << event
+                if self.on_r31_event is not None:
+                    self.on_r31_event(event)
+            return
         if self.perif is not None and self.perif.enabled:
             self.perif.process_r31_command(value)
             return
@@ -237,6 +274,7 @@ class IOPort:
 
         Raises ValueError if *pin* is out of range.
         """
+        self._require_gpio_pins()
         if pin < 0 or pin > 19:
             raise ValueError(f"GPI pin index {pin} out of range 0-19")
         if value:
@@ -247,6 +285,8 @@ class IOPort:
 
     def set_gpi_word(self, value: int) -> None:
         """Set all GPI bits at once, masked to 20 bits."""
+        if not self.has_gpio_pins:
+            return
         self.gpi = value & _MASK_20
 
     # ------------------------------------------------------------------
@@ -264,15 +304,19 @@ class IOPort:
         """
         self.gpo = 0
         self._device_cycle = 0
+        self.host_interrupts = 0
+        self.last_r31_event = None
+        self.r31_event_flags = 0
         if self.perif is not None:
             self.perif.reset()
         # Devices stay attached across a reset (they model external hardware,
         # which does not vanish), but their state and any recorded faults do
         # not survive - a stale fault from the previous run would be read as a
         # finding about this one.
-        self.device_bus.reset_port(self._device_endpoint, gpo=self.gpo)
-        if self._device_endpoint is None:
-            self._update_device_gpi(self.device_bus._bus)
+        if self.has_gpio_pins:
+            self.device_bus.reset_port(self._device_endpoint, gpo=self.gpo)
+            if self._device_endpoint is None:
+                self._update_device_gpi(self.device_bus._bus)
 
     # ------------------------------------------------------------------
     # Pin-list helpers
@@ -280,8 +324,12 @@ class IOPort:
 
     def get_gpo_pins(self) -> list[int]:
         """Return a list of 20 integers (0 or 1) representing each GPO pin."""
+        if not self.has_gpio_pins:
+            return []
         return [(self.gpo >> i) & 1 for i in range(20)]
 
     def get_gpi_pins(self) -> list[int]:
         """Return a list of 20 integers (0 or 1) representing each GPI pin."""
+        if not self.has_gpio_pins:
+            return []
         return [(self.gpi >> i) & 1 for i in range(20)]

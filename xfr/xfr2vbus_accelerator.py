@@ -63,6 +63,7 @@ RD_ID0 = 0x60
 RD_ID1 = 0x61
 WR_ID0 = 0x62
 WR_ID1 = 0x63
+TX_PRU_RD_ID = 0x64  # TRM Table 6-60: 1 dedicated RX channel per TX_PRU slice
 
 _DATA_FIRST_REG = 2
 _DATA_LAST_REG = 17  # inclusive; R2..R9 is the 32B window, R2..R17 is 64B
@@ -478,3 +479,29 @@ class XFR2VBUSReadAccelerator(Accelerator):
         # latency; advance() delivers it.
         self._pending = bytes(data)
         self._cycles_left = self.latency(size)
+
+    def snapshot(self) -> dict:
+        """Capture XFR2VBUS read channel state for dashboard step-back."""
+        return {
+            "addr_lo": bytes(self._addr_lo),
+            "addr_hi": bytes(self._addr_hi),
+            "auto": self._auto,
+            "size_code": self._size_code,
+            "data_reg": self._data_reg,
+            "data_ready": self._data_ready,
+            "pending": self._pending,
+            "cycles_left": self._cycles_left,
+            "dropped_addr_writes": self.dropped_addr_writes,
+        }
+
+    def restore(self, snapshot: dict) -> None:
+        """Restore XFR2VBUS read channel state from :meth:`snapshot`."""
+        self._addr_lo[:] = snapshot["addr_lo"]
+        self._addr_hi[:] = snapshot["addr_hi"]
+        self._auto = snapshot["auto"]
+        self._size_code = snapshot["size_code"]
+        self._data_reg = snapshot["data_reg"]
+        self._data_ready = snapshot["data_ready"]
+        self._pending = snapshot["pending"]
+        self._cycles_left = snapshot["cycles_left"]
+        self.dropped_addr_writes = snapshot["dropped_addr_writes"]

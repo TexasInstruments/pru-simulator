@@ -224,11 +224,16 @@ class Simulator:
         self.capabilities = get_device_capabilities(target)
         core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
                       else ["pru0", "pru1"])
+        if self.capabilities.tx_pru:
+            core_names.extend(["tx_pru0", "tx_pru1"])
         self.cores: dict[str, PRUCore] = {
-            name: PRUCore(name.upper(), self.memory, self.xfr, IOPort(),
+            name: PRUCore(name.upper(), self.memory, self.xfr,
+                          IOPort(has_gpio_pins=not name.startswith("tx_pru")),
                           copy.deepcopy(self.constant_table),
                           dram_swap=name.endswith("1"),
-                          vbus_memory=self.vbus_memory, target=target)
+                          vbus_memory=self.vbus_memory, target=target,
+                          # SPRUIM2J §6.4.4.4.1.1: TX_PRU0/1 have 6 KB IRAM each.
+                          iram_bytes=6 * 1024 if name.startswith("tx_pru") else None)
             for name in core_names
         }
 
@@ -243,14 +248,21 @@ class Simulator:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
 
-        # SPRUIM2J Table 6-65: these fixed entries depend on the executing
-        # core. A shared sidecar cannot provide all four sets of addresses.
+        # SPRUIM2J Table 6-65 (and Table 6-62/6-63, §6.4.4 for TX_PRU0/1): these
+        # fixed entries depend on the executing core. A shared sidecar cannot
+        # provide all sets of addresses.
+        # Assumption: SPRUIM2J Table 6-65 omits TX_PRU0/1 annotations for C10/C11/C22,
+        # so TX_PRU0/1 follow Table 6-62/6-63/14-10057 (TM_CFG_TX_PRU0/1 at
+        # 0x2A400/0x2A500, TX_PRU0/1 Control at 0x25000/0x25800) and §6.4.4 (RAT
+        # SLICE0/1 at 0x8000/0x9000 shared per slice).
         if target.lower() in ("am243x", "am64x"):
             core_constants = {
-                "pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
-                "rtu0": {10: 0x2A100, 11: 0x23000, 22: 0x8000},
-                "pru1": {10: 0x2A200, 11: 0x24000, 22: 0x9000},
-                "rtu1": {10: 0x2A300, 11: 0x23800, 22: 0x9000},
+                "pru0":    {10: 0x2A000, 11: 0x22000, 22: 0x8000},
+                "rtu0":    {10: 0x2A100, 11: 0x23000, 22: 0x8000},
+                "pru1":    {10: 0x2A200, 11: 0x24000, 22: 0x9000},
+                "rtu1":    {10: 0x2A300, 11: 0x23800, 22: 0x9000},
+                "tx_pru0": {10: 0x2A400, 11: 0x25000, 22: 0x8000},
+                "tx_pru1": {10: 0x2A500, 11: 0x25800, 22: 0x9000},
             }
         else:
             # C10 is RESERVED in SPRUJB6 Table 7-40, but silicon holds a
@@ -265,10 +277,10 @@ class Simulator:
             self.cores[name].constant_table.load_from_dict(entries)
 
         # CTBIR0/1 and CTPPR0/1 sit at +0x20 of each core's CTRL block and
-        # drive C24-C31 of that core. TX_PRU cores are not simulated.
+        # drive C24-C31 of that core (SPRUIM2J Table 14-10054/14-10057).
         if target.lower() in ("am243x", "am64x"):
-            ctrl_bases = {"pru0": 0x22000, "rtu0": 0x23000,
-                          "pru1": 0x24000, "rtu1": 0x23800}
+            ctrl_bases = {"pru0": 0x22000, "rtu0": 0x23000, "tx_pru0": 0x25000,
+                          "pru1": 0x24000, "rtu1": 0x23800, "tx_pru1": 0x25800}
         else:
             ctrl_bases = {"pru0": 0x22000, "pru1": 0x24000}
         self._ctrl_bases = ctrl_bases
@@ -277,17 +289,20 @@ class Simulator:
                 f"{name.upper()}_CTRL_CT", base, self.cores[name].constant_table))
 
         # One resolver owns generic external devices and cross-core GPIO nets.
-        # It is inert until a device or wire is attached.
+        # It is inert until a device or wire is attached. TX_PRU cores have no
+        # external GPIO pins (TRM Table 6-51) so they do not join the bus.
         self.device_bus = DeviceBus()
         for name, core in self.cores.items():
-            core.io_port.bind_device_bus(self.device_bus, name)
+            if core.io_port.has_gpio_pins:
+                core.io_port.bind_device_bus(self.device_bus, name)
 
         # Every core runs at the one configured rate.
         pru_clock_mhz = float(pru_clock)
         self._pru_clock_mhz = pru_clock_mhz
-        for core in self.cores.values():
+        for name, core in self.cores.items():
             core.clock_mhz = pru_clock_mhz
-            core.io_port.sd_filter = SigmaDeltaFilter(pru_clock_mhz=pru_clock_mhz)
+            if not name.startswith("tx_pru"):
+                core.io_port.sd_filter = SigmaDeltaFilter(pru_clock_mhz=pru_clock_mhz)
 
         # Wire SD registers into memory bus (pru0 owns the register region)
         pru0_sd = self.cores["pru0"].io_port.sd_filter
@@ -416,7 +431,7 @@ class Simulator:
     @staticmethod
     def _parse_line_readers(section: str, text: str) -> tuple[str, ...]:
         names = tuple(text.lower().split())
-        known = {"pru0", "rtu0", "pru1", "rtu1"}
+        known = {"pru0", "rtu0", "pru1", "rtu1", "tx_pru0", "tx_pru1"}
         unknown = [n for n in names if n not in known]
         if unknown:
             raise ValueError(
@@ -555,7 +570,8 @@ class Simulator:
             (follower, self._get_core(follower), self._perif.get(follower))
             for follower in followers
         ]
-        guard_units = self.iep.nanoseconds_to_units(guard_ns)
+        guard_units = (self.iep.nanoseconds_to_units(guard_ns)
+                       if (lead_perif is not None and lead_perif.enabled) else 0)
         lead_steps = 0
 
         def catch_up(targets: dict[str, int | Fraction]) -> dict | None:
@@ -664,11 +680,15 @@ class Simulator:
     def add_gpio_wire(self, core_a: str, pin_a: int,
                       core_b: str, pin_b: int) -> bool:
         """Connect two GPIO pins through the shared DeviceBus resolver."""
+        for core_name in (core_a, core_b):
+            self._get_core(core_name).io_port._require_gpio_pins()
         return self.device_bus.add_gpio_wire(core_a, pin_a, core_b, pin_b)
 
     def remove_gpio_wire(self, core_a: str, pin_a: int,
                          core_b: str, pin_b: int) -> bool:
         """Remove a direct GPIO connection."""
+        for core_name in (core_a, core_b):
+            self._get_core(core_name).io_port._require_gpio_pins()
         return self.device_bus.remove_gpio_wire(core_a, pin_a, core_b, pin_b)
 
     def list_gpio_wires(self) -> list[dict]:
@@ -682,6 +702,7 @@ class Simulator:
     def lease_gpio_outputs(self, core: str, mask: int, owner: object,
                            drive_mask: int = 0) -> None:
         """Lease GPIO directions and restore their initial state on release."""
+        self._get_core(core).io_port._require_gpio_pins()
         self.device_bus.lease_core_outputs(core, mask, owner, drive_mask=drive_mask)
 
     def detach_device(self, device: DeviceModel) -> None:
@@ -851,6 +872,7 @@ class Simulator:
         from pru_io.uart_frame_generator import UARTFrameGenerator
 
         pru = self._get_core(core)
+        pru.io_port._require_gpio_pins()
         gen = UARTFrameGenerator(
             pin=pin,
             payload=payload if payload is not None else [],
