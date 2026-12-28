@@ -203,3 +203,86 @@ def test_gpi_tie(tmp_path):
     sim.tie_ecap_input()
     sim.set_input("pru0", 7, False)
     assert sim.ecap.input_level
+# APWM: SPRUIM2J 12.4.2.4.1.2, including its explicit duty-cycle examples.
+@pytest.mark.parametrize("polarity", [0, 1])
+@pytest.mark.parametrize("compare", [0, 1, 2, 4, 5, 6])
+def test_apwm_period_and_duty(polarity, compare):
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | polarity << 26 | (1 << 20))
+    wr(e, 8, 4)  # period is five clocks
+    wr(e, 12, compare)
+    assert e.cap == [4, compare, 4, compare]
+    levels = []
+    for _ in range(25):
+        levels.append(e.output)
+        advance(e, 1)
+    expected = ([int(n < compare) ^ polarity for n in range(5)]) * 5
+    assert levels == expected
+    assert e.flags & 0x40
+    assert bool(e.flags & 0x80) == (compare <= 4)
+
+
+def test_apwm_shadow_transfer_at_equality_and_pending_reset():
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 9)
+    wr(e, 12, 3)
+    advance(e, 4)
+    wr(e, 16, 5)
+    wr(e, 20, 2)
+    assert e.cap == [9, 3, 5, 2]
+    advance(e, 4)
+    assert e.cap[:2] == [9, 3]
+    advance(e, 1)
+    assert e.cap[:2] == [5, 2]  # shadow copies at old PRD equality, count = 9
+    advance(e, 1)
+    assert e.count == 0  # reset is retained even when new PRD < old count
+    for n in range(18):
+        assert e.count == n % 6
+        assert e.output == int(n % 6 < 2)
+        advance(e, 1)
+
+
+def test_apwm_large_advance_matches_clock_steps():
+    a, b = Ecap(), Ecap()
+    for e in (a, b):
+        wr(e, 0x28, (1 << 25) | (1 << 20))
+        wr(e, 8, 99)
+        wr(e, 12, 30)
+    advance(a, 12345)
+    for _ in range(12345):
+        advance(b, 1)
+    assert a.count == b.count == 45  # 123 full periods of 100 plus 45
+    assert a.flags == b.flags == 0xc0
+
+
+@pytest.mark.parametrize("target,rate", [("am243x", 250), ("am261x", 200)])
+def test_firmware_apwm_over_several_periods(tmp_path, target, rate):
+    sim = clocked_sim(tmp_path, target)
+    source = """ldi32 r0, 0x2000000
+    sbco &r0, c3, 0x28, 4
+    ldi r0, 9
+    sbco &r0, c3, 8, 4
+    ldi r0, 4
+    sbco &r0, c3, 12, 4
+ready: qbbc ready, r31, 19
+    ldi32 r0, 0x2100000
+    sbco &r0, c3, 0x28, 4
+loop: jmp loop
+"""
+    assert sim.load("pru0", source) == []
+    sim.step("pru0", 9)
+    assert sim.ecap.cap == [9, 4, 9, 4]
+    sim.set_input("pru0", 19, True)
+    # Complete ready branch, LDI32 and SBCO; remaining instructions only JMP.
+    sim.step("pru0", 4)
+    first_cycle = sim.cores["pru0"].counters.cycles
+    # SBCO takes two core cycles; it starts at core cycle 15. Include the
+    # global eCAP clock phase, not just floor(elapsed * clock ratio).
+    for n in range(120):
+        cycles = sim.cores["pru0"].counters.cycles
+        count = (cycles * rate // 200 - (first_cycle - 2) * rate // 200) % 10
+        assert sim.ecap.count == count
+        assert sim.io("pru0")["ecap_output"] == int(count < 4)
+        sim.step("pru0", 1)
+    assert sim.ecap.flags == 0xc0

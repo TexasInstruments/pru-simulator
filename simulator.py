@@ -656,6 +656,7 @@ class Simulator:
         """
         pru = self._get_core(core)
         return {
+            "ecap_output": self.ecap.output,
             "gpo_pins": pru.io_port.get_gpo_pins(),
             "gpi_pins": pru.io_port.get_gpi_pins(),
             "gpo_drive_mask": pru.io_port.gpo_drive_mask,

@@ -40,6 +40,7 @@ class Ecap:
         self.input_level = False
         self.prescale_count = 0
         self.prescale_level = False
+        self.pending_reset = False
 
     def _interrupt(self):
         if self.flags & self.enable & 0xfe and not self.flags & 1:
@@ -83,11 +84,18 @@ class Ecap:
             merged = (self._word(word) & ~mask) | value
             if word == TSCNT:
                 self.count = merged
+                self.pending_reset = False
             elif word == CNTPHS:
                 self.phase = merged
             elif CAP1 <= word <= CAP4:
-                self.cap[(word - CAP1) // 4] = merged
+                index = (word - CAP1) // 4
+                self.cap[index] = merged
+                # 12.4.2.4.1.2: active writes also seed the shadow register.
+                if self.control & APWM and index < 2:
+                    self.cap[index + 2] = merged
             elif word == ECCTL:
+                if (merged ^ self.control) & APWM:
+                    self.pending_reset = False
                 if (merged ^ self.control) & (0x1f << 9):
                     self.prescale_count = 0
                     self.prescale_level = False
@@ -117,11 +125,58 @@ class Ecap:
         target = int(time * self.clock_hz)
         elapsed = target - self.ticks
         self.time, self.ticks = time, target
-        if self.control & RUN:
+        if self.control & RUN and self.control & APWM:
+            self._advance_apwm(elapsed)
+        elif self.control & RUN:
             total = self.count + elapsed
             self.count = total & MASK32
             if total > MASK32:
                 self._flag(1 << 5)
+
+    @property
+    def output(self):
+        """APWM pin level, or None in capture mode (12.4.2.4.1.2).
+
+        PRD+1 clocks per period; CMP clocks active, including zero/full duty.
+        """
+        if not self.control & APWM:
+            return None
+        return int(self.count < self.cap[1]) ^ bool(self.control & POL)
+
+    def _advance_apwm(self, elapsed):
+        # 12.4.2.4.1.1.7 and .1.2: transfer shadows on period equality.
+        # The equality count occupies one clock before reset, giving PRD+1.
+        # Jump between compare/period/overflow events rather than ticking clocks.
+        while elapsed:
+            if self.pending_reset or self.count == self.cap[0]:
+                self.pending_reset = False
+                if self.count == MASK32:
+                    self._flag(1 << 5)
+                self.count = 0
+                elapsed -= 1
+                if self.cap[1] == 0:
+                    self._flag(1 << 7)
+                if self.cap[0] == 0:
+                    self._flag(1 << 6)
+                    self.cap[:2] = self.cap[2:]
+                    self.pending_reset = True
+                continue
+            distance = MASK32 + 1 - self.count
+            for compare in self.cap[:2]:
+                if compare > self.count:
+                    distance = min(distance, compare - self.count)
+            step = min(elapsed, distance)
+            total = self.count + step
+            self.count = total & MASK32
+            elapsed -= step
+            if total > MASK32:
+                self._flag(1 << 5)
+            if self.count == self.cap[1]:
+                self._flag(1 << 7)
+            if self.count == self.cap[0]:
+                self._flag(1 << 6)
+                self.cap[:2] = self.cap[2:]
+                self.pending_reset = True
 
     def set_input(self, level):
         """Drive capture pin; prescaler precedes edge qualification.
