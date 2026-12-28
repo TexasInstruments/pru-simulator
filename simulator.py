@@ -15,7 +15,7 @@ from fractions import Fraction
 from core.pru_core import PRUCore
 from core.device_capabilities import get_device_capabilities
 from perif.pwm import IcssgPwm
-from perif.ecap import Ecap, ECAP_SIZE
+from perif.ecap import Ecap, ECAP_SIZE, RUN as _ECAP_RUN, APWM as _ECAP_APWM
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
@@ -95,18 +95,23 @@ class GpcfgRegion(MemoryRegion):
 
 
 class EcapRegisterRegion(MemoryRegion):
-    """SPRUIM2J Table 6-63; SPRUJB6B local map: eCAP at 0x30000."""
+    """SPRUIM2J Table 6-63; SPRUJB6B local map and cslr_icss_m.h: eCAP at 0x30000."""
 
-    def __init__(self, ecap):
+    def __init__(self, ecap, sync=None):
         super().__init__("ICSS_ECAP", 0x30000, ECAP_SIZE, 2, 1, 0)
         self.ecap = ecap
+        self._sync = sync
 
     def read(self, addr, length):
         self._check_bounds(addr, length)
+        if self._sync is not None:
+            self._sync()
         return self.ecap.read(addr - self.base_addr, length)
 
     def write(self, addr, data):
         self._check_bounds(addr, len(data))
+        if self._sync is not None:
+            self._sync()
         self.ecap.write(addr - self.base_addr, data)
 
 
@@ -359,9 +364,9 @@ class Simulator:
             global_cfg_reset=(GLOBAL_CFG_RESET_AM261X if target.lower() == "am261x"
                               else GLOBAL_CFG_RESET),
         )
-        self.ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz))
+        self._ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz))
         self._ecap_gpi = None
-        self.memory.add_region(EcapRegisterRegion(self.ecap))
+        self.memory.add_region(EcapRegisterRegion(self._ecap, self._sync_ecap))
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
         if self.capabilities.icssg_pwm:
@@ -374,7 +379,12 @@ class Simulator:
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
-                self._sync_ecap()
+                ecap = self._ecap
+                if self._ecap_gpi is not None or (
+                    ecap.control & _ECAP_RUN
+                    and (ecap.on_interrupt is not None or ecap.control & _ECAP_APWM)
+                ):
+                    self._sync_ecap()
 
             core.cycle_observer = observe_cycles
 
@@ -671,17 +681,23 @@ class Simulator:
         if self._ecap_gpi == (core, pin):
             self.set_ecap_input(value)
 
+    @property
+    def ecap(self) -> Ecap:
+        """Shared ICSS eCAP module, caught up to the current simulated time."""
+        self._sync_ecap()
+        return self._ecap
+
     def _sync_ecap(self):
-        self.ecap.sync(Fraction(self.iep.global_time_units,
-                                self.iep.time_units_per_second))
+        self._ecap.sync_units(self.iep.global_time_units,
+                              self.iep.time_units_per_second)
         if self._ecap_gpi is not None:
             core, pin = self._ecap_gpi
-            self.ecap.set_input(bool(self.cores[core].io_port.gpi & (1 << pin)))
+            self._ecap.set_input(bool(self.cores[core].io_port.gpi & (1 << pin)))
 
     def set_ecap_input(self, value: bool) -> None:
         """Drive the dedicated capture input at the current instruction boundary."""
         self._sync_ecap()
-        self.ecap.set_input(value)
+        self._ecap.set_input(value)
 
     def tie_ecap_input(self, core: str | None = None, pin: int = 0) -> None:
         """Harness wiring to a raw GPI pin; None disconnects the optional tie."""
@@ -871,7 +887,7 @@ class Simulator:
         perif config registers, GPCFG mux, loopback parameters -- is kept.
         """
         self.iep.hardware_reset()
-        self.ecap.reset()
+        self._ecap.reset()
         if hasattr(self, "pwm"):
             self.pwm.reset()
         for core in self.cores.values():

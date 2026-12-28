@@ -265,7 +265,7 @@ def _restore(core: str, snap: dict) -> None:
         sim.iep.restore(snap["iep"])
         _apply_iep_override()
     if snap.get("ecap") is not None:
-        sim.ecap.restore(snap["ecap"])
+        sim._ecap.restore(snap["ecap"])
         sim._ecap_gpi = snap.get("ecap_gpi")
     if snap.get("pwm") is not None and hasattr(sim, "pwm"):
         sim.pwm.restore(snap["pwm"])

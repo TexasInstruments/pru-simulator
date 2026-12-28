@@ -2,7 +2,9 @@
 
 SPRUIM2J 14.3.6.1.6, Tables 14-10436..10469 specify offsets, resets and
 fields; 12.4.2.4 specifies operation. SPRUJB6B 7.3.9 describes the ICSSM
-counterpart. See docs/ecap.md for integration and explicit assumptions.
+counterpart, and TI MCU+ SDK header cslr_icss_m.h (ECAP_SLV) confirms its
+offsets, fields and reset values. See docs/ecap.md for integration and
+explicit assumptions.
 """
 from __future__ import annotations
 
@@ -24,12 +26,28 @@ class Ecap:
         self.clock_hz = Fraction(str(clock_mhz).split("#", 1)[0].strip()) * 1_000_000
         if self.clock_hz <= 0:
             raise ValueError("eCAP clock must be positive")
+        self._clock_num = self.clock_hz.numerator
+        self._clock_den = self.clock_hz.denominator
         self.on_interrupt = None
         self.reset()
 
+    @property
+    def time(self) -> Fraction:
+        if self._time is None:
+            self._time = Fraction(self._time_units, self._time_per_sec)
+        return self._time
+
+    @time.setter
+    def time(self, value: Fraction) -> None:
+        self._time = value
+        self._time_units = None
+
     def reset(self):
         """Register resets: Tables 14-10438..10469; reserved/X bits read zero."""
-        self.time = Fraction(0)
+        self._time = Fraction(0)
+        self._time_units = None
+        self._time_per_sec = 1
+        self._unit_den = self._clock_den
         self.ticks = 0
         self.count = self.phase = 0
         self.cap = [0] * 4
@@ -116,6 +134,17 @@ class Ecap:
             elif word == ECFRC:
                 self._flag(value)
 
+    def _advance_ticks(self, elapsed: int) -> None:
+        if not elapsed:
+            return
+        if self.control & RUN and self.control & APWM:
+            self._advance_apwm(elapsed)
+        elif self.control & RUN:
+            total = self.count + elapsed
+            self.count = total & MASK32
+            if total > MASK32:
+                self._flag(1 << 5)
+
     def sync(self, time):
         """Advance to exact shared time in seconds (12.4.2.4.1.1.4).
 
@@ -126,14 +155,26 @@ class Ecap:
             return
         target = int(time * self.clock_hz)
         elapsed = target - self.ticks
-        self.time, self.ticks = time, target
-        if self.control & RUN and self.control & APWM:
-            self._advance_apwm(elapsed)
-        elif self.control & RUN:
-            total = self.count + elapsed
-            self.count = total & MASK32
-            if total > MASK32:
-                self._flag(1 << 5)
+        self._time, self._time_units, self.ticks = time, None, target
+        self._advance_ticks(elapsed)
+
+    def sync_units(self, units: int, per_second: int) -> None:
+        """Advance to exact rational time ``units / per_second`` without Fraction churn."""
+        if self._time_units is not None and self._time_per_sec == per_second:
+            if units <= self._time_units:
+                return
+        else:
+            cur = self.time
+            if units * cur.denominator <= cur.numerator * per_second:
+                return
+            self._time_per_sec = per_second
+            self._unit_den = per_second * self._clock_den
+        self._time_units = units
+        self._time = None
+        target = (units * self._clock_num) // self._unit_den
+        elapsed = target - self.ticks
+        self.ticks = target
+        self._advance_ticks(elapsed)
 
     @property
     def output(self):
