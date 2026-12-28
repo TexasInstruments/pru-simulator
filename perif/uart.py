@@ -1,11 +1,15 @@
 """ICSS hardware UART0 peripheral model (PRU-local 0x28000, constant c7).
 
 Models the 16550-compatible UART0 integrated in PRU_ICSSG (AM243x/AM64x,
-SPRUIM2J section 6.4.8 and sections 14.3.6.1.9-24) and PRU-ICSS
-(AM261x/AM263x/AM62x, SPRUJB6B section 7.3.8).
+SPRUIM2J section 6.4.8 and sections 14.3.6.1.9-24) and PRU-ICSS (AM261x/AM263x,
+SPRUJB6B section 7.3.8 and TI MCU+ SDK header cslr_icss_m.h UART_SLV; AM62x is
+assumed equal to AM261x and not verified on hardware).
 
-Both subsystems share the same 64-byte register window at PRU-local
-0x00028000 (constant c7) and the default 192 MHz functional clock.
+Both subsystems share the 64-byte register window at PRU-local 0x00028000
+(constant c7) and the default 192 MHz functional clock. In cslr_icss_m.h,
+0x2C is reserved (reads 0 here, matching REVID2=0 in SPRUIM2J), and the merged
+RBR_TBR[17:8] TBR_DATA / INT_FIFO[15:8] FCR bitfields are XML-overlay artifacts;
+hardware writes to THR (0x00) and FCR (0x08) use bits [7:0].
 
 Deliberately not modelled (documented in docs/hw_uart.md):
   * Bit-level UART0_TXD/RXD waveform pins (bytes are transferred as timed frames).
@@ -129,33 +133,37 @@ class _RxWireFrame:
 class IcssUart0:
     """PRU_ICSSG / PRU-ICSS hardware UART0 model (TL16C550-based).
 
-    Time is tracked in exact rational nanoseconds supplied by *time_provider*
-    (e.g. ``lambda: iep.now_ns`` under ``Simulator``), or an internal clock
-    when instantiated standalone.
+    Time is tracked in exact rational nanoseconds supplied by *iep*
+    (``iep.now_ns``), *time_provider*, or an internal clock when instantiated
+    standalone.
     """
 
     def __init__(
         self,
         uart_clock_mhz: float | str = UART_DEFAULT_CLOCK_MHZ,
         time_provider: Callable[[], Fraction] | None = None,
+        iep=None,
     ):
         clock_hz = Fraction(str(uart_clock_mhz)) * 1_000_000
         if clock_hz <= 0:
             raise ValueError(f"UART clock must be positive, got {uart_clock_mhz}")
         self._uart_clock_hz = clock_hz
+        self._iep = iep
         self._time_provider = time_provider
         self._standalone_ns = Fraction(0)
         self.on_interrupt: Callable[[bool, int], None] | None = None
         self.reset()
 
     def _now_ns(self) -> Fraction:
+        if self._iep is not None:
+            return self._iep.now_ns
         if self._time_provider is not None:
             return self._time_provider()
         return self._standalone_ns
 
     def advance_ns(self, delta_ns: int | float | Fraction) -> None:
-        """Advance standalone time (only when constructed without time_provider)."""
-        if self._time_provider is not None:
+        """Advance standalone time (only when constructed without iep/time_provider)."""
+        if self._iep is not None or self._time_provider is not None:
             raise RuntimeError("advance_ns() is only for standalone IcssUart0 instances")
         self._standalone_ns += Fraction(delta_ns)
         self.sync()
@@ -487,9 +495,10 @@ class IcssUart0:
         else:
             cur = 0
         changed = cur ^ self._msr_prev_inputs
-        # DCTS (bit 0), DDSR (bit 1), DCD (bit 3) track any edge; TERI (bit 2) tracks 0->1
+        # DCTS (0), DDSR (1), DCD (3) track any edge; TERI (2) sets on RI input
+        # low->high, which is a 1->0 edge of MSR.RI (complement of input, Table 14-10874).
         self._msr_deltas |= changed & 0xB
-        if (changed & 0x4) and (cur & 0x4):
+        if (changed & 0x4) and not (cur & 0x4):
             self._msr_deltas |= 0x4
         self._msr_prev_inputs = cur
 

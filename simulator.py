@@ -370,17 +370,18 @@ class Simulator:
         if self.capabilities.uart:
             self.uart = IcssUart0(
                 uart_clock_mhz=uart_clock_mhz,
-                time_provider=lambda: self.iep.now_ns,
+                iep=self.iep,
             )
             self.memory.add_region(UartRegisterRegion(self.uart))
             self.iep.add_reset_listener(self.uart.reset)
+        has_uart = hasattr(self, "uart")
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
-                if hasattr(self, "uart") and self.uart.has_pending_events:
+                if has_uart and self.uart.has_pending_events:
                     self.uart.sync()
 
             core.cycle_observer = observe_cycles
