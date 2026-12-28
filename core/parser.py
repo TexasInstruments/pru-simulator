@@ -597,4 +597,3 @@ class Parser:
             if needle in clean or clean.endswith(needle):
                 return idx
         return 0
-
