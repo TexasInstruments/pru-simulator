@@ -52,6 +52,10 @@ INVALID_INT_CALLS = [
     ("pru_set_input", {"pin": "5"}),
     ("pru_vcd_export", {"path": "unused.vcd", "max_steps": True}),
     ("pru_vcd_export", {"path": "unused.vcd", "max_steps": "10"}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "max_steps": True}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "max_steps": "10"}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "guard_ns": True}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "guard_ns": "0"}),
 ]
 
 INVALID_BOOL_CALLS = [
@@ -66,6 +70,10 @@ INVALID_BOOL_CALLS = [
     ("pru_i2c_attach", {"enabled": 1}),
     ("pru_vcd_export", {"path": "unused.vcd", "include_gpi": "false"}),
     ("pru_vcd_export", {"path": "unused.vcd", "include_gpi": 1}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "include_gpi": "false"}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "include_gpi": 1}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "include_pwm": "false"}),
+    ("pru_vcd_export_multicore", {"path": "unused.vcd", "include_pwm": 1}),
 ]
 
 
@@ -145,3 +153,15 @@ def test_valid_vcd_export_still_works(tmp_path):
     result = mcp.pru_vcd_export(path=str(tmp_path / "ok.vcd"), pins="0-1",
                                 max_steps=10, include_gpi=False)
     assert result["success"] is True
+
+    mcp = fresh_mcp()
+    for bad_followers in ("pru1", [1], [True]):
+        with pytest.raises(ValueError, match="followers"):
+            mcp.pru_vcd_export_multicore(
+                path=str(tmp_path / "bad.vcd"), followers=bad_followers
+            )
+    multi = mcp.pru_vcd_export_multicore(
+        path=str(tmp_path / "ok_multi.vcd"), lead="pru0", followers=["pru1"],
+        pins="0-1", max_steps=10, include_gpi=False, include_pwm=False, guard_ns=0.0,
+    )
+    assert multi["success"] is True
