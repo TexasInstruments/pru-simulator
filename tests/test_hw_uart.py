@@ -921,10 +921,10 @@ def test_modem_status_interrupt_priority_loopback_afe_and_msr_clear():
 
     # Reading MSR clears deltas and deasserts the interrupt
     msr = uart.read32(MSR)
+    assert events[-1] == (False, 0)
     assert msr == 0xFB
     assert uart.irq_pending is False
     assert uart.read32(IIR) == 0xC1
-    assert events[-1] == (False, 0)
 
     # With autoflow enabled (MCR.AFE=1), DCTS alone does not raise modem interrupt
     uart.write32(MCR, 0x3F)  # enable AFE (bit 5), inputs unchanged
