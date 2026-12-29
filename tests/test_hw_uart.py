@@ -1010,3 +1010,15 @@ def test_upper_byte_reads_do_not_trigger_side_effects(nominal_config):
     assert (regs[5] & 0xFF) == ord("Z")
 
 
+def test_upper_byte_read_still_processes_timed_events():
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x01)
+    uart.write32(IER, 0x01)  # ERBI, trigger level 1
+    events: list[tuple[bool, int]] = []
+    uart.on_interrupt = lambda pending, intid: events.append((pending, intid))
+    uart.inject_rx(0x5A)
+    now[0] += Fraction(10 * 16 * 1_000_000_000, 192_000_000)  # one 8N1 frame
+
+    assert uart.read(RBR + 1, 1) == b"\x00"
+    assert events == [(True, 2)]  # RDAINT reported by the upper-byte read
+    assert uart.read32(RBR) == 0x5A  # and the byte is still there

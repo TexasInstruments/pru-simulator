@@ -696,6 +696,7 @@ class IcssUart0:
     # ------------------------------------------------------------------
 
     def read(self, offset: int, length: int) -> bytes:
+        self.sync()  # also when no register below is read through read32()
         words: dict[int, int] = {}
         out = bytearray()
         for i in range(length):
