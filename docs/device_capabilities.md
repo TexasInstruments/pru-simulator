@@ -19,7 +19,7 @@ instruction-set restriction.
 |---|---|---|---|---|---|---|
 | AM243x | V4 | ICSSG | true | true | true | SPRUIM2J §§6.4.1–6.4.4, Table 6-60, §6.4.10 (PWM) |
 | AM64x | V4 | ICSSG | true | true | true | SPRUIM2J covers both AM64x and AM243x, same sections |
-| AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); TI MCU+ SDK header cslr_icss_m.h; V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
+| AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
 | AM263x | V4 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
@@ -64,12 +64,8 @@ observations documented in `xfr/xfrdma_accelerator.py`, justify it.
 AM261x/AM263x instantiate only MAC, CRC and XFR2VBUS accelerators. Shared SPAD
 banks remain available. They have no BSWAP, PSI DMA, IPC SPAD or XFR2TR; the
 simulator exposes only PRU0 and PRU1 on those targets, and TX_PRU address windows
-remain absent (`mem/icssm_absent.py`). Confirmed against TI MCU+ SDK header
-`cslr_icss_m.h`, which defines ICSSM CFG at `0x26000` (`GPCFG0/1` at `+0x08/+0x0C`
-with `PRU_GP_MUX_SEL` at `[29:26]` reset `0`, `GPECFG0/1` at `+0x14/+0x18` reset
-`0x23`, and no PWM trip registers at `0x130..0x16C`), UART at `0x28000`, ECAP0 at
-`0x30000`, and MDIO at `0x32400`, with no TX_PRU blocks. ICSSG exposes all six
-cores (`pru0`, `rtu0`, `pru1`, `rtu1`, `tx_pru0`, `tx_pru1`).
+remain absent (`mem/icssm_absent.py`).
+ICSSG exposes all six cores (`pru0`, `rtu0`, `pru1`, `rtu1`, `tx_pru0`, `tx_pru1`).
 
 ### TX_PRU core model (ICSSG only)
 

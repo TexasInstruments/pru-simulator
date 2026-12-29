@@ -214,6 +214,20 @@ def test_tx_pru_xfr_shift_uses_own_bank0(sim_config):
     assert sim.xfr.xin(SPAD_BANK0, 8 * 4, 4) == b"\x00\x00\x00\x00"
 
 
+@pytest.mark.parametrize("xid", [SPAD_BANK1, SPAD_BANK2])
+def test_tx_pru_shifted_xfr_to_unsupported_banks_is_reported(sim_config, xid):
+    sim = Simulator(sim_config(target="AM243x"))
+    sim.xfr.xfr_shift_en = True
+    pru = sim.cores["tx_pru0"]
+    program = f"ldi r0, 4\nldi r4, 0x1234\nxout {xid}, &r4, 4\nxin {xid}, &r8, 4\nxchg {xid}, &r4, 4\nhalt"
+    assert sim.load("tx_pru0", program) == []
+    bus_before = sim.xfr.snapshot()
+    _run_until_halt(sim, "tx_pru0")
+    assert pru.unsupported_xfr[xid]["count"] == 3
+    assert sim.xfr.snapshot()["pads"] == bus_before["pads"]
+    assert sim.xfr.snapshot()["tx_pads"] == bus_before["tx_pads"]
+
+
 @pytest.mark.parametrize("xid", [SPAD_BANK1, SPAD_BANK2, IPC_SPAD])
 @pytest.mark.parametrize("core", ["tx_pru0", "tx_pru1"])
 def test_tx_pru_rejects_spad_bank1_bank2_and_ipc_spad(sim_config, caplog, core, xid):
@@ -451,6 +465,19 @@ def test_all_six_cores_exchange_data_via_shared_ram_and_scratchpads(sim_config):
     assert int.from_bytes(sim.xfr.xin(IPC_SPAD, 0, 4), "little") == 200
     assert int.from_bytes(sim.xfr.xin(SPAD_BANK1, 2 * 4, 4), "little") == 300
     assert int.from_bytes(sim.xfr.xin(SPAD_BANK2, 2 * 4, 4), "little") == 400
+
+
+def test_ws_set_register_r31_on_tx_pru_leaves_inputs_alone(monkeypatch, tmp_path):
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text("[device]\ntarget = AM243x\npru_clock_mhz = 250\n[DRAM0]\nbase = 0\nsize = 0x2000\n")
+    fresh = Simulator(config_path=str(cfg))
+    monkeypatch.setattr(srv, "sim", fresh)
+    srv._clear_history()
+    with TestClient(srv.app).websocket_connect("/ws") as ws:
+        ws.send_json({"action": "set_register", "core": "tx_pru0", "index": 31, "value": 0x5})
+        state = ws.receive_json()
+        assert state["type"] == "state" and state["core"] == "tx_pru0"
+    assert fresh.cores["tx_pru0"].io_port.gpi == 0
 
 
 def test_ws_six_core_run_and_step_back(monkeypatch, tmp_path):
