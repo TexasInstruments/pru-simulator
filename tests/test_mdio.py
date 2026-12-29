@@ -1251,7 +1251,8 @@ def test_manual_short_preamble_rules_after_reset():
     bb_write_c22(1, 4, 0x00FF, preamble_ones=0)
     assert phy_sup.read_c22(4) == 0x00A1
 
-    # PHY without preamble_suppression rejects short preambles
+    # PHY without preamble_suppression rejects short preambles, also after a full one
+    assert bb_read_c22(2, 2, preamble_ones=32) == (0, 0x8765)
     assert bb_read_c22(2, 2, preamble_ones=1) == (1, 0xFFFF)
     assert bb_read_c22(2, 2, preamble_ones=32) == (0, 0x8765)
 
