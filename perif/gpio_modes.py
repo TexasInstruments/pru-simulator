@@ -1,7 +1,7 @@
 """Enhanced GP datapath.
 
 SPRUIM2J 6.4.5.2.2.3.2-.4.2.1, Tables 14-10158/14-10167;
-SPRUJB6B 7.3.4.2.3, 7.3.5.2.2.3.2-.4.2; TI MCU+ SDK header cslr_icss_m.h.
+SPRUJB6B 7.3.4.2.3, 7.3.5.2.2.3.2-.4.2.
 See docs/gpio_modes.md for clock phase, synchronization and conflicting TRM
 text assumptions.
 """
@@ -62,9 +62,12 @@ class GpioModes:
                 self._apply_gpo(self.port._device_cycle, self.r30 & 0xFFFFF)
 
     def configure_ext(self, value):
+        old = self.ext
         if value & (1 << 17):  # GPECFG CLK_DONE W1C, Table 14-10167.
             self.done = False
         self.ext = value & 0x1FF73
+        if (old ^ self.ext) & 64:
+            self.drive(self.port._device_cycle)
 
     def cfg_value(self):
         return self.cfg | (int(self.sb) << 13) | (self.selected << 25)
@@ -111,9 +114,9 @@ class GpioModes:
             self.gp_shadow = value & 0xFFFC
         valid_count = self.ext & 32 or ((self.ext >> 8) & 255) >= 4
         if value & (1 << 31) and valid_count:
+            self.stop_pending = False
             if not self.running and not self.done:
                 self.running = True
-                self.stop_pending = False
                 self.clear_data_pending = False
                 self.selected = self.position = self.sent = 0
                 if not self.ext & 32:
@@ -131,11 +134,14 @@ class GpioModes:
             self.selected ^= 1
             if self.stop_pending:
                 self.running = False
+                self.stop_pending = False
                 self.selected = 0
                 self.clear_data_pending = True
         if not self.ext & 32 and self.sent >= (self.ext >> 8) & 255:
             self.running = False
+            self.stop_pending = False
             self.done = True
+            self.clear_data_pending = False
 
     def _apply_gpo(self, cycle, word):
         if word != self.port.gpo:
@@ -160,7 +166,9 @@ class GpioModes:
         if self.cfg & (1 << 14):
             period = self.period(self.cfg, 15)
             free = bool(self.ext & 32)
-            if period and (free or self.running or (self.done and self.clock and not self.ext & (1 << 16))):
+            if period and (free or self.running
+                           or ((self.done or self.clear_data_pending)
+                               and self.clock and not self.ext & (1 << 16))):
                 self.out_phase += 8
                 while self.out_phase >= period:
                     self.out_phase -= period
@@ -173,6 +181,7 @@ class GpioModes:
                         self.clear_data_pending = False
                     self.drive(when)
                     if not free and not self.running and (not self.clock or self.ext & (1 << 16)):
+                        self.clear_data_pending = False
                         self.out_phase = 0
                         break
         self.cnt16 = False  # self-clearing core-clock pulse; INTC is not connected

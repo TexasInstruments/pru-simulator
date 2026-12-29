@@ -9,9 +9,8 @@ The sources are AM64x/AM243x SPRUIM2J sections 6.4.5.2.2.3.2 through
 6.4.5.2.2.3.4.2.1, Tables 6-70 through 6-73, and the GPCFG/GPECFG register
 sections 6.4.14.5.3 through 6.4.14.5.7 (Tables 14-10158 and 14-10167).
 AM261x SPRUJB6B sections 7.3.4.2.3, 7.3.4.3 and 7.3.5.2.2.3.2 through
-7.3.5.2.2.3.4.2 describe the same modes and divider fields, and TI MCU+ SDK
-header cslr_icss_m.h confirms the AM261x ICSSM GPCFG0/1 (`0x08`/`0x0c`) and
-GPECFG0/1 (`0x14`/`0x18`) offsets, fields and reset values (`0` and `0x23`).
+7.3.5.2.2.3.4.2 describe the same modes and divider fields (its CFG register
+table omits GPECFG offsets, which follow SPRUIM2J).
 No GP mode difference was found between ICSSG and ICSSM. AM263x and AM62x
 follow the existing ICSSM target profiles in `core/device_capabilities.py`;
 their register offsets and GP mode equivalence are assumed equal to
@@ -73,7 +72,9 @@ time, so the serialized sequence is LSB first by default and MSB first with
 swap. Build a complete command in a temporary register before `MOV r30, reg`:
 `LDI32 r30, value` expands into partial writes while old load bits remain set.
 
-R30[31] starts at SH0, then SH1, repeating the loaded words. GPCFG[25] exposes
+R30[31] starts at SH0, then SH1, repeating the loaded words. Re-asserting
+R30[31] while still shifting cancels any pending disable from an intervening
+write with bit 31 clear. GPCFG[25] exposes
 the selected shadow for ping-pong refills. In free-clock mode the clock runs
 with shifting disabled. Clearing enable finishes the current 16-bit shadow,
 resets selection to SH0 and drives data low after the final falling edge,
@@ -84,13 +85,18 @@ Fixed mode emits the first bit on enable, before the first clock edge, and
 shifts the remaining N-1 bits on rising edges. At completion, DONE is set,
 the last data bit persists, and the clock stops at the configured level.
 Stop-low includes the final falling edge; stop-high holds the last rising edge.
+If R30[31] is cleared before the fixed count expires, shifting finishes the
+current 16-bit shadow with DONE clear and stops the clock at the configured
+stop level (clearing data after the final falling edge when stopping low, or
+holding the last bit when stopping high).
 Clear DONE and write an enabled R30 command to start another packet. Reserved
 counts 0..3 do not start a packet. Reserved divider encoding 31 produces no
 clock edges. These reserved-value choices are simulator assumptions, not
 silicon guarantees.
 
 GPO2:15 follows R30 unless GPECFG[6] selects the separate R30 shadow, loaded
-when R30[28] is high. GPO16:19 remains direct (Table 6-72). Leaving serial
+when R30[28] is high. Changing GPECFG[6] updates physical GPO2:15 immediately.
+GPO16:19 remains direct (Table 6-72). Leaving serial
 output mode restores physical GPO pins to `R30[19:0]`. The existing device
 bus and pin loopback see generated physical pins. Signal Graph samples these
 pins after instructions; fast clocks may alias there. VCD export additionally
@@ -128,8 +134,9 @@ contract here. External setters observe capture edges immediately; timed
 external devices are observed once per elapsed core cycle. Metastability,
 sub-cycle external strobes and pad synchronization delays are not simulated.
 The final disabled output bit is held until its falling clock edge. This
-completion timing, the CNT16 pulse width and exclusion of the start-bit sample
-from its count are
+completion timing, the mid-packet fixed-count disable stop behaviour, treating
+R30[31] as a level enable across transient writes, the CNT16 pulse width and
+exclusion of the start-bit sample from its count are
 explicit assumptions where the functional text leaves timing unspecified.
 
 The functional programming text misnames several GPCFG/GPECFG fields and puts

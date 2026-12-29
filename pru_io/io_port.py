@@ -58,7 +58,10 @@ class IOPort:
         if self.gpio_modes is not None:
             if self.gpio_modes.active and self.gpio_modes.cfg & (1 << 14):
                 self.gpo = old_gpo
-            self.gpio_modes.write_r30(value)
+                self.gpio_modes.write_r30(value)
+                old_gpo = self.gpo
+            else:
+                self.gpio_modes.write_r30(value)
         if self.perif is not None:
             self.perif.process_r30(value, wstrb)
         if self.sd_filter is not None:
