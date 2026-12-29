@@ -62,8 +62,10 @@ def _validate_guard_ns(guard_ns: float) -> float:
     return float(guard_ns)
 
 
-def _units_to_ps(delta_units: int, time_units_per_second: int) -> int:
-    return round(Fraction(delta_units * 1_000_000_000_000, time_units_per_second))
+def _units_to_fs(delta_units: int, time_units_per_second: int) -> int:
+    return round(
+        Fraction(delta_units * 1_000_000_000_000_000, time_units_per_second)
+    )
 
 
 def _write_vcd(path: str | Path, lines: list[str]) -> tuple[Path, bytes]:
@@ -195,9 +197,12 @@ def export_multicore_waveform(
     """Run a lead core and followers on the paced scheduler and export one VCD.
 
     Writes one ``$scope module <core> $end`` per core (and ``$scope module pwm $end``
-    when ``include_pwm`` is true) on a single deterministic picosecond time axis
-    derived from ``sim.iep``.  Every edge is stamped at the virtual time of the
-    core whose step produced it, without merging follower edges into lead steps.
+    when ``include_pwm`` is true) on a single deterministic femtosecond time axis
+    derived from ``sim.iep``.  Core signals are stamped at the stepping core's
+    virtual time without merging follower edges into lead steps, while shared
+    PWM pads are stamped at the shared IEP clock time.  Any transitions on a
+    signal that collapse into the same ``1fs`` timestamp are counted in
+    ``collapsed_transitions``.
     """
     if max_steps < 0:
         raise ValueError("max_steps must be non-negative")
@@ -232,7 +237,7 @@ def export_multicore_waveform(
 
     lines = [
         "$version TI PRU Simulator deterministic VCD exporter $end",
-        "$timescale 1ps $end",
+        "$timescale 1fs $end",
     ]
     metadata_signals: list[dict] = []
     for core in all_cores:
@@ -297,12 +302,23 @@ def export_multicore_waveform(
             c_units = sim.iep.core_time_units(
                 core_name, sim.cores[core_name].counters.cycles
             )
-            t_ps = _units_to_ps(c_units - start_time_units, time_units_per_second)
+            core_t_fs = _units_to_fs(
+                c_units - start_time_units, time_units_per_second
+            )
+            iep_t_fs = (
+                _units_to_fs(
+                    sim.iep.global_time_units - start_time_units,
+                    time_units_per_second,
+                )
+                if include_pwm
+                else core_t_fs
+            )
             current = snapshot()
             for sig in signals:
                 val = current[sig]
                 if val != last_sampled[sig]:
-                    events.append((t_ps, seq, sig, val))
+                    ts = iep_t_fs if sig[0] == "pwm" else core_t_fs
+                    events.append((ts, seq, sig, val))
                     seq += 1
                     last_sampled[sig] = val
 
@@ -391,19 +407,25 @@ def export_multicore_waveform(
     emitted_state = dict(initial)
     last_ts = 0
     transition_count = 0
+    collapsed_transitions = 0
     idx = 0
     total_events = len(events)
     while idx < total_events:
         ts = events[idx][0]
         per_signal: dict[tuple[str, str | None, int], int | str] = {}
+        count_per_signal: dict[tuple[str, str | None, int], int] = {}
         while idx < total_events and events[idx][0] == ts:
             _, _, sig, val = events[idx]
             per_signal[sig] = val
+            count_per_signal[sig] = count_per_signal.get(sig, 0) + 1
             idx += 1
         changes = [
             sig for sig in signals
             if sig in per_signal and per_signal[sig] != emitted_state[sig]
         ]
+        for sig, count in count_per_signal.items():
+            emitted = 1 if per_signal[sig] != emitted_state[sig] else 0
+            collapsed_transitions += count - emitted
         if changes:
             if ts > last_ts:
                 lines.append(f"#{ts}")
@@ -442,6 +464,7 @@ def export_multicore_waveform(
             "role": "lead" if name == lead else "follower",
             "clock_mhz": float(clock_hz / 1_000_000),
             "cycle_period_ps": round(Fraction(1_000_000_000_000, clock_hz)),
+            "cycle_period_fs": round(Fraction(1_000_000_000_000_000, clock_hz)),
             "start_cycle": start_cycles[name],
             "end_cycle": pru.counters.cycles,
             "steps_executed": steps_by_core[name],
@@ -458,7 +481,7 @@ def export_multicore_waveform(
         "path": str(output_path),
         "lead": lead,
         "followers": follower_list,
-        "timescale": "1ps",
+        "timescale": "1fs",
         "guard_ns": guard_ns,
         "lead_steps": steps_by_core[lead],
         "steps_executed": sum(steps_by_core.values()),
@@ -466,6 +489,7 @@ def export_multicore_waveform(
         "cores": core_results,
         "signals": metadata_signals,
         "transition_count": transition_count,
+        "collapsed_transitions": collapsed_transitions,
         "bytes": len(output),
         "sha256": hashlib.sha256(output).hexdigest(),
     }

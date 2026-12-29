@@ -230,23 +230,25 @@ def test_multicore_vcd_two_cores_known_phase_and_unmerged_follower_edges(tmp_pat
     assert timestamps == sorted(timestamps)
     assert len(timestamps) == len(set(timestamps))
 
-    # Follower edges inside pru0's lbbo stall (5000 -> 20000 ps) must appear at 10000, 15000, 20000 ps.
+    # Follower edges inside pru0's lbbo stall (5000000 -> 20000000 fs) must appear at 10000000, 15000000, 20000000 fs.
+    assert result["timescale"] == "1fs"
+    assert result["collapsed_transitions"] == 0
     assert history[("pru1", "gpo_1")] == [
         (0, "0"),
-        (10000, "1"),
-        (15000, "0"),
-        (20000, "1"),
-        (25000, "0"),
+        (10_000_000, "1"),
+        (15_000_000, "0"),
+        (20_000_000, "1"),
+        (25_000_000, "0"),
     ]
     assert history[("pru0", "gpo_0")] == [
         (0, "0"),
-        (25000, "1"),
-        (30000, "0"),
+        (25_000_000, "1"),
+        (30_000_000, "0"),
     ]
-    # Known 15000 ps (3-cycle) phase between pru1's first rising edge (10000 ps) and pru0's (25000 ps).
+    # Known 15000000 fs (3-cycle) phase between pru1's first rising edge (10000000 fs) and pru0's (25000000 fs).
     pru1_rise = next(ts for ts, val in history[("pru1", "gpo_1")] if val == "1")
     pru0_rise = next(ts for ts, val in history[("pru0", "gpo_0")] if val == "1")
-    assert pru0_rise - pru1_rise == 15000
+    assert pru0_rise - pru1_rise == 15_000_000
 
     # Determinism after hard_reset and reload.
     mcp.sim.hard_reset()
@@ -273,7 +275,7 @@ def _make_mixed_clock_sim(monkeypatch, core_clocks_mhz: dict[str, str]) -> Simul
 
 
 def test_multicore_vcd_different_core_clocks_align_on_real_time_axis(tmp_path, monkeypatch):
-    """300 MHz lead vs 200 MHz follower: half-ps rounding (6667 ps) and aligned edges."""
+    """300 MHz lead vs 200 MHz follower: half-fs rounding (6666667 fs) and aligned edges."""
     sim = _make_mixed_clock_sim(
         monkeypatch, {"pru0": "300", "rtu0": "200", "pru1": "200", "rtu1": "200"}
     )
@@ -282,19 +284,19 @@ def test_multicore_vcd_different_core_clocks_align_on_real_time_axis(tmp_path, m
     assert all(getattr(region, "_iep", sim.iep) is sim.iep for region in sim.memory.regions)
     mcp = PRUSimulatorMCP(config_path="nonexistent.cfg", simulator=sim)
 
-    # pru0 @ 300 MHz: 6 cycles = 20000 ps (20 ns)
-    #   cy 1 (3333.33 -> 3333 ps): gpo_0 = 1
-    #   cy 2 (6666.67 -> 6667 ps): gpo_0 = 0  (fraction >= 0.5 ps rounds up, not floor)
-    #   cy 3 (10000 ps):           gpo_0 = 1
-    #   cy 6 (20000 ps):           halt
+    # pru0 @ 300 MHz: 6 cycles = 20000000 fs (20 ns)
+    #   cy 1 (3333333.33 -> 3333333 fs): gpo_0 = 1
+    #   cy 2 (6666666.67 -> 6666667 fs): gpo_0 = 0  (fraction >= 0.5 fs rounds up, not floor)
+    #   cy 3 (10000000 fs):              gpo_0 = 1
+    #   cy 6 (20000000 fs):              halt
     assert mcp.pru_load(
         "ldi r30, 1\nldi r30, 0\nldi r30, 1\nnop\nnop\nhalt", core="pru0"
     )["success"]
-    # pru1 @ 200 MHz: 4 cycles = 20000 ps (20 ns)
-    #   cy 1 (5000 ps): gpo_0 = 1
-    #   cy 2 (10000 ps): gpo_0 = 0
-    #   cy 3 (15000 ps): gpo_0 = 1
-    #   cy 4 (20000 ps): halt
+    # pru1 @ 200 MHz: 4 cycles = 20000000 fs (20 ns)
+    #   cy 1 (5000000 fs):  gpo_0 = 1
+    #   cy 2 (10000000 fs): gpo_0 = 0
+    #   cy 3 (15000000 fs): gpo_0 = 1
+    #   cy 4 (20000000 fs): halt
     assert mcp.pru_load(
         "ldi r30, 1\nldi r30, 0\nldi r30, 1\nhalt", core="pru1"
     )["success"]
@@ -306,25 +308,27 @@ def test_multicore_vcd_different_core_clocks_align_on_real_time_axis(tmp_path, m
     assert result["complete"] is True
     assert result["cores"]["pru0"]["clock_mhz"] == 300.0
     assert result["cores"]["pru1"]["clock_mhz"] == 200.0
+    assert result["cores"]["pru0"]["cycle_period_fs"] == 3_333_333
+    assert result["cores"]["pru1"]["cycle_period_fs"] == 5_000_000
     assert result["cores"]["pru0"]["end_cycle"] == 6
     assert result["cores"]["pru1"]["end_cycle"] == 4
 
     _, timestamps, history = _parse_vcd(out_path.read_text(encoding="ascii"))
     assert all(a < b for a, b in zip(timestamps, timestamps[1:]))
     assert history[("pru0", "gpo_0")] == [
-        (0, "0"), (3333, "1"), (6667, "0"), (10000, "1")
+        (0, "0"), (3_333_333, "1"), (6_666_667, "0"), (10_000_000, "1")
     ]
     assert history[("pru1", "gpo_0")] == [
-        (0, "0"), (5000, "1"), (10000, "0"), (15000, "1")
+        (0, "0"), (5_000_000, "1"), (10_000_000, "0"), (15_000_000, "1")
     ]
 
 
 def test_multicore_vcd_event_sort_overshoot_and_same_timestamp_grouping(tmp_path, monkeypatch):
     """Out-of-order follower catch-up events, overshoot, and same-timestamp grouping."""
-    # Lead at 200 MHz (5000 ps), follower at 300 MHz (3333.33 ps):
-    #   lead step 1 -> 5000 ps (gpo_0=1)
-    #   follower catchup -> 3333 ps (gpo_0=1, before lead's 5000!) and 6667 ps (gpo_0=0, overshoots 5000!)
-    #   lead step 2 -> 10000 ps (gpo_0=0), follower -> 10000 ps (gpo_0=1, same instant)
+    # Lead at 200 MHz (5000000 fs), follower at 300 MHz (3333333.33 fs):
+    #   lead step 1 -> 5000000 fs (gpo_0=1)
+    #   follower catchup -> 3333333 fs (gpo_0=1, before lead's 5000000!) and 6666667 fs (gpo_0=0, overshoots 5000000!)
+    #   lead step 2 -> 10000000 fs (gpo_0=0), follower -> 10000000 fs (gpo_0=1, same instant)
     sim = _make_mixed_clock_sim(
         monkeypatch, {"pru0": "200", "rtu0": "200", "pru1": "300", "rtu1": "200"}
     )
@@ -339,11 +343,11 @@ def test_multicore_vcd_event_sort_overshoot_and_same_timestamp_grouping(tmp_path
     assert res["complete"] is True
     text = out_path.read_text(encoding="ascii")
     _, timestamps, history = _parse_vcd(text)
-    assert timestamps == [0, 3333, 5000, 6667, 10000]
-    assert history[("pru0", "gpo_0")] == [(0, "0"), (5000, "1"), (10000, "0")]
-    assert history[("pru1", "gpo_0")] == [(0, "0"), (3333, "1"), (6667, "0"), (10000, "1")]
-    assert text.count("#10000\n") == 1
-    assert "#10000\n0!\n1\"\n" in text
+    assert timestamps == [0, 3_333_333, 5_000_000, 6_666_667, 10_000_000]
+    assert history[("pru0", "gpo_0")] == [(0, "0"), (5_000_000, "1"), (10_000_000, "0")]
+    assert history[("pru1", "gpo_0")] == [(0, "0"), (3_333_333, "1"), (6_666_667, "0"), (10_000_000, "1")]
+    assert text.count("#10000000\n") == 1
+    assert "#10000000\n0!\n1\"\n" in text
 
     # Also cover follower reaching a shared timestamp before the lead (300 MHz lead, 200 MHz follower):
     # canonical signal order (pru0 before pru1) and single #t header must hold.
@@ -360,21 +364,81 @@ def test_multicore_vcd_event_sort_overshoot_and_same_timestamp_grouping(tmp_path
     assert res2["complete"] is True
     text2 = out_path2.read_text(encoding="ascii")
     _, timestamps2, _ = _parse_vcd(text2)
-    assert timestamps2 == [0, 10000]
-    assert "#10000\n1!\n1\"\n" in text2
+    assert timestamps2 == [0, 10_000_000]
+    assert "#10000000\n1!\n1\"\n" in text2
 
-    # Zero-ps edge rounding (sub-0.5 ps step) must not emit a duplicate #0 header.
+    # Sub-0.5 fs step rounding must not emit a duplicate #0 header.
     sim3 = _make_mixed_clock_sim(
-        monkeypatch, {"pru0": "3000000", "rtu0": "200", "pru1": "200", "rtu1": "200"}
+        monkeypatch, {"pru0": "3000000000", "rtu0": "200", "pru1": "200", "rtu1": "200"}
     )
     mcp3 = PRUSimulatorMCP(config_path="nonexistent.cfg", simulator=sim3)
     assert mcp3.pru_load("ldi r30, 1\nhalt", core="pru0")["success"]
     assert mcp3.pru_load("halt", core="pru1")["success"]
-    out_path3 = tmp_path / "zero_ps_edge.vcd"
+    out_path3 = tmp_path / "zero_fs_edge.vcd"
     res3 = mcp3.pru_vcd_export_multicore(
         path=str(out_path3), lead="pru0", followers=["pru1"], pins="0"
     )
     assert res3["complete"] is True
+    _, timestamps3, history3 = _parse_vcd(out_path3.read_text(encoding="ascii"))
+    assert timestamps3 == [0]
+    assert history3[("pru0", "gpo_0")] == [(0, "0"), (0, "1")]
+
+
+def test_multicore_vcd_1fs_preserves_sub_ps_pulse_and_counts_collapsed_sub_fs_pulse(tmp_path, monkeypatch):
+    """1fs timescale preserves sub-ps pulses; pulses collapsing within 1fs are counted."""
+    # 5,000,000 MHz (0.2 ps/cycle = 200 fs/cycle): 0 -> 1 -> 0 collapsed under 1ps, preserved under 1fs.
+    sim = _make_mixed_clock_sim(
+        monkeypatch, {"pru0": "5000000", "rtu0": "200", "pru1": "200", "rtu1": "200"}
+    )
+    mcp = PRUSimulatorMCP(config_path="nonexistent.cfg", simulator=sim)
+    assert mcp.pru_load("ldi r30, 1\nldi r30, 0\nhalt", core="pru0")["success"]
+    assert mcp.pru_load("halt", core="pru1")["success"]
+    out_path = tmp_path / "sub_ps_pulse.vcd"
+    res = mcp.pru_vcd_export_multicore(
+        path=str(out_path), lead="pru0", followers=["pru1"], pins="0"
+    )
+    assert res["complete"] is True
+    assert res["timescale"] == "1fs"
+    assert res["transition_count"] == 2
+    assert res["collapsed_transitions"] == 0
+    text = out_path.read_text(encoding="ascii")
+    assert "$timescale 1fs $end" in text
+    _, timestamps, history = _parse_vcd(text)
+    assert timestamps == [0, 200, 400]
+    assert history[("pru0", "gpo_0")] == [(0, "0"), (200, "1"), (400, "0")]
+
+    # 5,000,000,000 MHz (0.2 fs/cycle): 0 -> 1 -> 0 rounds both edges to 0 fs and must be counted.
+    sim2 = _make_mixed_clock_sim(
+        monkeypatch, {"pru0": "5000000000", "rtu0": "200", "pru1": "200", "rtu1": "200"}
+    )
+    mcp2 = PRUSimulatorMCP(config_path="nonexistent.cfg", simulator=sim2)
+    assert mcp2.pru_load("ldi r30, 1\nldi r30, 0\nhalt", core="pru0")["success"]
+    assert mcp2.pru_load("halt", core="pru1")["success"]
+    out_path2 = tmp_path / "collapsed_pulse.vcd"
+    res2 = mcp2.pru_vcd_export_multicore(
+        path=str(out_path2), lead="pru0", followers=["pru1"], pins="0"
+    )
+    assert res2["complete"] is True
+    assert res2["transition_count"] == 0
+    assert res2["collapsed_transitions"] == 2
+    _, timestamps2, history2 = _parse_vcd(out_path2.read_text(encoding="ascii"))
+    assert timestamps2 == [0]
+    assert history2[("pru0", "gpo_0")] == [(0, "0")]
+
+    # 10,000,000,000 MHz (0.1 fs/cycle): 0 -> 1 -> 0 -> 1 in 0 fs emits net 0 -> 1 and counts 2 collapsed.
+    sim3 = _make_mixed_clock_sim(
+        monkeypatch, {"pru0": "10000000000", "rtu0": "200", "pru1": "200", "rtu1": "200"}
+    )
+    mcp3 = PRUSimulatorMCP(config_path="nonexistent.cfg", simulator=sim3)
+    assert mcp3.pru_load("ldi r30, 1\nldi r30, 0\nldi r30, 1\nhalt", core="pru0")["success"]
+    assert mcp3.pru_load("halt", core="pru1")["success"]
+    out_path3 = tmp_path / "collapsed_net.vcd"
+    res3 = mcp3.pru_vcd_export_multicore(
+        path=str(out_path3), lead="pru0", followers=["pru1"], pins="0"
+    )
+    assert res3["complete"] is True
+    assert res3["transition_count"] == 1
+    assert res3["collapsed_transitions"] == 2
     _, timestamps3, history3 = _parse_vcd(out_path3.read_text(encoding="ascii"))
     assert timestamps3 == [0]
     assert history3[("pru0", "gpo_0")] == [(0, "0"), (0, "1")]
@@ -399,9 +463,60 @@ def test_multicore_vcd_resumed_after_prior_steps_subtracts_start_time(tmp_path):
     assert res["cores"]["pru0"]["end_cycle"] == 4
     assert res["cores"]["pru1"]["end_cycle"] == 4
     _, timestamps, history = _parse_vcd(out_path.read_text(encoding="ascii"))
-    assert timestamps == [0, 5000]
-    assert history[("pru0", "gpo_0")] == [(0, "0"), (5000, "1")]
-    assert history[("pru1", "gpo_1")] == [(0, "0"), (5000, "1")]
+    assert timestamps == [0, 5_000_000]
+    assert history[("pru0", "gpo_0")] == [(0, "0"), (5_000_000, "1")]
+    assert history[("pru1", "gpo_1")] == [(0, "0"), (5_000_000, "1")]
+
+
+def test_multicore_vcd_resumed_capture_stamps_pwm_with_shared_iep_clock(tmp_path):
+    """When one core is pre-stepped ahead, lagging core's PWM writes use shared IEP time."""
+    mcp = PRUSimulatorMCP(config_path="nonexistent.cfg")
+    # pru0 is stepped 4 cycles (20000000 fs) ahead before capture; on step 5 (25000000 fs)
+    # pru0 sets gpo_0 = 1 and shared IEP is at 25000000 fs.
+    assert mcp.pru_load("nop\nnop\nnop\nnop\nldi r30, 1\nhalt", core="pru0")["success"]
+    # Lagging pru1 sets gpo_0 = 1 at 5000000 fs and writes PWM0_0 at core time 15000000 fs,
+    # while the shared IEP clock is already at 25000000 fs.
+    assert mcp.pru_load(
+        "ldi r30, 1\nldi r1, 0x5\nsbco &r1, c5, 0x40, 4\nhalt", core="pru1"
+    )["success"]
+    mcp.pru_step(core="pru0", count=4)
+
+    out_path = tmp_path / "resumed_pwm.vcd"
+    res = mcp.pru_vcd_export_multicore(
+        path=str(out_path), lead="pru0", followers=["pru1"], pins="0", include_pwm=True
+    )
+    assert res["complete"] is True
+    assert res["collapsed_transitions"] == 0
+    _, timestamps, history = _parse_vcd(out_path.read_text(encoding="ascii"))
+    assert timestamps == [0, 5_000_000, 25_000_000]
+    assert history[("pru1", "gpo_0")] == [(0, "0"), (5_000_000, "1")]
+    assert history[("pru0", "gpo_0")] == [(0, "0"), (25_000_000, "1")]
+    assert history[("pwm", "pwm_0")] == [(0, "z"), (25_000_000, "0")]
+    assert history[("pwm", "pwm_1")] == [(0, "z"), (25_000_000, "0")]
+
+    # Simultaneous PWM writes by lead and lagging follower at the same shared IEP time
+    # must stay ordered at that shared IEP timestamp and count the overwritten pulse.
+    mcp2 = PRUSimulatorMCP(config_path="nonexistent.cfg")
+    assert mcp2.pru_load(
+        "nop\nnop\nldi r1, 0xA\nsbco &r1, c5, 0x40, 4\nhalt", core="pru0"
+    )["success"]
+    assert mcp2.pru_load(
+        "ldi r30, 1\nldi r1, 0x5\nsbco &r1, c5, 0x40, 4\nhalt", core="pru1"
+    )["success"]
+    mcp2.pru_step(core="pru0", count=3)  # pru0 at cycle 3 (15000000 fs)
+    out_path2 = tmp_path / "resumed_pwm_same_iep.vcd"
+    res2 = mcp2.pru_vcd_export_multicore(
+        path=str(out_path2), lead="pru0", followers=["pru1"], pins="0", include_pwm=True
+    )
+    assert res2["complete"] is True
+    # pru0 sbco completes at 25000000 fs (pwm_0: z -> 1), then pru1 sbco at core time
+    # 15000000 fs writes pwm_0=0 at shared IEP time 25000000 fs: net z -> 0, 2 pads each collapse 1.
+    assert res2["collapsed_transitions"] == 2
+    _, timestamps2, history2 = _parse_vcd(out_path2.read_text(encoding="ascii"))
+    assert timestamps2 == [0, 5_000_000, 25_000_000]
+    assert history2[("pru1", "gpo_0")] == [(0, "0"), (5_000_000, "1")]
+    assert history2[("pwm", "pwm_0")] == [(0, "z"), (25_000_000, "0")]
+    assert history2[("pwm", "pwm_1")] == [(0, "z"), (25_000_000, "0")]
 
 
 def test_multicore_vcd_pwm_edge_hand_computed_and_nonzero_initial_state(tmp_path):
@@ -439,9 +554,9 @@ def test_multicore_vcd_pwm_edge_hand_computed_and_nonzero_initial_state(tmp_path
     )
     assert res["complete"] is True
     _, timestamps, history = _parse_vcd(out_path.read_text(encoding="ascii"))
-    assert timestamps == [0, 15000, 65000]
-    assert history[("pwm", "pwm_0")] == [(0, "z"), (15000, "0"), (65000, "1")]
-    assert history[("pwm", "pwm_1")] == [(0, "z"), (15000, "0")]
+    assert timestamps == [0, 15_000_000, 65_000_000]
+    assert history[("pwm", "pwm_0")] == [(0, "z"), (15_000_000, "0"), (65_000_000, "1")]
+    assert history[("pwm", "pwm_1")] == [(0, "z"), (15_000_000, "0")]
     assert history[("pwm", "pwm_2")] == [(0, "z")]
 
 
@@ -460,10 +575,10 @@ def test_multicore_vcd_three_cores_and_four_cores_over_94_signals(tmp_path):
     assert list(res3["cores"]) == ["pru0", "rtu0", "pru1"]
 
     _, timestamps, history = _parse_vcd(three_path.read_text(encoding="ascii"))
-    assert timestamps == [0, 5000, 10000, 15000]
-    assert history[("pru0", "gpo_0")] == [(0, "0"), (5000, "1")]
-    assert history[("rtu0", "gpo_1")] == [(0, "0"), (10000, "1")]
-    assert history[("pru1", "gpo_2")] == [(0, "0"), (15000, "1")]
+    assert timestamps == [0, 5_000_000, 10_000_000, 15_000_000]
+    assert history[("pru0", "gpo_0")] == [(0, "0"), (5_000_000, "1")]
+    assert history[("rtu0", "gpo_1")] == [(0, "0"), (10_000_000, "1")]
+    assert history[("pru1", "gpo_2")] == [(0, "0"), (15_000_000, "1")]
 
     # Four cores * (20 gpo + 20 gpi) + 24 pwm = 184 signals (> 94 limit).
     mcp.sim.hard_reset()
@@ -501,8 +616,8 @@ def test_multicore_vcd_gpi_wire_and_pwm_and_icssm_rejection(tmp_path):
     )
     assert res["complete"] is True
     _, _, history = _parse_vcd(wire_path.read_text(encoding="ascii"))
-    assert history[("pru0", "gpo_0")] == [(0, "1"), (5000, "0")]
-    assert history[("pru1", "gpi_1")] == [(0, "1"), (5000, "0")]
+    assert history[("pru0", "gpo_0")] == [(0, "1"), (5_000_000, "0")]
+    assert history[("pru1", "gpi_1")] == [(0, "1"), (5_000_000, "0")]
 
     # ICSS-M target has no PWM module.
     am261x_cfg = tmp_path / "am261x.cfg"
@@ -536,7 +651,7 @@ def test_multicore_vcd_guard_ns_keeps_follower_behind_when_perif_enabled(tmp_pat
     assert res["cores"]["pru0"]["end_cycle"] == 6
     assert res["cores"]["pru1"]["end_cycle"] == 2
     _, _, history = _parse_vcd(out_path.read_text(encoding="ascii"))
-    assert history[("pru1", "gpo_0")] == [(0, "0"), (5000, "1"), (10000, "0")]
+    assert history[("pru1", "gpo_0")] == [(0, "0"), (5_000_000, "1"), (10_000_000, "0")]
 
 
 def test_multicore_vcd_reports_incomplete_and_halted_lead_and_breakpoints_and_faults(tmp_path, monkeypatch):
