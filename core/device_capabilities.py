@@ -15,6 +15,7 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
+    mdio: bool       # ICSS MII MDIO module at 0x32400; gates Simulator.mdio
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
@@ -30,13 +31,15 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
     0x70, 0x71, 0x72, 0x90, 0xA0, 0xA1, 0xA2, 0xF0,
 })
 # icssg_pwm=False on AM261x: SPRUJB6B 7.3.1.2 lists the integrated PWM module
-# as not supported.
-_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
-_ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False)
+# as not supported.  MDIO is present on both ICSSG (SPRUIM2J 6.4.12) and
+# ICSSM AM261x/AM263x (SPRUJB6B 7.3.11), and absent on AM62x.
+_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True, True)
+_ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False, True)
+_AM62X = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False, False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
-            # AM62x: copied from AM261x, not verified on hardware
-            "am62x": _ICSSM}
+            # AM62x: copied from AM261x, not verified on hardware; no MII/MDIO
+            "am62x": _AM62X}
 
 
 def get_device_capabilities(target: str = "am243x") -> DeviceCapabilities:
