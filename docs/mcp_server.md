@@ -77,7 +77,7 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 | `pru_i2c_attach` | `core='pru0'`, `enabled=True`, `address=35` | `{success, core, enabled, address}` | Attach or detach a TCA9538 I2C device model on SCL=bit0/SDA=bit1 of the specified core. |
 | `pru_io` | `core='pru0'` | `{gpo_pins, gpi_pins, gpo_drive_mask, pwm_pins}` | Return I/O pin state for the specified core. |
 | `pru_load` | `source`, `core='pru0'`, `include_paths=None` | `{success, errors, line_count}` | Parse and load assembly source into a PRU core. |
-| `pru_memory` | `addr`, `length` | `{hex_dump, ascii}` | Read length bytes from shared memory at addr. |
+| `pru_memory` | `addr`, `length` | `{hex_dump, ascii}` | Read length bytes from shared memory at byte address addr. |
 | `pru_peripherals` | `core='pru0'` | `{io_mode, mux_sel, sd, perif, i2c, iep, mac, crc, spad, ...}` | Return peripheral state for a core, as the dashboard shows it. |
 | `pru_registers` | `core='pru0'` | `{r0..r31: hex, carry: bool}` | Return all 32 general-purpose register values for the specified core. |
 | `pru_reset` | `core='pru0'` | `{ok}` | Reset the specified core to its initial state. |
@@ -92,17 +92,19 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 
 Integer and boolean parameters are strictly typed: a bool is not accepted as an integer, and a string is not accepted as a boolean.
 
-Required parameters have no default in the table. Addresses and breakpoint
-locations are instruction word addresses. Breakpoints are address-based;
-setting a breakpoint by source line is not implemented. `pru_disassemble`
-includes source lines for source loads (zero for ELF), which callers can use
-to choose an address. Reloading identical source preserves breakpoints;
-loading different source clears that core's breakpoints. A successful ELF
-load replaces the entire simulator session, including other cores and memory.
+Required parameters have no default in the table. Instruction locations
+(`pru_disassemble` and `pru_breakpoint*`) are instruction word addresses;
+`pru_memory`, `mem:ADDR!=V` conditions, and `pru_uart_inject` `dram0_offset`
+use byte addresses. Breakpoints are address-based; setting a breakpoint by
+source line is not implemented. `pru_disassemble` includes source lines for
+source loads (zero for ELF), which callers can use to choose an address.
+Reloading identical source preserves breakpoints; loading different source
+clears that core's breakpoints. A successful ELF load replaces the entire
+simulator session, including other cores and memory.
 
-`pru_run_until` accepts `halt`, `cycles>N`, `reg:rN==V`, `reg:rN!=V`,
-`mem:ADDR==V`, `mem:ADDR!=V`, and `pin:N==V` / `gpi:N==V` / `gpo:N==V`.
-Memory conditions compare 32-bit little-endian words; `pin` aliases GPI.
+`pru_run_until` accepts `halt`, `cycles>N`, `reg:rN==V`, `mem:ADDR!=V`, and
+`pin:N==V` / `gpi:N==V` / `gpo:N==V`. Memory conditions compare 32-bit
+little-endian words at byte address `ADDR`; `pin` aliases GPI.
 `max_cycles=0` disables the cycle budget; a positive budget is relative to
 the start of the call. Multicore run uses the same conditions, evaluated on
 `condition_core` (the lead if empty), with an instruction budget.

@@ -27,7 +27,7 @@ These are simulator-side capabilities, not features of the PRU hardware itself.
 - **UART decoder** — bit-bang UART decode in the IO panel (8N1, auto-detect bit period)
 - **Multi-core simulation & debug view** — PRU_ICSSG supports simultaneous simulation & debugging of up to 4 PRU cores (PRU0, RTU0, PRU1, RTU1), shown as PRU0 plus a selected partner; PRU-ICSS supports simultaneous simulation & debugging of both PRU cores
 - **Tiling window manager** — drag, split, collapse/expand, and persist panel layouts
-- **MCP server** — AI assistant integration via Model Context Protocol
+- **MCP server** — AI assistant integration via Model Context Protocol: `pru_load`, `pru_elf_load`, `pru_step`, `pru_step_multicore`, `pru_run_until`, `pru_run_until_multicore`, `pru_reset`, `pru_status`, `pru_registers`, `pru_memory`, `pru_io`, `pru_set_input`, `pru_gpio_drive_mask`, `pru_disassemble`, `pru_breakpoint`, `pru_breakpoint_list`, `pru_breakpoint_remove`, `pru_breakpoint_clear`, `pru_config`, `pru_peripherals`, `pru_vcd_export`, `pru_uart_inject`, `pru_i2c_attach`, `pru_device_discover`, `pru_device_attach`, `pru_device_detach`, `pru_device_state`, `pru_device_events`, `pru_device_faults` ([MCP server guide](docs/mcp_server.md))
 
 
 ### PRU features

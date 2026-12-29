@@ -265,3 +265,28 @@ def test_multicore_resumes_catchup_after_the_lead_finishes(finish):
     assert result["success"] is True
     assert result["lead"]["cycles"] == result["follow"]["cycles"] == 20002
     assert mcp.sim.registers("pru1")[1] == 10001
+
+
+@pytest.mark.parametrize("condition", ["reg:r0!=0", "mem:0==0"])
+def test_run_until_rejects_unsupported_condition_operators(condition):
+    mcp = fresh_mcp()
+    assert mcp.pru_load("ldi r0, 1\nhalt")["success"]
+    with pytest.raises(ValueError):
+        mcp.pru_run_until(condition=condition, max_steps=1)
+    assert mcp.pru_load("halt", core="pru1")["success"]
+    with pytest.raises(ValueError):
+        mcp.pru_run_until_multicore(condition=condition, max_steps=1)
+
+
+def test_memory_reader_and_condition_use_byte_addresses_while_disasm_uses_word_addresses():
+    mcp = fresh_mcp()
+    assert mcp.pru_load("nop\nhalt")["success"]
+    mcp.sim.memory.write(4, (0x11223344).to_bytes(4, "little"))
+
+    assert mcp.pru_memory(addr=4, length=4)["hex_dump"] == "44332211"
+    assert not mcp.pru_run_until(condition="mem:4!=0x11223344", max_steps=0)["condition_met"]
+    assert mcp.pru_run_until(condition="mem:4!=0", max_steps=0)["condition_met"]
+
+    disasm = mcp.pru_disassemble(address=1, before=0, after=0)
+    assert [entry["address"] for entry in disasm["instructions"]] == [1]
+    assert disasm["instructions"][0]["opcode"] == "HALT"

@@ -5,7 +5,10 @@ Run Python from the repository root after installing `requirements.txt`.
 to select another supplied target. Loading source returns a list of errors;
 always check it before stepping. PCs are instruction word addresses, and
 `step` counts instructions, not cycles. Memory and peripheral waits can add
-cycles. No wall-clock sleep is needed: time advances only when cores execute.
+cycles, and on a halted or finished RTU core with a busy XFR2TR task ring,
+`step` advances one simulated cycle (and shared IEP time) without retiring an
+instruction until the ring drains. No wall-clock sleep is needed: time
+advances only through `step` or `step_paced` calls.
 Every Python block below is an independent example executed by
 `tests/test_documentation.py`.
 
