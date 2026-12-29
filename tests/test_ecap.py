@@ -649,3 +649,17 @@ def test_apwm_large_jump_zero_period_and_100_percent():
     wr(e, 0x2c, 0x40)
     advance(e, 25)
     assert seen == [4, 4, 4, 4, 4]
+
+
+def test_new_period_after_zero_period_jump_starts_one_clock_later():
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 0)
+    wr(e, 12, 0)
+    advance(e, 1000)
+    wr(e, 8, 3)
+    # The clock after the last period match still reloads 0, the next one counts.
+    advance(e, 1)
+    assert e.count == 0
+    advance(e, 1)
+    assert e.count == 1
