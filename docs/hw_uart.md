@@ -20,10 +20,6 @@ where the TRM is silent or contradictory, and what is intentionally left out.
     `0x00028000` local address (Table 7-38), `c7` constant entry (Table 7-40),
     192 MHz `PRU_ICSS_UART_CLK` (Table 7-58), interrupts (Table 7-73), and
     character timeout bit counts (Table 7-75).
-* TI MCU+ SDK header `cslr_icss_m.h` (`CSL_ICSS_M_PR1_ICSS_UART_SLV_*`):
-  * Confirms ICSSM UART base `0x00028000`, register offsets `0x00`–`0x34`,
-    field masks/shifts, `PID` (`REVID1`) reset `0x44141102`, and register reset
-    values (`INT_FIFO = 0x01`, `LSR1 = 0x60`, `PWR = 0x02`, others `0x00`).
 
 ## Availability
 
@@ -32,12 +28,12 @@ by `DeviceCapabilities.uart`. Per-target confirmation:
 
 * **AM243x, AM64x (ICSSG):** confirmed from SPRUIM2J.
 * **AM261x (ICSSM):** functional behaviour, `0x28000` (`c7`), and `192 MHz`
-  clock confirmed from SPRUJB6B (Table 7-38, Table 7-40, Table 7-58); offsets,
-  fields, `PID` (`REVID1`) reset `0x44141102`, and reset values confirmed from
-  TI MCU+ SDK header `cslr_icss_m.h` (`UART_SLV`). Offset `0x2C` (`REVID2` in
-  SPRUIM2J, reset `0`) is reserved (`Resv_48[4]`) in `cslr_icss_m.h` and reads `0`.
-* **AM263x (ICSSM):** inferred from AM261x (`SPRUJB6B` + `cslr_icss_m.h`) via
-  ICSSM equivalence (`core/device_capabilities.py`); no AM263x TRM was reviewed.
+  clock confirmed from SPRUJB6B (Table 7-38, Table 7-40, Table 7-58); register
+  layout and reset values follow the shared TL16C550-compatible ICSS UART
+  register set in SPRUIM2J (§§14.3.6.1.9–24). Offset `0x2C` (`REVID2` in
+  SPRUIM2J, reset `0`) reads `0`.
+* **AM263x (ICSSM):** inferred from AM261x (`SPRUJB6B`) via ICSSM equivalence
+  (`core/device_capabilities.py`); no AM263x TRM was reviewed.
 * **AM62x:** assumed equal to AM261x (`core/device_capabilities.py`), not
   verified on hardware or AM62x TRM.
 
@@ -73,10 +69,15 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
   * `THRE` and `TEMT`: reflect empty THR/TX FIFO and empty THR/TX FIFO + TSR.
 * **Interrupts (`IER`, `IIR`, hook):**
   * Priority order: `RLSINT` (`INTID=3`) > `RDAINT` (`INTID=2`) / `RTOINT`
-    (`INTID=6`, 4 character times per Table 6-122) > `THREINT` (`INTID=1`).
+    (`INTID=6`, 4 character times per Table 6-122) > `THREINT` (`INTID=1`) >
+    Modem Status (`INTID=0`, `IPEND=0`, cleared by reading `MSR`; `DCTS` is
+    suppressed when `MCR.AFE=1` per Table 14-10874).
   * `IIR.IPEND` is `0` when an enabled interrupt is pending and `1` otherwise.
   * Reading `IIR` clears a pending `THREINT` when `THREINT` is reported, leaving
-    `LSR.THRE` intact.
+    `LSR.THRE` intact; reading `MSR` clears `MSR[3:0]` and any modem status
+    interrupt.
+  * Read side effects (`RBR` pop, `IIR` `THREINT` clear, `LSR.OE` clear, `MSR`
+    delta clear) occur only when byte lane 0 is included in the access.
   * **INTC routing is not connected yet.** `IcssUart0` exposes `IIR`/`IER`,
     `uart.irq_pending`, and the `uart.on_interrupt(pending, intid)` callback hook.
 * **Resets (`PWREMU_MGMT`):** `UTRST = 0` resets and disables the transmitter
@@ -117,16 +118,23 @@ divisor, line format, and `PWREMU_MGMT.URRST = 1`:
 ## Assumptions and Deliberately Unmodelled Features
 
 * **`REVID1` reset value:** SPRUIM2J §14.3.6.1.19 header gives `44141102h` while
-  Figure 14-3602 / Table 14-10886 show `11020002h`. TI MCU+ SDK header
-  `cslr_icss_m.h` (`PID_RESETVAL`) also gives `44141102h`. The model returns
+  Figure 14-3602 / Table 14-10886 show `11020002h`. The model returns
   `0x44141102`.
-* **ICSSM `THR`/`FCR` bit positions:** TI MCU+ SDK header `cslr_icss_m.h` (and
-  SPRUJB6B §7.3.8.2.3.1) list `RBR_TBR_TBR_DATA` at `[17:8]` and
-  `INT_FIFO_FCR_*` at `[15:8]` because TI's header merges read-only (`RBR`/`IIR`)
-  and write-only (`THR`/`FCR`) aliases at offsets `0x00` and `0x08` into one
-  struct field list. SPRUJB6B §§7.3.8.3.4–7.3.8.3.6.1.2 also state `THR` sits
-  in `UART_RBR_TBR[7-0]`, so writes to `0x00` and `0x08` use bits `[7:0]`,
-  matching SPRUIM2J.
+* **Modem status interrupt (`IER.EDSSI`, `MSR`):** SPRUIM2J §6.4.8.3.4 (Table
+  6-120, Figure 6-67, Table 6-121), §14.3.6.1.11 (Table 14-10862 marking
+  `INTID=0h` Reserved), and SPRUJB6B §7.3.8.3.4 omit priority-4 modem status
+  from the ICSS interrupt summary tables, whereas SPRUIM2J §14.3.6.1.10
+  (`IER.EDSSI`), §14.3.6.1.15 (`MSR` `DCD`/`TERI`/`DDSR`/`DCTS` and `AFE`
+  gating), §6.4.8.3.7.2.2, and §6.4.8.3.7.3 (and SPRUJB6B §7.3.8.3.6.3)
+  explicitly specify modem status interrupts and loopback testing. Following the
+  TL16C550 / public SoC UART table (SPRUIM2J §12.1.5.4.5.1, SPRUJB6B
+  §13.1.4.4.5.1), enabled `MSR[3:0]` deltas raise the lowest-priority interrupt
+  (`INTID=0`, `IPEND=0`) and clear on reading `MSR`.
+* **ICSSM `THR`/`FCR` bit positions:** SPRUJB6B §7.3.8.2.3.1 lists
+  `UART_RBR_TBR[17-8] TBR_DATA`, whereas SPRUJB6B §7.3.8.3.6.1.2 states `THR`
+  is mapped in `UART_RBR_TBR[7-0]`, matching SPRUIM2J §§14.3.6.1.22–23 where
+  `THR` (`0x00`) and `FCR` (`0x08`) occupy bits `[7:0]`. Writes to `0x00` and
+  `0x08` use bits `[7:0]`.
 * **`FCR.FIFOEN` gating:** `RXFITL`, `RXCLR`, `TXCLR`, and `DMAMODE1` apply when
   `FIFOEN = 1` in the same write or already set; writing `FIFOEN = 0` disables
   FIFO mode and clears both FIFOs.

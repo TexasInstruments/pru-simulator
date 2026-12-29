@@ -2,14 +2,13 @@
 
 Models the 16550-compatible UART0 integrated in PRU_ICSSG (AM243x/AM64x,
 SPRUIM2J section 6.4.8 and sections 14.3.6.1.9-24) and PRU-ICSS (AM261x/AM263x,
-SPRUJB6B section 7.3.8 and TI MCU+ SDK header cslr_icss_m.h UART_SLV; AM62x is
-assumed equal to AM261x and not verified on hardware).
+SPRUJB6B section 7.3.8; AM62x is assumed equal to AM261x and not verified on
+hardware).
 
 Both subsystems share the 64-byte register window at PRU-local 0x00028000
-(constant c7) and the default 192 MHz functional clock. In cslr_icss_m.h,
-0x2C is reserved (reads 0 here, matching REVID2=0 in SPRUIM2J), and the merged
-RBR_TBR[17:8] TBR_DATA / INT_FIFO[15:8] FCR bitfields are XML-overlay artifacts;
-hardware writes to THR (0x00) and FCR (0x08) use bits [7:0].
+(constant c7) and the default 192 MHz functional clock. Offset 0x2C (REVID2=0
+in SPRUIM2J) reads 0, and hardware writes to THR (0x00) and FCR (0x08) use
+bits [7:0] (SPRUIM2J §§14.3.6.1.22-23; SPRUJB6B §7.3.8.3.6.1.2).
 
 Deliberately not modelled (documented in docs/hw_uart.md):
   * Bit-level UART0_TXD/RXD waveform pins (bytes are transferred as timed frames).
@@ -58,8 +57,9 @@ _IER_ELSI = 1 << 2
 _IER_EDSSI = 1 << 3
 _IER_MASK = 0x0F
 
-# IIR INTID encodings (Table 6-121, Table 14-10862)
+# IIR INTID encodings (Table 6-121, Table 14-10862, and Table 14-10874)
 _INTID_NONE = 0
+_INTID_MODEM = 0
 _INTID_THRE = 1
 _INTID_RDA = 2
 _INTID_RLS = 3
@@ -111,6 +111,14 @@ _PWR_WRITABLE = (1 << 15) | _PWR_UTRST | _PWR_URRST | _PWR_FREE
 _MDR_OSM_SEL = 1 << 0
 
 _FIFO_DEPTH = 16
+
+# Registers whose byte-lane-0 reads have hardware side effects (all have bits [31:8] = 0).
+_SIDE_EFFECT_READ_REGS = frozenset({
+    REG_RBR_THR_DLL,
+    REG_IIR_FCR,
+    REG_LSR,
+    REG_MSR,
+})
 
 
 @dataclass(frozen=True)
@@ -385,28 +393,32 @@ class IcssUart0:
             return True
         return len(self._rx_fifo) >= _RX_TRIGGERS[self.rx_trigger_code]
 
-    def _active_intid(self) -> int:
+    def _active_irq(self) -> tuple[bool, int]:
         head_err = bool(self._rx_fifo and self._rx_fifo[0].has_error())
         if (self.ier & _IER_ELSI) and (self._lsr_oe or head_err):
-            return _INTID_RLS
+            return (True, _INTID_RLS)
         if self.ier & _IER_ERBI:
             if self._rda_active():
-                return _INTID_RDA
+                return (True, _INTID_RDA)
             if self.fifo_en and self._rto_pending and self._rx_fifo:
-                return _INTID_RTO
+                return (True, _INTID_RTO)
         if (self.ier & _IER_ETBEI) and self._thre_int_pending and not self._tx_fifo:
-            return _INTID_THRE
-        return _INTID_NONE
+            return (True, _INTID_THRE)
+        if self.ier & _IER_EDSSI:
+            # Table 14-10874: DCTS generates an interrupt only when autoflow is disabled.
+            modem_mask = 0x0E if (self.mcr & _MCR_AFE) else 0x0F
+            if self._msr_deltas & modem_mask:
+                return (True, _INTID_MODEM)
+        return (False, _INTID_NONE)
 
     @property
     def irq_pending(self) -> bool:
         """True when an enabled UART0 interrupt is currently active."""
         self.sync()
-        return self._active_intid() != _INTID_NONE
+        return self._active_irq()[0]
 
     def _notify_irq_if_changed(self) -> None:
-        intid = self._active_intid()
-        state = (intid != _INTID_NONE, intid)
+        state = self._active_irq()
         if state != self._last_irq_state:
             self._last_irq_state = state
             if self.on_interrupt is not None:
@@ -526,10 +538,10 @@ class IcssUart0:
             return self.dlh if dlab else self.ier
 
         if offset == REG_IIR_FCR:
-            intid = self._active_intid()
-            ipend = 0 if intid != _INTID_NONE else 1
+            pending, intid = self._active_irq()
+            ipend = 0 if pending else 1
             fifoen_bits = 0xC0 if self.fifo_en else 0x00
-            if intid == _INTID_THRE:
+            if pending and intid == _INTID_THRE:
                 self._thre_int_pending = False
                 self._notify_irq_if_changed()
             return fifoen_bits | (intid << 1) | ipend
@@ -549,8 +561,11 @@ class IcssUart0:
 
         if offset == REG_MSR:
             self._update_msr_inputs()
-            val = (self._msr_prev_inputs << 4) | self._msr_deltas
-            self._msr_deltas = 0
+            deltas = self._msr_deltas
+            val = (self._msr_prev_inputs << 4) | deltas
+            if deltas:
+                self._msr_deltas = 0
+                self._notify_irq_if_changed()
             return val
 
         if offset == REG_SCR:
@@ -687,7 +702,12 @@ class IcssUart0:
             byte_off = offset + i
             w = byte_off & ~3
             if w not in words:
-                words[w] = self.read32(w)
+                # Read side effects (RBR pop, IIR THRE clear, LSR OE clear, MSR
+                # delta clear) occur only when byte lane 0 is part of the access.
+                if w < offset and w in _SIDE_EFFECT_READ_REGS:
+                    words[w] = 0
+                else:
+                    words[w] = self.read32(w)
             out.append((words[w] >> ((byte_off & 3) * 8)) & 0xFF)
         return bytes(out)
 

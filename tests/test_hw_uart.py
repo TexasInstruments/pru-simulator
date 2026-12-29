@@ -899,3 +899,114 @@ def test_lagging_pru1_uses_shared_iep_time(nominal_config):
     assert tx[0]["start_ns"] == Fraction(20015)
 
 
+def test_modem_status_interrupt_priority_loopback_afe_and_msr_clear():
+    uart, now = _make_uart(192.0)
+    events: list[tuple[bool, int]] = []
+    uart.on_interrupt = lambda pending, intid: events.append((pending, intid))
+
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x01)
+    # Enable EDSSI (bit 3) and ETBEI (bit 1) to check priority vs THREINT
+    uart.write32(IER, 0x0A)
+    uart.write32(MCR, 0x1F)  # LOOP + OUT2 + OUT1 + RTS + DTR -> deltas 0x0B
+
+    # THREINT (INTID=1, priority 3) takes precedence over modem status (INTID=0, priority 4)
+    assert uart.irq_pending is True
+    assert uart.read32(IIR) == 0xC2  # reading IIR clears THREINT
+
+    # Now modem status interrupt (INTID=0, IPEND=0 -> 0xC0) is active; IIR read does not clear it
+    assert uart.irq_pending is True
+    assert uart.read32(IIR) == 0xC0
+    assert uart.read32(IIR) == 0xC0
+    assert events[-1] == (True, 0)
+
+    # Reading MSR clears deltas and deasserts the interrupt
+    msr = uart.read32(MSR)
+    assert msr == 0xFB
+    assert uart.irq_pending is False
+    assert uart.read32(IIR) == 0xC1
+    assert events[-1] == (False, 0)
+
+    # With autoflow enabled (MCR.AFE=1), DCTS alone does not raise modem interrupt
+    uart.write32(MCR, 0x3F)  # enable AFE (bit 5), inputs unchanged
+    uart.write32(MCR, 0x3D)  # toggle RTS (CTS) only -> DCTS set
+    assert uart.irq_pending is False
+    assert uart.read32(IIR) == 0xC1
+    assert (uart.read32(MSR) & 0x0F) == 0x01
+
+    # Disabling AFE or changing another modem input raises it again
+    uart.write32(MCR, 0x3C)  # toggle DTR -> DDSR set -> interrupt
+    assert uart.irq_pending is True
+    assert uart.read32(IIR) == 0xC0
+    uart.write32(IER, 0x00)  # disabling EDSSI masks it immediately
+    assert uart.irq_pending is False
+    assert uart.read32(IIR) == 0xC1
+    assert events[-1] == (False, 0)
+
+
+def test_upper_byte_reads_do_not_trigger_side_effects(nominal_config):
+    uart, now = _make_uart(192.0)
+    _init_uart(uart, divisor=1, lcr=LCR_WLS_8, fcr=0x01)
+    frame_ns = Fraction(10 * 16 * 1_000_000_000, 192_000_000)
+
+    # 1. Upper-byte reads of RBR (0x01..0x03) and multi-byte read spanning into IER
+    #    must not pop the queued character.
+    uart.write32(IER, 0x05)
+    uart.inject_rx(b"AB")
+    now[0] += 2 * frame_ns
+    assert uart.read(RBR + 1, 1) == b"\x00"
+    assert uart.read(RBR + 1, 3) == b"\x00\x00\x00"
+    assert uart.read(RBR + 1, 4) == b"\x00\x00\x00\x05"
+    assert uart.read(RBR, 1) == b"A"
+    assert uart.read(RBR, 1) == b"B"
+
+    # 2. Upper-byte read of LSR (0x15) must not clear LSR.OE
+    uart.inject_rx(bytes(17))
+    now[0] += 17 * frame_ns
+    assert uart.read(LSR + 1, 1) == b"\x00"
+    assert (uart.read32(LSR) & LSR_OE) == LSR_OE
+
+    # 3. Upper-byte read of IIR (0x09) must not clear THREINT
+    uart.write32(FCR, 0x03)  # RXCLR
+    uart.write32(IER, 0x02)  # ETBEI
+    assert uart.read(IIR + 1, 1) == b"\x00"
+    assert uart.read32(IIR) == 0xC2
+
+    # 4. Upper-byte read of MSR (0x19) must not clear MSR deltas or modem IRQ
+    uart.write32(IER, 0x08)  # EDSSI
+    uart.write32(MCR, 0x1F)
+    assert uart.read(MSR + 1, 1) == b"\x00"
+    assert uart.irq_pending is True
+    assert (uart.read32(MSR) & 0x0F) == 0x0B
+
+    # 5. PRU assembly lbco at RBR+1 preserves RBR[0] for subsequent RBR read
+    sim = Simulator(nominal_config)
+    src = """
+        ldi r0, 1
+        sbco &r0, c7, 0x20, 4
+        ldi r0, 0x03
+        sbco &r0, c7, 0x0C, 4
+        ldi r0, 0x01
+        sbco &r0, c7, 0x08, 4
+        ldi32 r0, 0x6001
+        sbco &r0, c7, 0x30, 4
+        ldi r10, 1
+    wait_rx:
+        lbco &r2, c7, 0x14, 4
+        qbbc wait_rx, r2, 0
+        lbco &r4, c7, 0x01, 1
+        lbco &r5, c7, 0x00, 1
+        halt
+    """
+    assert sim.load("pru0", src) == []
+    for _ in range(100):
+        sim.step("pru0")
+        if sim.registers("pru0")[10] == 1:
+            break
+    sim.hw_uart_inject_rx(b"Z")
+    sim.cores["pru0"].run(max_steps=5000)
+    assert sim.cores["pru0"].halted
+    regs = sim.registers("pru0")
+    assert (regs[4] & 0xFF) == 0x00
+    assert (regs[5] & 0xFF) == ord("Z")
+
+
