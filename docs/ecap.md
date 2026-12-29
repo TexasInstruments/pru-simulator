@@ -13,11 +13,10 @@ state's `io.ecap_output` exposes the same level. APWM does not change R31.
 
 Offsets, fields, access and resets follow SPRUIM2J section 14.3.6.1.6,
 Tables 14-10436 through 14-10469 (the register descriptions also cross-reference
-older table numbers 14-6985 through 14-7005). For ICSSM (AM261x), TI MCU+ SDK
-header `cslr_icss_m.h` (`ECAP_SLV`) confirms the `0x30000` base address, the
-same register offsets, bitfield positions, and reset values (`0x00060000` for
-ECCTL2_ECCTL1, `0x44d22100` for PID, and zero for the rest). All values are
-little-endian; byte and halfword writes affect only their addressed lanes.
+older table numbers 14-6985 through 14-7005). For ICSSM (AM261x), SPRUJB6B
+places eCAP at local `0x30000` and describes the same module in section 7.3.9.
+All values are little-endian; byte and halfword writes affect only their
+addressed lanes.
 
 | Offset | Register | Reset / implemented fields | Source |
 |---|---|---|---|
@@ -123,14 +122,12 @@ and the optional GPI tie; restoring generates no interrupt hook calls.
 ## Assumptions and limits
 
 SPRUJB6B 7.3.9.2.2.1..7 and 7.3.9.2.3 describe the same capture/APWM
-operations as ICSSG, and its local memory map puts eCAP at `0x30000`.
-TI MCU+ SDK header `cslr_icss_m.h` (`ECAP_SLV`) confirms the ICSSM `0x30000`
-base address, all register offsets (`0x00`..`0x5c`), bitfield positions and
-reset values (`0x00060000` for ECCTL2_ECCTL1, `0x44d22100` for PID, and zero
-for the rest), matching ICSSG. AM263x and AM62x inherit the existing ICSSM
-capability profile; their eCAP clock/reset values have not been independently
-verified. Clock defaults are operating configuration assumptions, not
-reset-programming of SoC PLLs.
+operations as ICSSG, and its local memory map puts eCAP at `0x30000`. It does
+not provide a complete ICSS eCAP register/reset table in the supplied edition;
+the model assumes ICSSG offsets, reset values and REVID for ICSSM. AM263x and
+AM62x inherit the existing ICSSM capability profile; their eCAP clock/reset
+values have not been independently verified. Clock defaults are operating
+configuration assumptions, not reset-programming of SoC PLLs.
 
 Where wording differs, the implementation uses these explicit readings:
 

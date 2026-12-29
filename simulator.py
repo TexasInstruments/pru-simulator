@@ -95,7 +95,7 @@ class GpcfgRegion(MemoryRegion):
 
 
 class EcapRegisterRegion(MemoryRegion):
-    """SPRUIM2J Table 6-63; SPRUJB6B local map and cslr_icss_m.h: eCAP at 0x30000."""
+    """SPRUIM2J Table 6-63; SPRUJB6B local memory map: eCAP at 0x30000."""
 
     def __init__(self, ecap, sync=None):
         super().__init__("ICSS_ECAP", 0x30000, ECAP_SIZE, 2, 1, 0)

@@ -2,9 +2,8 @@
 
 SPRUIM2J 14.3.6.1.6, Tables 14-10436..10469 specify offsets, resets and
 fields; 12.4.2.4 specifies operation. SPRUJB6B 7.3.9 describes the ICSSM
-counterpart, and TI MCU+ SDK header cslr_icss_m.h (ECAP_SLV) confirms its
-offsets, fields and reset values. See docs/ecap.md for integration and
-explicit assumptions.
+counterpart at local 0x30000. See docs/ecap.md for integration and explicit
+assumptions.
 """
 from __future__ import annotations
 
@@ -189,23 +188,44 @@ class Ecap:
     def _advance_apwm(self, elapsed):
         # 12.4.2.4.1.1.7 and .1.2: transfer shadows on period equality.
         # The equality count occupies one clock before reset, giving PRD+1.
-        # Jump between compare/period/overflow events rather than ticking clocks.
+        # Skip repeated whole periods arithmetically, then jump between events.
         while elapsed:
-            if self.pending_reset or self.count == self.cap[0]:
+            prd, cmp = self.cap[0], self.cap[1]
+            if self.count == 0 and self.cap[:2] == self.cap[2:] and (
+                self.pending_reset and prd == 0 or not self.pending_reset
+            ):
+                period = prd + 1
+                if elapsed >= period:
+                    period_flags = (
+                        (1 << 6)
+                        | ((1 << 7) if cmp <= prd else 0)
+                        | ((1 << 5) if prd == MASK32 else 0)
+                    )
+                    if (
+                        self.on_interrupt is None
+                        or (self.flags & 1)
+                        or not (self.enable & period_flags)
+                    ):
+                        elapsed %= period
+                        if prd == 0:
+                            self.pending_reset = True
+                        self._flag(period_flags)
+                        continue
+            if self.pending_reset or self.count == prd:
                 self.pending_reset = False
                 if self.count == MASK32:
                     self._flag(1 << 5)
                 self.count = 0
                 elapsed -= 1
-                if self.cap[1] == 0:
+                if cmp == 0:
                     self._flag(1 << 7)
-                if self.cap[0] == 0:
+                if prd == 0:
                     self._flag(1 << 6)
                     self.cap[:2] = self.cap[2:]
                     self.pending_reset = True
                 continue
             distance = MASK32 + 1 - self.count
-            for compare in self.cap[:2]:
+            for compare in (prd, cmp):
                 if compare > self.count:
                     distance = min(distance, compare - self.count)
             step = min(elapsed, distance)
@@ -214,9 +234,9 @@ class Ecap:
             elapsed -= step
             if total > MASK32:
                 self._flag(1 << 5)
-            if self.count == self.cap[1]:
+            if self.count == cmp:
                 self._flag(1 << 7)
-            if self.count == self.cap[0]:
+            if self.count == prd:
                 self._flag(1 << 6)
                 self.cap[:2] = self.cap[2:]
                 self.pending_reset = True

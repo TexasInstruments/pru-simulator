@@ -569,3 +569,83 @@ def test_lazy_sync_catches_up_on_register_and_hook_boundaries(tmp_path):
     assert sim.load("pru0", "nop\nnop\nnop\nnop\nhalt\n") == []
     sim.cores["pru0"].run(max_steps=10)
     assert apwm_pulses == [2]
+
+
+@pytest.mark.parametrize("prd,cmp,shd_prd,shd_cmp,start_cnt", [
+    (0, 0, 0, 0, 0),
+    (0, 1, 0, 1, 0),
+    (0, 0, 4, 2, 0),
+    (4, 2, 0, 0, 0),
+    (5, 0, 5, 0, 0),
+    (5, 3, 5, 3, 0),
+    (5, 5, 5, 5, 0),
+    (5, 6, 5, 6, 0),
+    (5, 20, 5, 20, 3),
+    (7, 3, 3, 5, 9),
+])
+@pytest.mark.parametrize("elapsed", [1, 2, 7, 25])
+def test_apwm_jump_matches_single_cycle_stepping(prd, cmp, shd_prd, shd_cmp, start_cnt, elapsed):
+    a, b = Ecap(), Ecap()
+    pulses_a, pulses_b = [], []
+    a.on_interrupt = lambda: pulses_a.append((a.count, a.flags))
+    b.on_interrupt = lambda: pulses_b.append((b.count, b.flags))
+    for e in (a, b):
+        wr(e, 0x28, (1 << 25) | (1 << 20))
+        wr(e, 8, prd)
+        wr(e, 12, cmp)
+        wr(e, 16, shd_prd)
+        wr(e, 20, shd_cmp)
+        wr(e, 0, start_cnt)
+        wr(e, 0x2c, 0xe0)
+    advance(a, elapsed)
+    for _ in range(elapsed):
+        advance(b, 1)
+    assert a.snapshot() == b.snapshot()
+    assert a.output == b.output
+    assert pulses_a == pulses_b
+
+
+def test_apwm_large_jump_zero_period_and_100_percent():
+    for prd, cmp, exp_flags, exp_out in [
+        (0, 0, 0xc0, 0),
+        (0, 1, 0x40, 1),
+        (9, 4, 0xc0, 1),
+        (9, 10, 0x40, 1),
+    ]:
+        e = Ecap()
+        pulses = []
+        e.on_interrupt = lambda p=pulses, dev=e: p.append((dev.count, dev.flags))
+        wr(e, 0x28, (1 << 25) | (1 << 20))
+        wr(e, 8, prd)
+        wr(e, 12, cmp)
+        wr(e, 0x2c, 0xc0)
+        advance(e, 100_000_000)
+        assert e.count == 0
+        assert e.flags == exp_flags | 1
+        assert e.output == exp_out
+        assert len(pulses) == 1
+
+    # Max 32-bit period across more than 2**32 clocks.
+    e = Ecap()
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 0xffffffff)
+    wr(e, 12, 0xffffffff)
+    advance(e, 0x100000003)
+    assert e.count == 3
+    assert e.flags == 0xe0
+
+    # Hook that clears INT each period still receives one callback per period.
+    e = Ecap()
+    seen = []
+
+    def ack():
+        seen.append(e.count)
+        wr(e, 0x30, 0xff)
+
+    e.on_interrupt = ack
+    wr(e, 0x28, (1 << 25) | (1 << 20))
+    wr(e, 8, 4)
+    wr(e, 12, 2)
+    wr(e, 0x2c, 0x40)
+    advance(e, 25)
+    assert seen == [4, 4, 4, 4, 4]
