@@ -1,0 +1,100 @@
+# ICSS MII MDIO Module
+
+Models the PRU-ICSSG / PRU-ICSSM MII Management Interface (`MII_MDIO_V1P7`) at
+PRU-local address `0x00032400` (constant table entry `C21`) and an attachable
+IEEE 802.3 PHY model (`perif/mdio.py`).
+
+## Sources
+
+* AM64x / AM243x TRM (SPRUIM2J):
+  * Section 6.4.12 "PRU_ICSSG MII MDIO Module" (Clause 22 / Clause 45 frames,
+    polling, user access arbitration, normal and state-change interrupts, manual
+    mode, host software interface).
+  * Section 14.3.6.1.26 "PRU_MDIO_MDIO Registers" (Tables 14-11229..14-11290),
+    Table 6-65 (Constant Table `C21 = 0x00032400`).
+* AM261x TRM (SPRUJB6B):
+  * Section 7.3.11 "PRU-ICSS MII MDIO Module" and Table 7-109 (identical
+    register map at `0x00032400`), Table 7-40 (Constant Table `C21 = 0x00032400`).
+
+## Target Availability
+
+Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
+
+* **AM243x, AM64x (ICSSG)**: enabled (`0x00032400`..`0x000324FF`, `C21 = 0x00032400`).
+* **AM261x, AM263x (ICSSM)**: enabled (`0x00032400`..`0x000324FF`, `C21 = 0x00032400`).
+* **AM62x**: disabled (`mdio = False`; no MII/MDIO peripheral).
+
+## Register Map (`0x00032400` + offset)
+
+| Offset | Register | Reset | Notes |
+|---|---|---|---|
+| `0x00` | `MDIO_VERSION_REG` | `0x00070107` | Read-only (`MODID=7`, `REVMAJ=1`, `REVMINOR=7`) |
+| `0x04` | `MDIO_CONTROL_REG` | `0x810000FF` | `IDLE` [31] RO, `ENABLE` [30], `HIGHEST_USER_CHANNEL` [28:24]=1 RO, `PREAMBLE` [20], `FAULT` [19] R/W1C, `FAULT_DETECT_ENABLE` [18], `INT_TEST_ENABLE` [17], `CLKDIV` [15:0] |
+| `0x08` | `MDIO_ALIVE_REG` | `0x00000000` | R/W1C; bit *p* updated on poll or user read of PHY *p* |
+| `0x0C` | `MDIO_LINK_REG` | `0x00000000` | Read-only; updated on BMSR read or `MLINK` pin when `LINKSEL=1` |
+| `0x10` | `MDIO_LINK_INT_RAW_REG` | `0x00000000` | Bits `[1:0]` R/W1C (W1S when `INT_TEST_ENABLE=1`) |
+| `0x14` | `MDIO_LINK_INT_MASKED_REG` | `0x00000000` | Bits `[1:0]` R/W1C; drives `MDIO_LINKINT[1:0]` |
+| `0x18` | `MDIO_LINK_INT_MASK_SET_REG` | `0x00000000` | Bit `0` R/W1S (State Change Mode mask) |
+| `0x1C` | `MDIO_LINK_INT_MASK_CLEAR_REG` | `0x00000000` | Bit `0` R/W1C |
+| `0x20` | `MDIO_USER_INT_RAW_REG` | `0x00000000` | Bits `[1:0]` R/W1C (W1S when `INT_TEST_ENABLE=1`) |
+| `0x24` | `MDIO_USER_INT_MASKED_REG` | `0x00000000` | Bits `[1:0]` R/W1C; drives `MDIO_USERINT[1:0]` |
+| `0x28` | `MDIO_USER_INT_MASK_SET_REG` | `0x00000000` | Bits `[1:0]` R/W1S |
+| `0x2C` | `MDIO_USER_INT_MASK_CLEAR_REG` | `0x00000000` | Bits `[1:0]` R/W1C |
+| `0x30` | `MDIO_MANUAL_IF_REG` | `0x00000000` | `MDIO_MDCLK_O` [2], `MDIO_OE` [1], `MDIO_PIN` [0] |
+| `0x34` | `MDIO_POLL_REG` | `0x00000000` | `MANUALMODE` [31], `STATECHANGEMODE` [30], `IPG` [7:0] |
+| `0x38` | `MDIO_POLL_EN_REG` | `0xFFFFFFFF` | Per-PHY poll enable bits `[31:0]` |
+| `0x3C` | `MDIO_CLAUS45_REG` | `0x00000000` | Per-PHY Clause 45 enable bits `[31:0]` |
+| `0x40` | `MDIO_USER_ADDR0_REG` | `0x00000000` | `[15:0]` Clause 45 address for channel 0 |
+| `0x44` | `MDIO_USER_ADDR1_REG` | `0x00000000` | `[15:0]` Clause 45 address for channel 1 |
+| `0x80` | `MDIO_USER_ACCESS_REG_0` | `0x00000000` | `GO` [31], `WRITE` [30], `ACK` [29], `REGADR` [25:21], `PHYADR` [20:16], `DATA` [15:0] |
+| `0x84` | `MDIO_USER_PHY_SEL_REG_0` | `0x00000000` | `LINKSEL` [7], `LINKINT_ENABLE` [6], `PHYADR_MON` [4:0] |
+| `0x88` | `MDIO_USER_ACCESS_REG_1` | `0x00000000` | Channel 1 user access |
+| `0x8C` | `MDIO_USER_PHY_SEL_REG_1` | `0x00000000` | Channel 1 PHY select |
+
+## Timing, Arbitration, and Modes
+
+* **Clocking**: `MDCLK = clk_hz / (CLKDIV + 1)`, derived from simulated elapsed
+  time on the shared `IepTimer` timeline (memory stalls included, independent of
+  instruction count). `CLKDIV = 0` disables `MDCLK`.
+* **Frame durations**:
+  * Clause 22 (`CLAUS45[phy] == 0`): `64` MDCLK cycles with `PREAMBLE = 0`, or
+    `32` MDCLK cycles with `PREAMBLE = 1`.
+  * Clause 45 (`CLAUS45[phy] == 1`): `128` MDCLK cycles (`64`-cycle address
+    frame using `MDIO_USER_ADDRj_REG` followed by `64`-cycle data frame);
+    `PREAMBLE` has no effect in Clause 45 mode.
+* **Arbitration**: an in-flight frame finishes before the next starts (including
+  when `ENABLE` is cleared to `0`). `USER_ACCESS_0` and `USER_ACCESS_1` are
+  scheduled round-robin ahead of the next poll. Enabled PHYs in `POLL_EN` are
+  polled round-robin with `IPG` MDCLK cycles between polls.
+* **Manual mode**: setting `MANUALMODE = 1` pauses the automatic state machine
+  and routes `MDCLK_O`, `MDIO_OE`, and `MDIO_PIN` directly between
+  `MDIO_MANUAL_IF_REG` and the attached `MdioPhy` serial decoders.
+
+## Interrupts and Assumptions
+
+* **Interrupt routing**: `MDIO_LINKINT[1:0]` and `MDIO_USERINT[1:0]` are
+  reflected in the raw/masked registers, `MdioController.linkint`/`userint`, and
+  the `MdioController.on_interrupt` callback `(kind, channel, level)`. **INTC
+  routing is not connected yet** because INTC is not present on this base.
+* **Polling vs. Clause 45**: the TRM defines `USER_ADDR0/1` only for user
+  channels, not for polling. Background polling always issues a Clause 22 read
+  of BMSR (register 1); PHYs that do not respond to Clause 22 should have their
+  bit in `MDIO_POLL_EN_REG` cleared.
+* **Physical fault detection**: `FAULT_DETECT_ENABLE` and `FAULT` (R/W1C) are
+  implemented in `MDIO_CONTROL_REG`, while physical bus contention/fault
+  injection is not modelled.
+* **Clause 45 post-increment**: not supported (per TRM 6.4.12.2.2).
+
+## PHY Model (`MdioPhy`)
+
+Attach a PHY at any address `0..31` via `sim.attach_phy(addr, MdioPhy(...))`:
+
+* Standard IEEE 802.3 Clause 22 registers `0..15` (`BMCR`, `BMSR` with
+  latched-low link status bit 2, `PHYIDR1`/`PHYIDR2` from `phy_id`, `ANAR`,
+  `ANLPAR`, `ANER`, `ANNPTR`, `CTRL1000`, `STAT1000`, `EXTSTAT`). No
+  vendor-specific registers (`16..31` read `0` and ignore writes).
+* `phy.set_link(up, speed=..., at_ns=...)` applies link/speed changes
+  immediately or at a chosen simulated timestamp in nanoseconds.
+* Unpopulated addresses return no ACK (`ACK = 0`, `DATA = 0xFFFF`, `ALIVE` bit
+  cleared).
+* Optional Clause 45 MMD register file (`clause45=True`, `clause45_regs={...}`).

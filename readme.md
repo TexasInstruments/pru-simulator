@@ -63,7 +63,7 @@ Status per processor:
 | Peripherals | eCAP | ❌ | ❌ | ❌ |
 | Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
 | Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |
-| Peripherals | MDIO | ❌ | ❌ | N/A |
+| Peripherals | MDIO | ✅ | ✅ | N/A |
 | Peripherals | SGMII | ❌ | N/A | N/A |
 | Peripherals | PWM | ❌ | N/A | N/A |
 
