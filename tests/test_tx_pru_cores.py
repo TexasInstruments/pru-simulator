@@ -612,3 +612,76 @@ def test_mcp_and_headless_runner_support_tx_pru(sim_config, tmp_path):
     asm.write_text("    ldi r5, 99\n    halt\n", encoding="utf-8")
     code = headless_runner.main(["--assembly", str(asm), "--core", "tx_pru0", "--config", cfg])
     assert code == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Rejected-load preservation
+# ---------------------------------------------------------------------------
+
+
+def test_rejected_load_preserves_labels_instructions_and_dashboard_state(sim_config, monkeypatch):
+    import base64
+
+    cfg = sim_config(target="AM243x")
+    sim = Simulator(cfg)
+    orig_src = "orig_lbl:\n    ldi r2, 7\n    halt\n"
+    assert sim.load("tx_pru0", orig_src) == []
+    sim.cores["tx_pru0"].breakpoints.add(1)
+
+    monkeypatch.setattr(srv, "sim", sim)
+    srv._clear_history()
+
+    class _DummyScenario:
+        ui = {}
+
+        def describe(self):
+            return {"name": "dummy", "cores": ["tx_pru0"], "lead": "tx_pru0", "ui": {}}
+
+    scenario_marker = _DummyScenario()
+    sim._scenario = scenario_marker
+
+    with TestClient(srv.app).websocket_connect("/ws") as ws:
+        ws.send_json({"action": "step", "core": "tx_pru0", "count": 1})
+        stepped = ws.receive_json()
+        assert stepped["pc"] == 1
+        assert stepped["labels"] == {"orig_lbl": 0}
+        assert len(srv._history_order) == 1
+
+        # 1. Oversized labeled load on tx_pru0 (> 6 KB)
+        oversized = "over_lbl:\n" + ("    nop\n" * 1536) + "    halt\n"
+        ws.send_json({"action": "load", "core": "tx_pru0", "source": oversized})
+        err = ws.receive_json()
+        state = ws.receive_json()
+        assert err["type"] == "error"
+        assert state["labels"] == {"orig_lbl": 0}
+        assert len(state["instructions"]) == 2
+        assert state["breakpoints"] == [1]
+        assert sim._scenario is scenario_marker
+        assert len(srv._history_order) == 1
+
+        # 2. Syntax-error labeled load
+        ws.send_json({"action": "load", "core": "tx_pru0", "source": "bad_lbl:\n    not_an_op r1\n"})
+        err2 = ws.receive_json()
+        state2 = ws.receive_json()
+        assert err2["type"] == "error"
+        assert state2["labels"] == {"orig_lbl": 0}
+        assert len(state2["instructions"]) == 2
+        assert sim._scenario is scenario_marker
+        assert len(srv._history_order) == 1
+
+        # 3. Failed ELF load
+        ws.send_json({"action": "load_elf", "core": "tx_pru0",
+                      "data": base64.b64encode(b"not-an-elf").decode("ascii")})
+        err3 = ws.receive_json()
+        state3 = ws.receive_json()
+        assert err3["type"] == "error"
+        assert state3["labels"] == {"orig_lbl": 0}
+        assert len(state3["instructions"]) == 2
+        assert sim._scenario is scenario_marker
+        assert len(srv._history_order) == 1
+
+        # Step-back still works because rejected loads kept history intact.
+        ws.send_json({"action": "step_back", "core": "tx_pru0"})
+        back_states = {s["core"]: s for s in (ws.receive_json() for _ in sim.cores)}
+        assert back_states["tx_pru0"]["pc"] == 0
+        assert back_states["tx_pru0"]["labels"] == {"orig_lbl": 0}

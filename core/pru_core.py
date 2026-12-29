@@ -257,12 +257,15 @@ class PRUCore:
         """
         errors: list[str] = []
         try:
-            instructions = self._parser.parse_text(source, include_paths)
+            parser = Parser()
+            parser.preprocessor.include_paths = list(self._parser.preprocessor.include_paths)
+            instructions = parser.parse_text(source, include_paths)
             self._check_iram_limit(len(instructions))
             same_program = (
                 bool(self.instructions)
                 and self._program_key(instructions) == self._program_key(self.instructions)
             )
+            self._parser = parser
             self.instructions = instructions
             self.fault = None  # a fault belongs to the program that raised it
             if not same_program:

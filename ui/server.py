@@ -708,8 +708,6 @@ async def websocket_endpoint(websocket: WebSocket):
                 websocket.capture = bool(msg.get("enabled", False))
                 await websocket.send_json({"type": "capture_subscription", "enabled": websocket.capture})
             elif action == "load":
-                _clear_history()
-                sim._scenario = None
                 filename = msg.get("filename")
                 include_paths = None
                 if filename and isinstance(filename, str) and '\\' not in filename and len(filename) <= 300:
@@ -728,10 +726,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 errors = sim.load(core, msg["source"], include_paths)
                 if errors:
                     await websocket.send_json({"type": "error", "errors": errors})
+                else:
+                    _clear_history()
+                    sim._scenario = None
                 await _send_state(websocket, core)
             elif action == "load_elf":
-                _clear_history()
-                sim._scenario = None
                 # ELF binary sent as base64-encoded string
                 elf_b64 = msg.get("data", "")
                 try:
@@ -742,6 +741,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 errors = sim.load_elf(core, elf_data)
                 if errors:
                     await websocket.send_json({"type": "error", "errors": errors})
+                else:
+                    _clear_history()
+                    sim._scenario = None
                 await _send_state(websocket, core)
             elif action == "step":
                 _record_step(core)
