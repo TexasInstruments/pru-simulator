@@ -1,0 +1,902 @@
+"""ICSS MII MDIO module tests (SPRUIM2J 6.4.12, SPRUJB6B 7.3.11).
+
+Register offsets, field positions, reset values and frame cycle counts are
+computed directly from the TRM tables and IEEE 802.3 Clause 22 / Clause 45
+frame formats rather than imported from the model.
+
+Expected transaction times are hand-calculated from:
+  MDCLK period = (CLKDIV + 1) / pru_clock_hz
+  Clause 22 frame (PREAMBLE=0): 32 + 2 + 2 + 5 + 5 + 2 + 16 = 64 MDCLK cycles
+  Clause 22 frame (PREAMBLE=1):  0 + 2 + 2 + 5 + 5 + 2 + 16 = 32 MDCLK cycles
+  Clause 45 operation (addr + data): 64 + 64 = 128 MDCLK cycles
+"""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from core.device_capabilities import get_device_capabilities   # noqa: E402
+from perif.mdio import MdioPhy                               # noqa: E402
+from simulator import Simulator                              # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG_AM243X = os.path.join(REPO_ROOT, "config", "memory_am243x.cfg")
+CFG_AM261X = os.path.join(REPO_ROOT, "config", "memory_am261x.cfg")
+CFG_AM263X = os.path.join(REPO_ROOT, "config", "memory_am263x.cfg")
+CFG_AM62X = os.path.join(REPO_ROOT, "config", "memory_am62x.cfg")
+
+MDIO_BASE = 0x00032400
+
+# TRM Table 6-154 / Table 14-11230 register offsets
+OFF_VERSION = 0x00
+OFF_CONTROL = 0x04
+OFF_ALIVE = 0x08
+OFF_LINK = 0x0C
+OFF_LINK_INT_RAW = 0x10
+OFF_LINK_INT_MASKED = 0x14
+OFF_LINK_INT_MASK_SET = 0x18
+OFF_LINK_INT_MASK_CLR = 0x1C
+OFF_USER_INT_RAW = 0x20
+OFF_USER_INT_MASKED = 0x24
+OFF_USER_INT_MASK_SET = 0x28
+OFF_USER_INT_MASK_CLR = 0x2C
+OFF_MANUAL_IF = 0x30
+OFF_POLL = 0x34
+OFF_POLL_EN = 0x38
+OFF_CLAUS45 = 0x3C
+OFF_USER_ADDR0 = 0x40
+OFF_USER_ADDR1 = 0x44
+OFF_USER_ACCESS0 = 0x80
+OFF_USER_PHY_SEL0 = 0x84
+OFF_USER_ACCESS1 = 0x88
+OFF_USER_PHY_SEL1 = 0x8C
+
+# MDIO_CONTROL_REG bits
+CTRL_IDLE = 1 << 31
+CTRL_ENABLE = 1 << 30
+CTRL_PREAMBLE = 1 << 20
+CTRL_FAULT = 1 << 19
+CTRL_FAULT_DETECT_EN = 1 << 18
+CTRL_INT_TEST_EN = 1 << 17
+
+# MDIO_USER_ACCESS_REG_j bits
+UA_GO = 1 << 31
+UA_WRITE = 1 << 30
+UA_ACK = 1 << 29
+
+# MDIO_POLL_REG bits
+POLL_MANUALMODE = 1 << 31
+POLL_STATECHANGEMODE = 1 << 30
+
+# MDIO_MANUAL_IF_REG bits
+MAN_MDCLK_O = 1 << 2
+MAN_OE = 1 << 1
+MAN_PIN = 1 << 0
+
+# MDIO_USER_PHY_SEL_REG_j bits
+PHYSEL_LINKSEL = 1 << 7
+PHYSEL_LINKINT_EN = 1 << 6
+
+
+def _rd32(sim: Simulator, off: int) -> int:
+    return int.from_bytes(sim.memory_read(MDIO_BASE + off, 4), "little")
+
+
+def _wr32(sim: Simulator, off: int, val: int) -> None:
+    sim.memory.write(MDIO_BASE + off, (val & 0xFFFFFFFF).to_bytes(4, "little"))
+
+
+def _ua_word(phy: int, reg: int, data: int = 0, *, write: bool = False, go: bool = True) -> int:
+    return (
+        (UA_GO if go else 0)
+        | (UA_WRITE if write else 0)
+        | ((reg & 0x1F) << 21)
+        | ((phy & 0x1F) << 16)
+        | (data & 0xFFFF)
+    )
+
+
+def _run_asm(sim: Simulator, src: str, core: str = "pru0", max_steps: int = 100_000) -> list[int]:
+    assert sim.load(core, src) == []
+    sim.cores[core].run(max_steps=max_steps)
+    assert sim.cores[core].halted
+    assert sim.cores[core].fault is None
+    return sim.registers(core)
+
+
+def _advance_cycles(sim: Simulator, n: int) -> None:
+    """Advance PRU0 by at least *n* core cycles using a small PRU loop."""
+    sim.cores["pru0"].reset()
+    # ldi32 (2) + sub/qbne loop (2 * iters) + halt (1)
+    iters = max(1, (n - 2) // 2)
+    src = f"ldi32 r28, {iters}\n_wait:\nsub r28, r28, 1\nqbne _wait, r28, 0\nhalt\n"
+    _run_asm(sim, src, max_steps=max(10_000, iters * 3 + 100))
+
+
+# ---------------------------------------------------------------------------
+# Target capabilities & reset state
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("target,expected", [
+    ("am243x", True),
+    ("am64x", True),
+    ("am261x", True),
+    ("am263x", True),
+    ("am62x", False),
+])
+def test_target_mdio_capability(target, expected):
+    assert get_device_capabilities(target).mdio is expected
+
+
+@pytest.mark.parametrize("cfg", [CFG_AM243X, CFG_AM261X, CFG_AM263X])
+def test_reset_values_across_targets(cfg):
+    sim = Simulator(cfg)
+    assert sim.cores["pru0"].constant_table.resolve(21) == MDIO_BASE
+    assert _rd32(sim, OFF_VERSION) == 0x00070107
+    assert _rd32(sim, OFF_CONTROL) == 0x810000FF
+    assert _rd32(sim, OFF_ALIVE) == 0
+    assert _rd32(sim, OFF_LINK) == 0
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 0
+    assert _rd32(sim, OFF_LINK_INT_MASKED) == 0
+    assert _rd32(sim, OFF_LINK_INT_MASK_SET) == 0
+    assert _rd32(sim, OFF_LINK_INT_MASK_CLR) == 0
+    assert _rd32(sim, OFF_USER_INT_RAW) == 0
+    assert _rd32(sim, OFF_USER_INT_MASKED) == 0
+    assert _rd32(sim, OFF_USER_INT_MASK_SET) == 0
+    assert _rd32(sim, OFF_USER_INT_MASK_CLR) == 0
+    assert _rd32(sim, OFF_MANUAL_IF) == 0
+    assert _rd32(sim, OFF_POLL) == 0
+    assert _rd32(sim, OFF_POLL_EN) == 0xFFFFFFFF
+    assert _rd32(sim, OFF_CLAUS45) == 0
+    assert _rd32(sim, OFF_USER_ADDR0) == 0
+    assert _rd32(sim, OFF_USER_ADDR1) == 0
+    assert _rd32(sim, OFF_USER_ACCESS0) == 0
+    assert _rd32(sim, OFF_USER_PHY_SEL0) == 0
+    assert _rd32(sim, OFF_USER_ACCESS1) == 0
+    assert _rd32(sim, OFF_USER_PHY_SEL1) == 0
+    # Reserved space reads zero
+    assert _rd32(sim, 0x48) == 0
+    assert _rd32(sim, 0x90) == 0
+
+
+def test_am62x_has_no_mdio_region():
+    sim = Simulator(CFG_AM62X)
+    assert not hasattr(sim, "mdio")
+    with pytest.raises(ValueError, match="No memory region"):
+        sim.memory_read(MDIO_BASE, 4)
+
+
+def test_hard_reset_restores_mdio_state():
+    sim = Simulator(CFG_AM243X)
+    phy = sim.attach_phy(1, MdioPhy(phy_id=0x2000A231, link_up=True))
+    _wr32(sim, OFF_POLL_EN, 0x00000002)
+    _wr32(sim, OFF_CLAUS45, 0x00000004)
+    _wr32(sim, OFF_USER_ADDR0, 0x1234)
+    _wr32(sim, OFF_USER_INT_MASK_SET, 0x3)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
+    # Advance enough cycles for poll (256) + access (256) = 512 cycles
+    _advance_cycles(sim, 520)
+    assert _rd32(sim, OFF_ALIVE) & (1 << 1)
+    assert _rd32(sim, OFF_USER_INT_RAW) & 1
+
+    sim.hard_reset()
+    assert _rd32(sim, OFF_CONTROL) == 0x810000FF
+    assert _rd32(sim, OFF_ALIVE) == 0
+    assert _rd32(sim, OFF_LINK) == 0
+    assert _rd32(sim, OFF_USER_INT_RAW) == 0
+    assert _rd32(sim, OFF_USER_INT_MASK_SET) == 0
+    assert _rd32(sim, OFF_POLL_EN) == 0xFFFFFFFF
+    assert _rd32(sim, OFF_CLAUS45) == 0
+    assert _rd32(sim, OFF_USER_ADDR0) == 0
+    assert _rd32(sim, OFF_USER_ACCESS0) == 0
+    # Attached PHY remains wired after hard_reset
+    assert sim.mdio.phy(1) is phy
+
+
+# ---------------------------------------------------------------------------
+# Register rules: RO, W1C, W1S, GO guards, ENABLE -> IDLE
+# ---------------------------------------------------------------------------
+
+def test_register_write_guards_and_w1c_rules():
+    sim = Simulator(CFG_AM243X)
+    # VERSION is read-only
+    _wr32(sim, OFF_VERSION, 0x12345678)
+    assert _rd32(sim, OFF_VERSION) == 0x00070107
+
+    # HIGHEST_USER_CHANNEL=1 and IDLE=1 are read-only
+    _wr32(sim, OFF_CONTROL, 0x00000005)
+    assert (_rd32(sim, OFF_CONTROL) >> 24) & 0x1F == 1
+    assert _rd32(sim, OFF_CONTROL) & CTRL_IDLE
+
+    # GO cannot be set while ENABLE == 0
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2, go=True))
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+    # Enable MDIO with POLL_EN=0 and start a transaction
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 7)
+    assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2, go=True))
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+
+    # Writes to USER_ACCESS_0 are blocked while GO == 1
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(5, 9, 0xBEEF, write=True, go=False))
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert ua & UA_GO
+    assert ((ua >> 16) & 0x1F) == 1
+    assert ((ua >> 21) & 0x1F) == 2
+
+    # Disabling ENABLE mid-transaction lets current transaction finish before IDLE=1
+    _wr32(sim, OFF_CONTROL, 7)  # ENABLE=0
+    assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
+    # 64 * 8 = 512 cycles total; step 511 cycles -> still active
+    _run_asm(sim, "ldi32 r28, 254\nw:\nsub r28, r28, 1\nqbne w, r28, 0\nhalt")
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
+    # Two more cycles -> finishes and sets IDLE=1
+    sim.cores["pru0"].reset()
+    _run_asm(sim, "nop\nhalt")
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+    assert _rd32(sim, OFF_CONTROL) & CTRL_IDLE
+
+
+def test_clkdiv_zero_stalls_mdclk():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(0, MdioPhy(phy_id=0x11112222))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 0)  # CLKDIV = 0 disables MDCLK
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(0, 2))
+    _advance_cycles(sim, 1000)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+
+    # Setting CLKDIV = 1 lets it complete in 64 * 2 = 128 cycles
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _advance_cycles(sim, 128)
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua & UA_GO) == 0
+    assert ua & UA_ACK
+    assert (ua & 0xFFFF) == 0x1111
+
+
+def test_int_test_enable_and_w1c():
+    sim = Simulator(CFG_AM243X)
+    events = []
+    sim.mdio.on_interrupt = lambda kind, ch, level: events.append((kind, ch, level))
+
+    # Enable user int 0 and link int 0 (normal mode)
+    _wr32(sim, OFF_USER_INT_MASK_SET, 0x1)
+    _wr32(sim, OFF_USER_PHY_SEL0, PHYSEL_LINKINT_EN | 1)
+    # Normal W1C on 0 has no effect; INT_TEST_ENABLE=0 cannot set bits
+    _wr32(sim, OFF_USER_INT_RAW, 0x1)
+    assert _rd32(sim, OFF_USER_INT_RAW) == 0
+
+    # Turn on INT_TEST_ENABLE and set raw bits
+    _wr32(sim, OFF_CONTROL, CTRL_INT_TEST_EN | 0xFF)
+    _wr32(sim, OFF_USER_INT_RAW, 0x3)
+    _wr32(sim, OFF_LINK_INT_RAW, 0x1)
+    assert _rd32(sim, OFF_USER_INT_RAW) == 0x3
+    assert _rd32(sim, OFF_USER_INT_MASKED) == 0x1
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 0x1
+    assert _rd32(sim, OFF_LINK_INT_MASKED) == 0x1
+    assert ("user", 0, True) in events
+    assert ("link", 0, True) in events
+
+    # Turn off INT_TEST_ENABLE and clear via MASKED (clears both MASKED and RAW)
+    _wr32(sim, OFF_CONTROL, 0xFF)
+    _wr32(sim, OFF_USER_INT_MASKED, 0x1)
+    assert _rd32(sim, OFF_USER_INT_RAW) == 0x2  # bit 1 untouched
+    assert _rd32(sim, OFF_USER_INT_MASKED) == 0
+    _wr32(sim, OFF_LINK_INT_RAW, 0x1)
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 0
+    assert _rd32(sim, OFF_LINK_INT_MASKED) == 0
+
+
+# ---------------------------------------------------------------------------
+# Hand-calculated transaction timing & elapsed-time advancement
+# ---------------------------------------------------------------------------
+
+def test_clause22_frame_time_hand_calculation_and_preamble_disable():
+    # AM243x default: pru_clock_mhz = 200 MHz -> 5 ns/cycle.
+    # CLKDIV = 3 -> MDCLK = 200 / (3 + 1) = 50 MHz (4 PRU cycles / MDC).
+    # Clause 22 with PREAMBLE=0: 64 MDC cycles = 256 PRU cycles.
+    # Clause 22 with PREAMBLE=1: 32 MDC cycles = 128 PRU cycles.
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+
+    src_with_pre = """
+        ldi32 r0, 0x00000000
+        sbco  &r0, c21, 0x38, 4     ; POLL_EN = 0
+        ldi32 r0, 0x40000003
+        sbco  &r0, c21, 0x04, 4     ; ENABLE=1, PREAMBLE=0, CLKDIV=3
+        ldi32 r0, 0x80420000
+        sbco  &r0, c21, 0x80, 4     ; GO=1, PHY=2, REG=2 (PHYIDR1)
+        ; At write start, cycles = 8 (previous 2x SBCO=4, this SBCO starts at 8).
+        ; Poll GO bit while measuring exact completion cycle.
+        ldi32 r3, 0
+    poll_loop:
+        lbco  &r1, c21, 0x80, 4     ; LBCO stalls 2 -> 3 cycles per loop + 1 qbbs = 4?
+        qbbs  still_busy, r1, 31
+        jmp   done
+    still_busy:
+        add   r3, r3, 1
+        jmp   poll_loop
+    done:
+        lbco  &r2, c21, 0x80, 4
+        halt
+    """
+    regs = _run_asm(sim, src_with_pre)
+    assert (regs[2] & 0xFFFF) == 0xABCD
+    assert regs[2] & UA_ACK
+
+    # Exact cycle check: drive GO=1 directly via PRU assembly at cycle C0, then
+    # test cycle C0 + 255 (still GO=1) vs C0 + 256 (GO=0).
+    sim2 = Simulator(CFG_AM243X)
+    sim2.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    # SBCO takes 1 + 1 = 2 cycles. Writing POLL_EN (2), CONTROL (2), USER_ACCESS (2).
+    # USER_ACCESS write executes at cycle 4; 255 cycles later is cycle 259;
+    # 256 cycles later is cycle 260.
+    # Let's execute 253 NOPs after the USER_ACCESS SBCO (4 + 2 + 253 = 259):
+    # the LBCO at cycle 259 reads BEFORE incrementing cycles, so elapsed = 255!
+    src_exact = (
+        "ldi r0, 0\n"
+        "sbco &r0, c21, 0x38, 4\n"     # cycle 0+1=1? Wait: ldi=1, sbco=2 -> 3
+        "ldi32 r0, 0x40000003\n"       # +2 (ldi32 is 2 words/instructions? check!)
+    )
+    # Use host setup to isolate the exact SBCO -> LBCO cycle gap cleanly:
+    sim3 = Simulator(CFG_AM243X)
+    sim3.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim3, OFF_POLL_EN, 0)
+    _wr32(sim3, OFF_CONTROL, CTRL_ENABLE | 3)  # CLKDIV=3 -> 4 cycles/MDC
+    # Program starts at cycle 0:
+    # Instr 0: ldi32 r0, ... (takes 1 cycle -> cycle 1? Let's check actual cycles!)
+    # Instr 1: sbco &r0, c21, 0x80, 4 -> writes at cycle C_wr, takes 2 cycles.
+    # Then NOPs + lbco &r1, c21, 0x80, 4 (reads at cycle C_rd_before, then lbco +3)
+    # + lbco &r2, c21, 0x80, 4 (reads at C_rd_before + 3).
+    asm_boundary = (
+        "ldi32 r0, 0x80420000\n"   # 1 cycle (C=0 -> 1)
+        "sbco &r0, c21, 0x80, 4\n" # writes at C=1, ends at C=3
+        + "nop\n" * 253            # ends at C=256 (elapsed from C=1 is 255!)
+        + "lbco &r1, c21, 0x80, 4\n"  # reads at C=256 (elapsed=255 -> GO=1!), ends at 259
+        + "lbco &r2, c21, 0x80, 4\n"  # reads at C=259 (elapsed=258 >= 256 -> GO=0!)
+        + "halt\n"
+    )
+    regs3 = _run_asm(sim3, asm_boundary)
+    assert (regs3[1] & UA_GO) != 0, "At 255 PRU cycles (< 64*4=256), GO must still be 1"
+    assert (regs3[2] & UA_GO) == 0, "At >= 256 PRU cycles, GO must be 0"
+    assert (regs3[2] & UA_ACK) != 0
+    assert (regs3[2] & 0xFFFF) == 0xABCD
+
+    # Now PREAMBLE=1 (bit 20): 32 MDC cycles * 4 = 128 PRU cycles
+    sim4 = Simulator(CFG_AM243X)
+    sim4.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim4, OFF_POLL_EN, 0)
+    _wr32(sim4, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 3)
+    asm_nopre = (
+        "ldi32 r0, 0x80420000\n"
+        "sbco &r0, c21, 0x80, 4\n"    # writes at C=1, ends at C=3
+        + "nop\n" * 125               # ends at C=128 (elapsed=127 < 128)
+        + "lbco &r1, c21, 0x80, 4\n"  # reads at C=128 (elapsed=127 -> GO=1!)
+        + "lbco &r2, c21, 0x80, 4\n"  # reads at C=131 (elapsed=130 >= 128 -> GO=0!)
+        + "halt\n"
+    )
+    regs4 = _run_asm(sim4, asm_nopre)
+    assert (regs4[1] & UA_GO) != 0, "At 127 PRU cycles (< 32*4=128), GO must still be 1"
+    assert (regs4[2] & UA_GO) == 0
+    assert (regs4[2] & 0xFFFF) == 0xABCD
+
+
+def test_transaction_advances_by_simulated_time_not_instruction_count():
+    # Compare executing NOPs (1 cycle/instr) vs LBCO from MS_RAM (many stall cycles/instr).
+    # With MS_RAM stalls, far fewer instructions are needed to complete the same MDIO transaction!
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(0, MdioPhy(phy_id=0x12345678))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 64 * 4 = 256 cycles
+
+    # MS_RAM read_latency=20 -> 4B LBBO takes 1 + 20 = 21 cycles per instruction!
+    # 12 LBBOs = 252 cycles + SBCO(2) + LDI32(1) -> elapsed >= 256 in only 15 instructions!
+    asm_msram = (
+        "ldi32 r10, 0x70000000\n"
+        "ldi32 r0, 0x80400000\n"      # PHY=0, REG=2 (PHYIDR1)
+        "sbco &r0, c21, 0x80, 4\n"    # writes at C=2, ends at C=4
+        + "lbbo &r5, r10, 0, 4\n" * 12  # 12 * 21 = 252 cycles -> ends at C=256 (elapsed=254 < 256)
+        + "lbco &r1, c21, 0x80, 4\n"  # reads at C=256 (elapsed=254 -> GO=1!), ends at C=259
+        + "lbco &r2, c21, 0x80, 4\n"  # reads at C=259 (elapsed=257 >= 256 -> GO=0!)
+        + "halt\n"
+    )
+    regs = _run_asm(sim, asm_msram)
+    assert sim.cores["pru0"].counters.instruction_count < 30
+    assert (regs[1] & UA_GO) != 0
+    assert (regs[2] & UA_GO) == 0
+    assert (regs[2] & 0xFFFF) == 0x1234
+
+
+# ---------------------------------------------------------------------------
+# Arbitration between USER_ACCESS_0, USER_ACCESS_1, and Polling
+# ---------------------------------------------------------------------------
+
+def test_user_channel_round_robin_and_poll_order():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(1, MdioPhy(phy_id=0x11110001))
+    sim.attach_phy(2, MdioPhy(phy_id=0x22220002))
+    _wr32(sim, OFF_POLL_EN, (1 << 1) | (1 << 2))
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles/frame
+
+    # Step 10 cycles so poll of PHY 1 is in progress (started at t=0, needs 128 cycles)
+    _run_asm(sim, "nop\n" * 9 + "halt")
+    assert _rd32(sim, OFF_ALIVE) == 0
+
+    # Queue both USER_ACCESS_0 (PHY 2 reg 2) and USER_ACCESS_1 (PHY 1 reg 3)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    _wr32(sim, OFF_USER_ACCESS1, _ua_word(1, 3))
+
+    # At 128 cycles total from start: poll of PHY 1 finishes -> ALIVE[1] set, UA0 starts
+    _advance_cycles(sim, 120)
+    assert (_rd32(sim, OFF_ALIVE) & (1 << 1)) != 0
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) != 0
+    assert (_rd32(sim, OFF_USER_ACCESS1) & UA_GO) != 0
+
+    # After 128 more cycles: UA0 completes (round-robin picks 0 first), UA1 starts
+    _advance_cycles(sim, 128)
+    ua0 = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua0 & UA_GO) == 0 and (ua0 & 0xFFFF) == 0x2222
+    assert (_rd32(sim, OFF_USER_ACCESS1) & UA_GO) != 0
+
+    # After 128 more cycles: UA1 completes
+    _advance_cycles(sim, 128)
+    ua1 = _rd32(sim, OFF_USER_ACCESS1)
+    assert (ua1 & UA_GO) == 0 and (ua1 & 0xFFFF) == 0x0001
+
+
+# ---------------------------------------------------------------------------
+# PHY Model: BMSR latched-low, scheduled link/speed, Clause 45
+# ---------------------------------------------------------------------------
+
+def test_phy_bmsr_latched_low_link_status():
+    phy = MdioPhy(link_up=True)
+    # Initial read: link up (bit 2 = 1)
+    assert (phy.read_c22(1) & 0x0004) == 0x0004
+
+    # Momentary drop then recovery
+    phy.set_link(False)
+    phy.set_link(True)
+
+    # First read after drop MUST still report link down (bit 2 = 0)
+    assert (phy.read_c22(1) & 0x0004) == 0
+    # Second read clears latch and reports link up (bit 2 = 1)
+    assert (phy.read_c22(1) & 0x0004) == 0x0004
+
+
+def test_phy_no_vendor_specific_registers():
+    phy = MdioPhy()
+    for reg in range(16, 32):
+        phy.write_c22(reg, 0xA55A)
+        assert phy.read_c22(reg) == 0
+
+
+def test_phy_scheduled_link_and_speed_change_with_state_change_mode():
+    sim = Simulator(CFG_AM243X)
+    phy = sim.attach_phy(3, MdioPhy(link_up=True, speed=1000))
+    # Schedule link drop at 2000 ns (400 cycles @ 200 MHz), then recovery at 100M at 6000 ns
+    phy.set_link(False, at_ns=2000)
+    phy.set_link(True, speed=100, at_ns=6000)
+
+    _wr32(sim, OFF_POLL_EN, 1 << 3)
+    _wr32(sim, OFF_POLL, POLL_STATECHANGEMODE)
+    _wr32(sim, OFF_LINK_INT_MASK_SET, 1)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 4 cycles/MDC -> 256 cycles/poll = 1280 ns
+
+    # Before 2000 ns: first poll at 1280 ns sees link UP
+    _advance_cycles(sim, 260)
+    assert _rd32(sim, OFF_LINK) == (1 << 3)
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 1
+    assert _rd32(sim, OFF_LINK_INT_MASKED) == 1
+    _wr32(sim, OFF_LINK_INT_RAW, 1)
+
+    # Advance past 2000 ns + poll time -> LINK[3] drops and State Change interrupt fires
+    _advance_cycles(sim, 400)
+    assert (_rd32(sim, OFF_LINK) & (1 << 3)) == 0
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 1
+    _wr32(sim, OFF_LINK_INT_RAW, 1)
+
+    # Advance past 6000 ns + two polls (latched-low BMSR clears on 1st poll, up on 2nd)
+    _advance_cycles(sim, 1200)
+    assert (_rd32(sim, OFF_LINK) & (1 << 3)) == (1 << 3)
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 1
+    # Check PHY speed changed to 100M (1000BASE-T status reg 10 == 0)
+    assert phy.read_c22(10) == 0
+
+
+def test_clause45_address_and_data_phase_and_timing():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(4, MdioPhy(clause45=True, clause45_regs={(7, 0x003C): 0x0006}))
+    sim.attach_phy(5, MdioPhy(clause45=False))  # Clause-22 only PHY
+
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CLAUS45, (1 << 4) | (1 << 5))
+    # Even with PREAMBLE=1, Clause 45 MUST take 128 MDC cycles (64 addr + 64 data)!
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)  # 2 cycles/MDC -> 256 cycles
+
+    _wr32(sim, OFF_USER_ADDR0, 0x003C)
+    asm_c45 = (
+        "ldi32 r0, 0x80E40000\n"      # GO=1, WRITE=0, MMD=7 (0xE<<20 -> bit23:21=7), PHY=4
+        "sbco &r0, c21, 0x80, 4\n"    # writes at C=1, ends at C=3
+        + "nop\n" * 253               # ends at C=256 (elapsed=255 < 256)
+        + "lbco &r1, c21, 0x80, 4\n"  # reads at C=256 (GO=1!)
+        + "lbco &r2, c21, 0x80, 4\n"  # reads at C=259 (GO=0!)
+        + "halt\n"
+    )
+    regs = _run_asm(sim, asm_c45)
+    assert (regs[1] & UA_GO) != 0
+    assert (regs[2] & UA_GO) == 0
+    assert (regs[2] & UA_ACK) != 0
+    assert (regs[2] & 0xFFFF) == 0x0006
+
+    # Clause 45 write then read back at new address
+    _wr32(sim, OFF_USER_ADDR0, 0x8000)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(4, 3, 0x5A3C, write=True))
+    _advance_cycles(sim, 260)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(4, 3, write=False))
+    _advance_cycles(sim, 260)
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua & UA_ACK) != 0
+    assert (ua & 0xFFFF) == 0x5A3C
+
+    # Clause 45 read to Clause-22-only PHY 5 -> NACK, 0xFFFF
+    _wr32(sim, OFF_USER_ADDR0, 0x0001)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(5, 1, write=False))
+    _advance_cycles(sim, 260)
+    ua5 = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua5 & UA_ACK) == 0
+    assert (ua5 & 0xFFFF) == 0xFFFF
+
+
+def test_normal_mode_mlink_pin_monitoring():
+    sim = Simulator(CFG_AM243X)
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_USER_PHY_SEL0, PHYSEL_LINKSEL | PHYSEL_LINKINT_EN | 7)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+
+    sim.mdio.set_mlink(0, True)
+    assert (_rd32(sim, OFF_LINK) & (1 << 7)) != 0
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 1
+    assert _rd32(sim, OFF_LINK_INT_MASKED) == 1
+
+    _wr32(sim, OFF_LINK_INT_RAW, 1)
+    sim.mdio.set_mlink(0, False)
+    assert (_rd32(sim, OFF_LINK) & (1 << 7)) == 0
+    assert _rd32(sim, OFF_LINK_INT_RAW) == 1
+
+
+# ---------------------------------------------------------------------------
+# Step-back / snapshot in ui/server.py
+# ---------------------------------------------------------------------------
+
+def test_ui_step_back_restores_mdio_and_phy(monkeypatch):
+    import ui.server as srv
+
+    sim = Simulator(CFG_AM243X)
+    monkeypatch.setattr(srv, "sim", sim)
+    srv._clear_history()
+    try:
+        phy = sim.attach_phy(1, MdioPhy(phy_id=0x20001234, link_up=True))
+        assert sim.load("pru0", (
+            "ldi32 r0, 0\n"
+            "sbco  &r0, c21, 0x38, 4\n"     # POLL_EN = 0
+            "ldi32 r0, 0x40000001\n"
+            "sbco  &r0, c21, 0x04, 4\n"     # ENABLE=1, CLKDIV=1
+            "ldi32 r0, 0xC0810141\n"        # GO=1, WRITE=1, REG=4 (ANAR), PHY=1, DATA=0x0141
+            "sbco  &r0, c21, 0x80, 4\n"
+            "loop  end_loop, 140\n"
+            "nop\n"
+            "end_loop:\n"
+            "halt\n"
+        )) == []
+
+        while not sim.cores["pru0"].halted:
+            srv._record_step("pru0")
+            sim.step("pru0")
+
+        assert phy.read_c22(4) == 0x0141
+        assert _rd32(sim, OFF_USER_INT_RAW) == 1
+
+        # Step back to the very beginning
+        while srv._step_back("pru0"):
+            pass
+
+        assert _rd32(sim, OFF_CONTROL) == 0x810000FF
+        assert _rd32(sim, OFF_POLL_EN) == 0xFFFFFFFF
+        assert _rd32(sim, OFF_USER_ACCESS0) == 0
+        assert _rd32(sim, OFF_USER_INT_RAW) == 0
+        assert phy.read_c22(4) == 0x01E1
+    finally:
+        srv._clear_history()
+
+
+# ---------------------------------------------------------------------------
+# Full PRU assembly acceptance test
+# ---------------------------------------------------------------------------
+
+def test_firmware_acceptance_user_access_link_drop_and_manual_bitbang():
+    """Real PRU assembly exercises:
+    1. Enable MDIO (CLKDIV=1) and read PHY 1 ID (PHYIDR1/2) via USER_ACCESS.
+    2. Write ANAR (reg 4) = 0x0141 via USER_ACCESS and read it back.
+    3. Read empty PHY address 9 -> ACK=0, DATA=0xFFFF.
+    4. Poll PHY 1 -> LINK[1]==1; harness drops link at chosen time -> LINK[1]==0
+       and MDIO_LINK_INT_RAW[0]==1.
+    5. Switch to MANUAL_IF bit-bang mode and read PHY 1 reg 4 -> gets 0x0141.
+    """
+    sim = Simulator(CFG_AM261X)
+    phy = sim.attach_phy(1, MdioPhy(phy_id=0x01410DD1, link_up=True))
+    # Drop link at 5000 ns (1125 cycles @ 225 MHz)
+    phy.set_link(False, at_ns=5000)
+
+    asm = """
+        ; r10 = scratch, r11..r17 = results
+        ; 1. Disable polling of all except PHY 1 (0x00000002), monitor PHY 1 on sel0
+        ldi32 r0, 0x00000002
+        sbco  &r0, c21, 0x38, 4         ; POLL_EN = bit 1
+        ldi32 r0, 0x00000041            ; LINKINT_ENABLE=1, PHYADR_MON=1
+        sbco  &r0, c21, 0x84, 4         ; USER_PHY_SEL_0
+        ldi32 r0, 0x40000001            ; ENABLE=1, CLKDIV=1
+        sbco  &r0, c21, 0x04, 4         ; CONTROL
+
+        ; Wait until PHY 1 link is observed UP in MDIO_LINK (bit 1)
+    wait_link_up:
+        lbco  &r0, c21, 0x0C, 4
+        qbbc  wait_link_up, r0, 1
+        ; Clear initial 0->1 link-change raw interrupt
+        ldi   r0, 1
+        sbco  &r0, c21, 0x10, 4         ; LINK_INT_RAW W1C
+
+        ; Read PHY 1 PHYIDR1 (reg 2) -> r11
+        ldi32 r0, 0x80410000            ; GO=1, WRITE=0, REG=2, PHY=1
+        sbco  &r0, c21, 0x80, 4
+    w_id1:
+        lbco  &r11, c21, 0x80, 4
+        qbbs  w_id1, r11, 31
+
+        ; Read PHY 1 PHYIDR2 (reg 3) -> r12
+        ldi32 r0, 0x80610000            ; GO=1, WRITE=0, REG=3, PHY=1
+        sbco  &r0, c21, 0x80, 4
+    w_id2:
+        lbco  &r12, c21, 0x80, 4
+        qbbs  w_id2, r12, 31
+
+        ; Write PHY 1 ANAR (reg 4) = 0x0141
+        ldi32 r0, 0xC0810141            ; GO=1, WRITE=1, REG=4, PHY=1, DATA=0x0141
+        sbco  &r0, c21, 0x80, 4
+    w_wr4:
+        lbco  &r0, c21, 0x80, 4
+        qbbs  w_wr4, r0, 31
+
+        ; Read back PHY 1 ANAR (reg 4) -> r13
+        ldi32 r0, 0x80810000            ; GO=1, WRITE=0, REG=4, PHY=1
+        sbco  &r0, c21, 0x80, 4
+    w_rd4:
+        lbco  &r13, c21, 0x80, 4
+        qbbs  w_rd4, r13, 31
+
+        ; Read empty PHY address 9 reg 2 -> r14 (ACK=0, DATA=0xFFFF)
+        ldi32 r0, 0x80490000            ; GO=1, WRITE=0, REG=2, PHY=9
+        sbco  &r0, c21, 0x80, 4
+    w_empty:
+        lbco  &r14, c21, 0x80, 4
+        qbbs  w_empty, r14, 31
+
+        ; 4. Wait until scheduled link drop is seen in MDIO_LINK_INT_RAW[0] and LINK[1]==0
+    wait_link_down:
+        lbco  &r15, c21, 0x10, 4        ; LINK_INT_RAW
+        qbbc  wait_link_down, r15, 0
+        lbco  &r16, c21, 0x0C, 4        ; MDIO_LINK
+
+        ; 5. Switch to MANUALMODE=1 and bit-bang read of PHY 1 reg 4 -> r17
+        ldi32 r0, 0x80000000            ; MANUALMODE=1
+        sbco  &r0, c21, 0x34, 4         ; MDIO_POLL_REG
+
+        ; Send 32 preamble 1s (OE=1, PIN=1)
+        ldi   r2, 32
+    bb_pre:
+        ldi   r0, 0x3                   ; MDCLK=0, OE=1, PIN=1
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x7                   ; MDCLK=1, OE=1, PIN=1
+        sbco  &r0, c21, 0x30, 4
+        sub   r2, r2, 1
+        qbne  bb_pre, r2, 0
+
+        ; Send 14-bit header: ST(01) OP(10) PHY(00001) REG(00100) = 01_10_00001_00100 = 0x1824
+        ldi32 r3, 0x1824
+        ldi   r2, 14
+    bb_hdr:
+        sub   r2, r2, 1
+        lsr   r4, r3, r2
+        and   r4, r4, 1
+        or    r0, r4, 0x2               ; OE=1, MDCLK=0
+        sbco  &r0, c21, 0x30, 4
+        or    r0, r0, 0x4               ; MDCLK=1
+        sbco  &r0, c21, 0x30, 4
+        qbne  bb_hdr, r2, 0
+
+        ; Turnaround Z0 (2 clocks, OE=0); capture TA1 in r18
+        ldi   r0, 0x0                   ; OE=0, MDCLK=0
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x4                   ; OE=0, MDCLK=1 (Z)
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x0
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x4                   ; MDCLK=1 (PHY drives ACK=0)
+        sbco  &r0, c21, 0x30, 4
+        lbco  &r18, c21, 0x30, 4
+
+        ; Read 16 data bits MSB-first -> r17
+        ldi32 r17, 0
+        ldi   r2, 16
+    bb_data:
+        ldi   r0, 0x0                   ; OE=0, MDCLK=0
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x4                   ; OE=0, MDCLK=1
+        sbco  &r0, c21, 0x30, 4
+        lbco  &r4, c21, 0x30, 4
+        and   r4, r4, 1
+        lsl   r17, r17, 1
+        or    r17, r17, r4
+        sub   r2, r2, 1
+        qbne  bb_data, r2, 0
+
+        ; Trailing idle clock
+        ldi   r0, 0x0
+        sbco  &r0, c21, 0x30, 4
+        ldi   r0, 0x4
+        sbco  &r0, c21, 0x30, 4
+
+        halt
+    """
+    regs = _run_asm(sim, asm, max_steps=50_000)
+
+    # 1. PHY ID
+    assert (regs[11] & UA_ACK) and (regs[11] & 0xFFFF) == 0x0141
+    assert (regs[12] & UA_ACK) and (regs[12] & 0xFFFF) == 0x0DD1
+    # 2. Write & read back ANAR
+    assert (regs[13] & UA_ACK) and (regs[13] & 0xFFFF) == 0x0141
+    # 3. Empty address: no ACK, all ones
+    assert (regs[14] & UA_ACK) == 0 and (regs[14] & 0xFFFF) == 0xFFFF
+    # 4. Link drop observed
+    assert (regs[15] & 1) == 1
+    assert (regs[16] & (1 << 1)) == 0
+    # 5. Bit-bang read got ACK=0 on TA1 and DATA=0x0141
+    assert (regs[18] & MAN_PIN) == 0
+    assert regs[17] == 0x0141
+
+
+def test_byte_access_user_access_and_w1c_masking():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(1, MdioPhy(phy_id=0xCAFEBABE))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_USER_INT_MASK_SET, 0x3)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles
+
+    # Write USER_ACCESS_0 byte-by-byte with GO (byte 3) written last
+    asm = (
+        "ldi r0, 0x00\nsbco &r0, c21, 0x80, 1\n"
+        "ldi r0, 0x00\nsbco &r0, c21, 0x81, 1\n"
+        "ldi r0, 0x41\nsbco &r0, c21, 0x82, 1\n"  # REG=2, PHY=1
+        "ldi r0, 0x80\nsbco &r0, c21, 0x83, 1\n"  # GO=1 last
+        "loop done_w, 70\n"
+        "nop\n"
+        "nop\n"
+        "done_w:\n"
+        "lbco &r1, c21, 0x80, 4\n"
+        # Byte write to byte 1 of USER_INT_RAW must NOT clear bit 0 in byte 0
+        "ldi r0, 0xFF\nsbco &r0, c21, 0x21, 1\n"
+        "lbco &r2, c21, 0x20, 4\n"
+        "halt\n"
+    )
+    regs = _run_asm(sim, asm)
+    assert (regs[1] & UA_GO) == 0
+    assert (regs[1] & UA_ACK) != 0
+    assert (regs[1] & 0xFFFF) == 0xCAFE
+    assert (regs[2] & 1) == 1
+
+
+def test_poll_ipg_spacing():
+    # With CLKDIV=1 (2 cycles/MDC) and IPG=16:
+    # Poll 1 finishes at 64*2 = 128 cycles.
+    # IPG = 16*2 = 32 cycles -> Poll 2 starts at 160 cycles, finishes at 160 + 128 = 288 cycles.
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(0, MdioPhy(link_up=True))
+    sim.attach_phy(1, MdioPhy(link_up=True))
+    _wr32(sim, OFF_POLL_EN, 0x3)
+    _wr32(sim, OFF_POLL, 16)  # IPG = 16 MDC cycles
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+
+    # _advance_cycles(128) runs 2 + 126 + 1 = 129 cycles (>= 128).
+    _advance_cycles(sim, 128)
+    assert _rd32(sim, OFF_ALIVE) == 0x1  # PHY 0 polled
+
+    # _advance_cycles(156) runs 2 + 154 + 1 = 157 cycles -> total 286 (< 288)
+    _advance_cycles(sim, 156)
+    assert _rd32(sim, OFF_ALIVE) == 0x1
+
+    # 2+ more cycles -> >= 288 cycles, PHY 1 poll completes
+    _advance_cycles(sim, 4)
+    assert _rd32(sim, OFF_ALIVE) == 0x3
+
+
+def test_phy_soft_reset_and_speed_registers():
+    phy10 = MdioPhy(link_up=True, speed=10)
+    assert phy10.read_c22(0) == 0x1100
+    assert phy10.read_c22(5) == 0x4061
+    assert phy10.read_c22(10) == 0x0000
+
+    phy100 = MdioPhy(link_up=True, speed=100)
+    assert phy100.read_c22(0) == 0x3100
+    assert phy100.read_c22(5) == 0x41E1
+    assert phy100.read_c22(10) == 0x0000
+
+    phy100.write_c22(4, 0x0061)
+    assert phy100.read_c22(4) == 0x0061
+    phy100.write_c22(0, 0x8000)  # BMCR soft reset
+    assert (phy100.read_c22(0) & 0x8000) == 0
+    assert phy100.read_c22(4) == 0x01E1
+
+
+def test_manual_bitbang_write_and_empty_address_nack():
+    sim = Simulator(CFG_AM243X)
+    phy = sim.attach_phy(1, MdioPhy(phy_id=0x11223344))
+    _wr32(sim, OFF_POLL, POLL_MANUALMODE)
+
+    def bb_clock_bit(oe: int, pin: int) -> int:
+        _wr32(sim, OFF_MANUAL_IF, (oe << 1) | pin)
+        _wr32(sim, OFF_MANUAL_IF, MAN_MDCLK_O | (oe << 1) | pin)
+        return _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+
+    def bb_write_c22(phy_addr: int, reg: int, data: int) -> None:
+        for _ in range(32):
+            bb_clock_bit(1, 1)
+        frame = (0b01 << 30) | (0b01 << 28) | ((phy_addr & 0x1F) << 23) | ((reg & 0x1F) << 18) | (0b10 << 16) | (data & 0xFFFF)
+        for bit in range(31, -1, -1):
+            bb_clock_bit(1, (frame >> bit) & 1)
+
+    def bb_read_c22(phy_addr: int, reg: int) -> tuple[int, int]:
+        for _ in range(32):
+            bb_clock_bit(1, 1)
+        hdr = (0b01 << 12) | (0b10 << 10) | ((phy_addr & 0x1F) << 5) | (reg & 0x1F)
+        for bit in range(13, -1, -1):
+            bb_clock_bit(1, (hdr >> bit) & 1)
+        bb_clock_bit(0, 0)          # TA0 (Z)
+        ta1 = bb_clock_bit(0, 0)    # TA1 (0 if ACK, 1 if NACK)
+        val = 0
+        for _ in range(16):
+            val = (val << 1) | bb_clock_bit(0, 0)
+        bb_clock_bit(0, 0)
+        return ta1, val
+
+    bb_write_c22(1, 4, 0x00A1)
+    assert phy.read_c22(4) == 0x00A1
+    ta1_hit, val_hit = bb_read_c22(1, 4)
+    assert (ta1_hit, val_hit) == (0, 0x00A1)
+
+    ta1_miss, val_miss = bb_read_c22(9, 2)
+    assert (ta1_miss, val_miss) == (1, 0xFFFF)
+
+
+def test_alive_w1c_only_clears_written_bits():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(1, MdioPhy())
+    sim.attach_phy(3, MdioPhy())
+    _wr32(sim, OFF_POLL_EN, (1 << 1) | (1 << 3))
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles/poll
+    _advance_cycles(sim, 260)
+    assert _rd32(sim, OFF_ALIVE) == ((1 << 1) | (1 << 3))
+
+    # Stop polling and W1C bit 1 only
+    _wr32(sim, OFF_CONTROL, 1)
+    _wr32(sim, OFF_ALIVE, 1 << 1)
+    assert _rd32(sim, OFF_ALIVE) == (1 << 3)
+
+
