@@ -65,7 +65,8 @@ class XFRBus:
         self.xfr_shift_en = snapshot["xfr_shift_en"]
         self._warned_unknown = set(snapshot["warned_unknown"])
 
-    def _get_pad(self, device_id: int, core_name: str | None = None) -> Scratchpad | None:
+    def pad_for(self, device_id: int, core_name: str | None = None) -> Scratchpad | None:
+        """Return the scratchpad backing *device_id* for *core_name*, or None."""
         if core_name is not None:
             tx_pad = self._tx_pads.get(core_name.upper())
             if tx_pad is not None:
@@ -80,7 +81,7 @@ class XFRBus:
         and report it, while still returning the zero/no-op simulator fallback
         (unverified on hardware except for AM261x BSWAP_4_8 XIN).
         """
-        return self._get_pad(device_id, core_name) is not None
+        return self.pad_for(device_id, core_name) is not None
 
     def _warn_unknown_once(self, opcode: str, device_id: int, effect: str) -> None:
         """Warn about an unmodelled *device_id*, at most once per bus instance."""
@@ -96,7 +97,7 @@ class XFRBus:
 
         Returns zeros for unknown device IDs.
         """
-        pad = self._get_pad(device_id, core_name)
+        pad = self.pad_for(device_id, core_name)
         if pad is None:
             self._warn_unknown_once("XIN", device_id, "returning zeros")
             return bytes(length)
@@ -108,7 +109,7 @@ class XFRBus:
 
         Logs a warning for unknown device IDs.
         """
-        pad = self._get_pad(device_id, core_name)
+        pad = self.pad_for(device_id, core_name)
         if pad is None:
             self._warn_unknown_once("XOUT", device_id, "data discarded")
             return
@@ -120,7 +121,7 @@ class XFRBus:
 
         Logs a warning and returns zeros for unknown device IDs.
         """
-        pad = self._get_pad(device_id, core_name)
+        pad = self.pad_for(device_id, core_name)
         if pad is None:
             self._warn_unknown_once("XCHG", device_id, "data discarded")
             return bytes(len(data))

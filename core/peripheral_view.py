@@ -31,12 +31,13 @@ def read_crc(core) -> dict:
     return {"mode": mode, "value": value}
 
 
-def read_spad(sim_obj) -> dict:
+def read_spad(sim_obj, core: str | None = None) -> dict:
     """Return scratchpad contents as hex words per bank.
 
     Banks 0/1/2 hold R0–R29 (30 words); IPC holds R2–R9 (8 words).  A bank
-    whose device id is not a broadside id on the target (IPC on ICSS-M) is
-    left out, since firmware cannot reach it.
+    whose device id is not a broadside id on the target (IPC on ICSS-M) or
+    is unreachable by *core* (Bank1/2 and IPC on TX_PRU) is left out, since
+    firmware cannot reach it.
     """
     result = {}
     for device_id, key, count in [
@@ -47,7 +48,10 @@ def read_spad(sim_obj) -> dict:
     ]:
         if device_id not in sim_obj.capabilities.broadside_ids:
             continue
-        raw = sim_obj.xfr._pads[device_id].data
+        pad = sim_obj.xfr.pad_for(device_id, core)
+        if pad is None:
+            continue
+        raw = pad.data
         result[key] = [
             f"0x{int.from_bytes(raw[i*4:i*4+4], 'little'):08X}"
             for i in range(count)

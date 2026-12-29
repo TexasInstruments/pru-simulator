@@ -615,8 +615,61 @@ def test_mcp_and_headless_runner_support_tx_pru(sim_config, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 7. Rejected-load preservation
+# 7. Core-scoped SPAD view and rejected-load preservation
 # ---------------------------------------------------------------------------
+
+
+def test_tx_pru_spad_appears_in_read_spad_mcp_and_dashboard_views(sim_config, monkeypatch):
+    from core.peripheral_view import read_spad
+
+    cfg = sim_config(target="AM243x")
+    sim = Simulator(cfg)
+    assert sim.load("pru0", "ldi32 r2, 0x11112222\nxout 10, &r2, 4\nhalt\n") == []
+    assert sim.load("tx_pru0", "ldi32 r2, 0xAABBCCDD\nxout 10, &r2, 4\nhalt\n") == []
+    assert sim.load("tx_pru1", "ldi32 r2, 0x55667788\nxout 10, &r2, 4\nhalt\n") == []
+    for core in ("pru0", "tx_pru0", "tx_pru1"):
+        _run_until_halt(sim, core)
+
+    # Default read_spad() without core stays unchanged (shared PRU/RTU banks).
+    shared = read_spad(sim)
+    assert set(shared) == {"bank0", "bank1", "bank2", "ipc"}
+    assert shared["bank0"][2] == "0x11112222"
+
+    # Focused TX_PRU view shows only that core's private bank0.
+    spad_tx0 = read_spad(sim, "tx_pru0")
+    assert set(spad_tx0) == {"bank0"}
+    assert len(spad_tx0["bank0"]) == 30
+    assert spad_tx0["bank0"][2] == "0xAABBCCDD"
+
+    spad_tx1 = read_spad(sim, "tx_pru1")
+    assert set(spad_tx1) == {"bank0"}
+    assert spad_tx1["bank0"][2] == "0x55667788"
+
+    # MCP pru_peripherals passes the requested core.
+    mcp = PRUSimulatorMCP(config_path=cfg, simulator=sim)
+    mcp_tx0 = mcp.pru_peripherals("tx_pru0")["spad"]
+    assert set(mcp_tx0) == {"bank0"}
+    assert mcp_tx0["bank0"][2] == "0xAABBCCDD"
+    assert mcp.pru_peripherals("pru0")["spad"]["bank0"][2] == "0x11112222"
+
+    # Dashboard WebSocket state passes the requested core.
+    monkeypatch.setattr(srv, "sim", sim)
+    srv._clear_history()
+    with TestClient(srv.app).websocket_connect("/ws") as ws:
+        ws.send_json({"action": "get_state", "core": "tx_pru0"})
+        st0 = ws.receive_json()
+        assert set(st0["spad"]) == {"bank0"}
+        assert st0["spad"]["bank0"][2] == "0xAABBCCDD"
+
+        ws.send_json({"action": "get_state", "core": "tx_pru1"})
+        st1 = ws.receive_json()
+        assert set(st1["spad"]) == {"bank0"}
+        assert st1["spad"]["bank0"][2] == "0x55667788"
+
+        ws.send_json({"action": "get_state", "core": "pru0"})
+        stp = ws.receive_json()
+        assert set(stp["spad"]) == {"bank0", "bank1", "bank2", "ipc"}
+        assert stp["spad"]["bank0"][2] == "0x11112222"
 
 
 def test_rejected_load_preserves_labels_instructions_and_dashboard_state(sim_config, monkeypatch):

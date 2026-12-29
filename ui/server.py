@@ -1243,8 +1243,8 @@ def _read_crc(core) -> dict:
     return read_crc(core)
 
 
-def _read_spad(sim_obj) -> dict:
-    return read_spad(sim_obj)
+def _read_spad(sim_obj, core: str | None = None) -> dict:
+    return read_spad(sim_obj, core)
 
 
 def _io_mode(core, sd_data=None, perif_data=None, mux_sel=None) -> str:
@@ -1480,7 +1480,7 @@ def _state(core, at_breakpoint=False, captured=False):
         },
         "instructions": [{"addr": i.address, "text": i.source_text} for i in c.instructions],
         "labels": dict(c._parser.labels),   # name -> word address
-        "spad": _read_spad(sim),
+        "spad": _read_spad(sim, core),
         "xfr_shift_en": sim.xfr.xfr_shift_en,
         "mac": _read_mac(c),
         "crc": _read_crc(c),
