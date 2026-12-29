@@ -225,7 +225,7 @@ The MCP `pru_step_multicore` response includes total `lead_steps` on success,
 incomplete catch-up and core faults, so callers can account for partial batches.
 Multicore VCD waveform export (`pru_vcd_export_multicore`) runs a lead core and
 followers on the paced scheduler and writes one deterministic VCD (one scope per
-core, optional GPI and PWM) on a shared real-time picosecond axis, reporting
+core, optional GPI and PWM) on a shared real-time femtosecond axis, reporting
 per-core step/cycle counts and stop reasons.
 
 Multicore pacing executes complete instructions before catching up peer cores;
