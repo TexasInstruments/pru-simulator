@@ -44,14 +44,14 @@ ICSSG adds these IDs (SPRUIM2J Table 6-60, pp.572–573):
 | Widget | IDs |
 |---|---|
 | SUM32 (modelled per core on PRU0/1 and RTU0/1; BS RAM snoop store unmodelled) | 2, 38, 39, 47, 49 |
-| Stitch FIFO, queue pointer | 8, 9 |
+| Stitch FIFO, queue pointer (both unmodelled) | 8, 9 |
 | IPC SPAD, RX classifier | 15, 22 |
 | FDB / broadside RAM / RX data, depending on core and mode | 30–35, 38, 48, 49 |
 | XFR2PSI and shared access | 0x50–0x54, 0x58, 0x59 |
 | TX_PRU XFR2VBUS read | 0x64 |
 | XFR2TR | 0x70–0x72 |
 | Spinlock (modelled subsystem-wide, 64 flags; `SPINLOCK_FEED_REQ[63:0]` sticky bitmask/hook exposed, INTC routing not connected) | 0x90 |
-| BSWAP, queue empty | 0xA0–0xA2, 0xF0 |
+| BSWAP; queue empty (0xF0, unmodelled) | 0xA0–0xA2, 0xF0 |
 
 The fourth PSI receive thread, 0x54, supplements Table 6-60's abbreviated
 0x50–0x53 range: Table 6-108 (XFR STATUS has four `rx_ready`/`tx_ready` bits,
