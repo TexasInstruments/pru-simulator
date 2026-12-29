@@ -22,7 +22,7 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
 
 * **AM243x, AM64x (ICSSG)**: enabled (`0x00032400`..`0x000324FF`, `C21 = 0x00032400`).
 * **AM261x, AM263x (ICSSM)**: enabled (`0x00032400`..`0x000324FF`, `C21 = 0x00032400`).
-* **AM62x**: disabled (`mdio = False`; no MII/MDIO peripheral).
+* **AM62x**: not modelled on AM62x (`readme.md`: N/A).
 
 ## Register Map (`0x00032400` + offset)
 
@@ -31,7 +31,7 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
 | `0x00` | `MDIO_VERSION_REG` | `0x00070107` | Read-only (`MODID=7`, `REVMAJ=1`, `REVMINOR=7`) |
 | `0x04` | `MDIO_CONTROL_REG` | `0x810000FF` | `IDLE` [31] RO, `ENABLE` [30], `HIGHEST_USER_CHANNEL` [28:24]=1 RO, `PREAMBLE` [20], `FAULT` [19] R/W1C, `FAULT_DETECT_ENABLE` [18], `INT_TEST_ENABLE` [17], `CLKDIV` [15:0] |
 | `0x08` | `MDIO_ALIVE_REG` | `0x00000000` | R/W1C; bit *p* updated on poll or user read of PHY *p* |
-| `0x0C` | `MDIO_LINK_REG` | `0x00000000` | Read-only; updated on BMSR read or `MLINK` pin when `LINKSEL=1` |
+| `0x0C` | `MDIO_LINK_REG` | `0x00000000` | Read-only; updated on background poll of BMSR or `MLINK` pin when `LINKSEL=1` |
 | `0x10` | `MDIO_LINK_INT_RAW_REG` | `0x00000000` | Bits `[1:0]` R/W1C (W1S when `INT_TEST_ENABLE=1`) |
 | `0x14` | `MDIO_LINK_INT_MASKED_REG` | `0x00000000` | Bits `[1:0]` R/W1C; drives `MDIO_LINKINT[1:0]` |
 | `0x18` | `MDIO_LINK_INT_MASK_SET_REG` | `0x00000000` | Bit `0` R/W1S (State Change Mode mask) |
@@ -56,6 +56,14 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
 * **Clocking**: `MDCLK = clk_hz / (CLKDIV + 1)`, derived from simulated elapsed
   time on the shared `IepTimer` timeline (memory stalls included, independent of
   instruction count). `CLKDIV = 0` disables `MDCLK`.
+* **Instruction timing**: MDIO state is synced to the global timeline at the
+  start of each register access, so reads see time up to the end of the previous
+  instruction (rather than including the reading instruction's own stall
+  cycles).
+* **Reset and scheduled PHY events**: `hard_reset()` resets the controller
+  registers and state machine while keeping attached PHYs; scheduled
+  `set_link(at_ns=...)` events that have not fired survive `hard_reset()` and
+  are evaluated against the restarted timeline (time resets to `0`).
 * **Frame durations**:
   * Clause 22 (`CLAUS45[phy] == 0`): `64` MDCLK cycles with `PREAMBLE = 0`, or
     `32` MDCLK cycles with `PREAMBLE = 1`.
@@ -84,13 +92,20 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   implemented in `MDIO_CONTROL_REG`, while physical bus contention/fault
   injection is not modelled.
 * **Clause 45 post-increment**: not supported (per TRM 6.4.12.2.2).
+* **IDLE while enabled**: `IDLE` (`MDIO_CONTROL_REG[31]`) stays `0` for as long
+  as `ENABLE = 1` (even with `POLL_EN = 0` and no transaction pending), and
+  returns to `1` once `ENABLE` is cleared and any active frame finishes.
+* **Preamble suppression NACK**: when `PREAMBLE` disables the preamble, a PHY
+  with `preamble_suppression=False` does not answer (`ACK = 0`, `DATA = 0xFFFF`).
+* **Clock source**: `MDCLK` is derived from the PRU clock.
 
 ## PHY Model (`MdioPhy`)
 
 Attach a PHY at any address `0..31` via `sim.attach_phy(addr, MdioPhy(...))`:
 
 * Standard IEEE 802.3 Clause 22 registers `0..15` (`BMCR`, `BMSR` with
-  latched-low link status bit 2, `PHYIDR1`/`PHYIDR2` from `phy_id`, `ANAR`,
+  latched-low link status bit 2, `PHYIDR1`/`PHYIDR2` from `phy_id` — default
+  `0x20000001` is a placeholder, not a real OUI — `ANAR`,
   `ANLPAR`, `ANER`, `ANNPTR`, `CTRL1000`, `STAT1000`, `EXTSTAT`). No
   vendor-specific registers (`16..31` read `0` and ignore writes).
 * `phy.set_link(up, speed=..., at_ns=...)` applies link/speed changes

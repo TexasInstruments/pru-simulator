@@ -32,13 +32,13 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 })
 # icssg_pwm=False on AM261x: SPRUJB6B 7.3.1.2 lists the integrated PWM module
 # as not supported.  MDIO is present on both ICSSG (SPRUIM2J 6.4.12) and
-# ICSSM AM261x/AM263x (SPRUJB6B 7.3.11), and absent on AM62x.
+# ICSSM AM261x/AM263x (SPRUJB6B 7.3.11); not modelled on AM62x (readme: N/A).
 _ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True, True)
 _ICSSM = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False, True)
 _AM62X = DeviceCapabilities("V4", _ICSSM_IDS, False, False, False, False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
-            # AM62x: copied from AM261x, not verified on hardware; no MII/MDIO
+            # AM62x: copied from AM261x, not verified on hardware; MDIO not modelled (readme: N/A)
             "am62x": _AM62X}
 
 

@@ -9,7 +9,7 @@ Models the PRU-ICSSG / PRU-ICSSM MII_MDIO_V1P7 controller at PRU-local
 
 Transactions advance in MDC cycles derived from simulated elapsed time on the
 shared IepTimer timeline (`MDCLK = clk / (CLKDIV + 1)`), never by instruction
-count.  INTC routing is not connected in this base; interrupt outputs are
+count.  INTC routing is not connected yet; interrupt outputs are
 exposed via the masked/raw registers and the `on_interrupt` hook.
 """
 from __future__ import annotations
@@ -114,9 +114,9 @@ class MdioPhy:
     """Small IEEE 802.3 Clause 22 (and optional Clause 45) Ethernet PHY model.
 
     Implements standard Clause 22 registers 0..15 with latched-low BMSR[2] link
-    status, settable PHY ID, scheduled link/speed transitions in simulated time,
-    and optional Clause 45 MMD register space.  No vendor-specific registers
-    (16..31) are modelled.
+    status, settable PHY ID (default 0x20000001 is a placeholder, not a real OUI),
+    scheduled link/speed transitions in simulated time, and optional Clause 45
+    MMD register space.  No vendor-specific registers (16..31) are modelled.
     """
 
     def __init__(
@@ -137,12 +137,12 @@ class MdioPhy:
         self._link_up = bool(link_up)
         self._latched_link_low = not self._link_up
         self._speed = speed
-        self._c45_initial = {
+        self._c45_regs: dict[tuple[int, int], int] = {
             (mmd & 0x1F, reg & 0xFFFF): val & 0xFFFF
             for (mmd, reg), val in (clause45_regs or {}).items()
         }
-        self._c45_regs: dict[tuple[int, int], int] = dict(self._c45_initial)
         self._scheduled: list[tuple[Fraction, bool, int | None]] = []
+        self._on_schedule_change: Callable[[], None] | None = None
         self._regs = [0] * 32
         self._init_c22_regs()
         self._reset_bitbang()
@@ -201,6 +201,8 @@ class MdioPhy:
         at = Fraction(str(at_ns))
         self._scheduled.append((at, up, speed))
         self._scheduled.sort(key=lambda item: item[0])
+        if self._on_schedule_change is not None:
+            self._on_schedule_change()
 
     def _apply_link(self, up: bool, speed: int | None) -> None:
         if not up:
@@ -231,7 +233,7 @@ class MdioPhy:
                 val |= _BMSR_AN_COMPLETE
                 if not self._latched_link_low:
                     val |= _BMSR_LINK_STATUS
-                self._latched_link_low = False
+            self._latched_link_low = False
             return val
         if reg == _REG_PHYIDR1:
             return (self.phy_id >> 16) & 0xFFFF
@@ -410,6 +412,9 @@ class MdioController:
     def __init__(self, iep):
         self.iep = iep
         self._phys: dict[int, MdioPhy] = {}
+        # True when elapsed time can change MDIO state or a scheduled PHY event
+        # is pending.  A plain attribute: it is read after every instruction.
+        self.needs_sync = False
         self.on_interrupt: Callable[[str, int, bool], None] | None = None
         self._bus_cycle_units = iep.core_time_units("pru0", 1) - iep.core_time_units("pru0", 0)
         self.reset()
@@ -466,6 +471,14 @@ class MdioController:
         self._active_op: dict | None = None
         for phy in self._phys.values():
             phy._reset_bitbang()
+        self._update_needs_sync()
+
+    def _update_needs_sync(self) -> None:
+        self.needs_sync = (
+            self._enable
+            or not self._idle
+            or any(p._scheduled for p in self._phys.values())
+        )
 
     # -- PHY attachment & external pins ----------------------------------
 
@@ -473,15 +486,25 @@ class MdioController:
         """Attach *phy* (or a default `MdioPhy`) at MDIO address 0..31."""
         if not (0 <= addr <= 31):
             raise ValueError(f"PHY address {addr} out of range (0..31)")
+        old = self._phys.get(addr)
+        if old is not None and old is not phy and all(
+            p is not old for a, p in self._phys.items() if a != addr
+        ):
+            old._on_schedule_change = None
         if phy is None:
             phy = MdioPhy()
+        phy._on_schedule_change = self._update_needs_sync
         self._phys[addr] = phy
+        self._update_needs_sync()
         return phy
 
     def detach_phy(self, addr: int) -> None:
         if not (0 <= addr <= 31):
             raise ValueError(f"PHY address {addr} out of range (0..31)")
-        self._phys.pop(addr, None)
+        old = self._phys.pop(addr, None)
+        if old is not None and all(p is not old for p in self._phys.values()):
+            old._on_schedule_change = None
+        self._update_needs_sync()
 
     def phy(self, addr: int) -> MdioPhy | None:
         return self._phys.get(addr)
@@ -497,14 +520,7 @@ class MdioController:
             self._apply_mlink_channel(channel)
             self._refresh_interrupts()
 
-    # -- Interrupt outputs & active flag ---------------------------------
-
-    @property
-    def active(self) -> bool:
-        """True when time advancement can affect MDIO or scheduled PHY events."""
-        if self._enable or not self._idle:
-            return True
-        return any(bool(p._scheduled) for p in self._phys.values())
+    # -- Interrupt outputs ----------------------------------------------
 
     @property
     def link_int_raw(self) -> int:
@@ -571,6 +587,7 @@ class MdioController:
                     self._last_time_units = step_units
                 for phy in self._phys.values():
                     phy.apply_due_events(next_ns)
+                self._update_needs_sync()
                 if step_units == self._last_time_units and next_ns == max_ns and step_units == target_units:
                     break
                 if step_units <= self._last_time_units and next_ns < max_ns:
@@ -600,6 +617,7 @@ class MdioController:
                 if not self._enable:
                     self._idle = True
                     self._mdc_phase_units = 0
+                    self._update_needs_sync()
                     break
                 if not self._schedule_next():
                     if self._ipg_remaining > 0 and self._poll_en != 0:
@@ -618,6 +636,7 @@ class MdioController:
                 if not self._enable:
                     self._idle = True
                     self._mdc_phase_units = 0
+                    self._update_needs_sync()
                     break
 
         self._refresh_interrupts()
@@ -698,8 +717,6 @@ class MdioController:
             else:
                 ack = phy is not None and (phy.preamble_suppression or not self._preamble_dis)
                 data = phy.read_c22(reg_addr) if ack else 0xFFFF
-                if reg_addr == _REG_BMSR:
-                    self._update_link_from_read(phy_addr, ack, data)
             self._update_alive(phy_addr, ack)
             ua = (ua & ~_UA_DATA_MASK) | (data & _UA_DATA_MASK)
             if ack:
@@ -883,6 +900,7 @@ class MdioController:
                     if self._active_op is None:
                         self._idle = True
                         self._mdc_phase_units = 0
+                self._update_needs_sync()
 
         elif off == MDIO_ALIVE_REG:
             self._alive &= ~written
@@ -1077,6 +1095,7 @@ class MdioController:
         for addr, phy_snap in snap["phys"].items():
             if addr in self._phys:
                 self._phys[addr].restore(phy_snap)
+        self._update_needs_sync()
 
     def get_state(self) -> dict:
         self.advance_to(self.iep.global_time_units)

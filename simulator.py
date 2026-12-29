@@ -371,13 +371,14 @@ class Simulator:
             self.mdio = MdioController(self.iep)
             self.memory.add_region(MdioRegisterRegion(self.mdio))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
+        mdio = self.mdio if self.capabilities.mdio else None
         for name, core in self.cores.items():
             core.iep = self.iep
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
-                if hasattr(self, "mdio") and self.mdio.active:
-                    self.mdio.advance_to(self.iep.global_time_units)
+                if mdio is not None and mdio.needs_sync:
+                    mdio.advance_to(self.iep.global_time_units)
 
             core.cycle_observer = observe_cycles
 
