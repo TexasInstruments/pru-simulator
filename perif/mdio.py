@@ -165,6 +165,8 @@ class MdioPhy:
     def _reset_bitbang(self) -> None:
         self._bb_state = "PREAMBLE"
         self._bb_ones = 0
+        self._bb_synced = False
+        self._bb_saw_full_preamble = False
         self._bb_count = 0
         self._bb_shift = 0
         self._bb_c45 = False
@@ -257,6 +259,7 @@ class MdioPhy:
         if reg == _REG_BMCR:
             if value & _BMCR_RESET:
                 self._init_c22_regs()
+                self._bb_synced = False
             else:
                 self._regs[_REG_BMCR] = value & ~(_BMCR_RESET | _BMCR_RESTART_AN)
         elif reg in (_REG_ANAR, _REG_ANNPTR, _REG_CTRL1000):
@@ -288,15 +291,27 @@ class MdioPhy:
         if st == "PREAMBLE":
             if bit_in == 1:
                 self._bb_ones = min(self._bb_ones + 1, 32)
-            elif self._bb_ones >= 32:
+                if self._bb_ones >= 32:
+                    self._bb_synced = True
+            elif self._bb_ones >= 32 or (
+                self._bb_synced and self.preamble_suppression and self._bb_ones >= 1
+            ):
+                # IEEE 802.3 22.2.4.4.2: after observing a 32-bit preamble once,
+                # preamble-suppression PHYs accept frames preceded by >= 1 idle bit.
+                self._bb_saw_full_preamble = self._bb_ones >= 32
                 self._bb_state = "START1"
             else:
                 self._bb_ones = 0
         elif st == "START1":
-            self._bb_c45 = (bit_in == 0)
-            self._bb_state = "OP"
-            self._bb_count = 0
-            self._bb_shift = 0
+            if bit_in == 0 and not self._bb_saw_full_preamble:
+                # Clause 45 requires a full 32-bit preamble (TRM 6.4.12.2.2).
+                self._bb_state = "PREAMBLE"
+                self._bb_ones = 0
+            else:
+                self._bb_c45 = (bit_in == 0)
+                self._bb_state = "OP"
+                self._bb_count = 0
+                self._bb_shift = 0
         elif st == "OP":
             self._bb_shift = (self._bb_shift << 1) | bit_in
             self._bb_count += 1
@@ -381,7 +396,8 @@ class MdioPhy:
             "c45_regs": dict(self._c45_regs),
             "scheduled": list(self._scheduled),
             "bb": (
-                self._bb_state, self._bb_ones, self._bb_count, self._bb_shift,
+                self._bb_state, self._bb_ones, self._bb_synced,
+                self._bb_saw_full_preamble, self._bb_count, self._bb_shift,
                 self._bb_c45, self._bb_op, self._bb_phy, self._bb_reg,
                 self._bb_tx_data, self._bb_drive, self._bb_c45_mmd, self._bb_c45_addr,
             ),
@@ -395,7 +411,8 @@ class MdioPhy:
         self._c45_regs = dict(snap["c45_regs"])
         self._scheduled = list(snap["scheduled"])
         (
-            self._bb_state, self._bb_ones, self._bb_count, self._bb_shift,
+            self._bb_state, self._bb_ones, self._bb_synced,
+            self._bb_saw_full_preamble, self._bb_count, self._bb_shift,
             self._bb_c45, self._bb_op, self._bb_phy, self._bb_reg,
             self._bb_tx_data, self._bb_drive, self._bb_c45_mmd, self._bb_c45_addr,
         ) = snap["bb"]
@@ -560,10 +577,12 @@ class MdioController:
         if self.on_interrupt is not None:
             for ch in (0, 1):
                 bit = 1 << ch
-                if (new_link & bit) and not (self._last_linkint & bit):
-                    self.on_interrupt("link", ch, True)
-                if (new_user & bit) and not (self._last_userint & bit):
-                    self.on_interrupt("user", ch, True)
+                link_level = bool(new_link & bit)
+                if link_level != bool(self._last_linkint & bit):
+                    self.on_interrupt("link", ch, link_level)
+                user_level = bool(new_user & bit)
+                if user_level != bool(self._last_userint & bit):
+                    self.on_interrupt("user", ch, user_level)
         self._last_linkint = new_link
         self._last_userint = new_user
 
@@ -708,7 +727,7 @@ class MdioController:
                 if op["c45"]:
                     if phy.clause45:
                         phy.write_c45(reg_addr, op["c45_addr"], op["data"])
-                else:
+                elif phy.preamble_suppression or not self._preamble_dis:
                     phy.write_c22(reg_addr, op["data"])
         else:
             if op["c45"]:

@@ -1161,3 +1161,162 @@ def test_scheduled_link_change_applies_during_run_with_mdio_disabled():
     # A detached PHY no longer follows simulated time.
     sim.detach_phy(3)
     assert not sim.mdio.needs_sync
+
+
+def test_unanswering_phy_ignores_writes_clause22_and_clause45():
+    sim = Simulator(CFG_AM243X)
+    phy_no_sup = sim.attach_phy(1, MdioPhy(preamble_suppression=False, clause45=False))
+    phy_sup = sim.attach_phy(2, MdioPhy(preamble_suppression=True, clause45=False))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)  # 32 * 2 = 64 cycles
+
+    # Clause 22 write with PREAMBLE=1 to a PHY without preamble suppression -> no register change
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 4, 0x0141, write=True))
+    _advance_cycles(sim, 70)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+    assert phy_no_sup.read_c22(4) == 0x01E1
+
+    # Same frame to a PHY with preamble suppression updates ANAR
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 4, 0x0141, write=True))
+    _advance_cycles(sim, 70)
+    assert phy_sup.read_c22(4) == 0x0141
+
+    # Clause 45 write to Clause-22-only PHY and empty PHY -> no register change
+    _wr32(sim, OFF_CLAUS45, (1 << 1) | (1 << 9))
+    _wr32(sim, OFF_USER_ADDR0, 0x0010)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 3, 0xBEEF, write=True))
+    _advance_cycles(sim, 260)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+    assert phy_no_sup.read_c45(3, 0x0010) == 0
+
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(9, 3, 0xBEEF, write=True))
+    _advance_cycles(sim, 260)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+
+def test_manual_short_preamble_rules_after_reset():
+    sim = Simulator(CFG_AM243X)
+    phy_sup = sim.attach_phy(1, MdioPhy(phy_id=0x12345678, preamble_suppression=True, clause45=True))
+    phy_nosup = sim.attach_phy(2, MdioPhy(phy_id=0x87654321, preamble_suppression=False))
+    _wr32(sim, OFF_POLL, POLL_MANUALMODE)
+
+    def bb_clk(oe: int, pin: int) -> int:
+        _wr32(sim, OFF_MANUAL_IF, (oe << 1) | pin)
+        _wr32(sim, OFF_MANUAL_IF, MAN_MDCLK_O | (oe << 1) | pin)
+        return _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+
+    def bb_read_c22(phy_addr: int, reg: int, preamble_ones: int, *, trailing_idle: bool = True) -> tuple[int, int]:
+        for _ in range(preamble_ones):
+            bb_clk(1, 1)
+        hdr = (0b01 << 12) | (0b10 << 10) | ((phy_addr & 0x1F) << 5) | (reg & 0x1F)
+        for bit in range(13, -1, -1):
+            bb_clk(1, (hdr >> bit) & 1)
+        bb_clk(0, 0)
+        ta1 = bb_clk(0, 0)
+        val = 0
+        for _ in range(16):
+            val = (val << 1) | bb_clk(0, 0)
+        if trailing_idle:
+            bb_clk(0, 0)
+        return ta1, val
+
+    def bb_write_c22(phy_addr: int, reg: int, data: int, preamble_ones: int) -> None:
+        for _ in range(preamble_ones):
+            bb_clk(1, 1)
+        frame = (0b01 << 30) | (0b01 << 28) | ((phy_addr & 0x1F) << 23) | ((reg & 0x1F) << 18) | (0b10 << 16) | (data & 0xFFFF)
+        for bit in range(31, -1, -1):
+            bb_clk(1, (frame >> bit) & 1)
+
+    def bb_c45_addr(phy_addr: int, mmd: int, addr: int, preamble_ones: int) -> None:
+        for _ in range(preamble_ones):
+            bb_clk(1, 1)
+        frame = (0b00 << 30) | (0b00 << 28) | ((phy_addr & 0x1F) << 23) | ((mmd & 0x1F) << 18) | (0b10 << 16) | (addr & 0xFFFF)
+        for bit in range(31, -1, -1):
+            bb_clk(1, (frame >> bit) & 1)
+
+    # First frame after reset MUST have 32 ones even when preamble_suppression=True
+    assert bb_read_c22(1, 2, preamble_ones=4) == (1, 0xFFFF)
+    bb_write_c22(1, 4, 0x00A1, preamble_ones=4)
+    assert phy_sup.read_c22(4) == 0x01E1
+
+    # First frame with 32 ones succeeds and synchronizes PHYs on the bus
+    assert bb_read_c22(1, 2, preamble_ones=32) == (0, 0x1234)
+
+    # Subsequent Clause 22 read with 0 extra preamble bits (trailing_idle from previous read gave >= 1 idle bit)
+    assert bb_read_c22(1, 3, preamble_ones=0, trailing_idle=False) == (0, 0x5678)
+
+    # Explicit 1 idle bit works for subsequent Clause 22 write; 0 idle bits after write is rejected
+    bb_write_c22(1, 4, 0x00A1, preamble_ones=1)
+    assert phy_sup.read_c22(4) == 0x00A1
+    bb_write_c22(1, 4, 0x00FF, preamble_ones=0)
+    assert phy_sup.read_c22(4) == 0x00A1
+
+    # PHY without preamble_suppression rejects short preambles
+    assert bb_read_c22(2, 2, preamble_ones=1) == (1, 0xFFFF)
+    assert bb_read_c22(2, 2, preamble_ones=32) == (0, 0x8765)
+
+    # Clause 45 always requires 32 ones
+    phy_sup.write_c45(3, 0x0020, 0xABCD)
+    bb_c45_addr(1, 3, 0x0020, preamble_ones=1)
+    # Since short Clause 45 address frame was rejected, _bb_c45_addr stays 0
+    assert phy_sup._bb_c45_addr == 0
+
+    # After hard_reset(), the first manual frame again requires 32 ones
+    sim.hard_reset()
+    _wr32(sim, OFF_POLL, POLL_MANUALMODE)
+    assert bb_read_c22(1, 2, preamble_ones=1) == (1, 0xFFFF)
+    assert bb_read_c22(1, 2, preamble_ones=32) == (0, 0x1234)
+
+
+def test_on_interrupt_reports_deassertion_and_mcp_max_cycles_fires_once():
+    from mcp_server.server import PRUSimulatorMCP
+
+    sim = Simulator(CFG_AM243X)
+    events = []
+    sim.mdio.on_interrupt = lambda kind, ch, level: events.append((kind, ch, level))
+
+    # User interrupt: assert via INT_TEST_ENABLE, clear via W1C, re-assert, clear via MASK_CLEAR
+    _wr32(sim, OFF_USER_INT_MASK_SET, 0x1)
+    _wr32(sim, OFF_CONTROL, CTRL_INT_TEST_EN | 0xFF)
+    _wr32(sim, OFF_USER_INT_RAW, 0x1)
+    _wr32(sim, OFF_CONTROL, 0xFF)
+    _wr32(sim, OFF_USER_INT_RAW, 0x1)          # W1C deasserts
+    _wr32(sim, OFF_CONTROL, CTRL_INT_TEST_EN | 0xFF)
+    _wr32(sim, OFF_USER_INT_RAW, 0x1)
+    _wr32(sim, OFF_CONTROL, 0xFF)
+    _wr32(sim, OFF_USER_INT_MASK_CLR, 0x1)     # Mask clear deasserts
+
+    # Link interrupt: assert in normal mode, deassert by disabling LINKINT_ENABLE
+    _wr32(sim, OFF_USER_PHY_SEL0, PHYSEL_LINKINT_EN | 1)
+    _wr32(sim, OFF_CONTROL, CTRL_INT_TEST_EN | 0xFF)
+    _wr32(sim, OFF_LINK_INT_RAW, 0x1)
+    _wr32(sim, OFF_CONTROL, 0xFF)
+    _wr32(sim, OFF_USER_PHY_SEL0, 1)           # Clearing LINKINT_ENABLE deasserts
+
+    assert events == [
+        ("user", 0, True),
+        ("user", 0, False),
+        ("user", 0, True),
+        ("user", 0, False),
+        ("link", 0, True),
+        ("link", 0, False),
+    ]
+
+    # Budgeted run (max_cycles) in MCP server must not invoke on_interrupt on projection copy
+    mcp = PRUSimulatorMCP(CFG_AM243X)
+    mcp_events = []
+    mcp.sim.mdio.on_interrupt = lambda kind, ch, level: mcp_events.append((kind, ch, level))
+    mcp.sim.memory.write(MDIO_BASE + OFF_USER_INT_MASK_SET, (0x1).to_bytes(4, "little"))
+    mcp.sim.memory.write(MDIO_BASE + OFF_CONTROL, (CTRL_INT_TEST_EN | 0xFF).to_bytes(4, "little"))
+    mcp.pru_load(
+        "ldi r0, 1\n"
+        "sbco &r0, c21, 0x20, 4\n"   # INT_TEST_ENABLE=1 -> asserts user int 0
+        "ldi32 r0, 0x000000FF\n"
+        "sbco &r0, c21, 0x04, 4\n"   # INT_TEST_ENABLE=0
+        "ldi r0, 1\n"
+        "sbco &r0, c21, 0x20, 4\n"   # W1C -> deasserts user int 0
+        "halt\n"
+    )
+    res = mcp.pru_run_until(max_cycles=500)
+    assert res["reason"] == "halted"
+    assert mcp_events == [("user", 0, True), ("user", 0, False)]

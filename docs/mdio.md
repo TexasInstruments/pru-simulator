@@ -76,14 +76,19 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   polled round-robin with `IPG` MDCLK cycles between polls.
 * **Manual mode**: setting `MANUALMODE = 1` pauses the automatic state machine
   and routes `MDCLK_O`, `MDIO_OE`, and `MDIO_PIN` directly between
-  `MDIO_MANUAL_IF_REG` and the attached `MdioPhy` serial decoders.
+  `MDIO_MANUAL_IF_REG` and the attached `MdioPhy` serial decoders. A PHY with
+  `preamble_suppression=True` (IEEE 802.3 22.2.4.4.2 / BMSR MF preamble
+  suppression bit) accepts Clause 22 frames without the 32-bit preamble after at
+  least one idle `1` bit; the first frame after reset still requires 32
+  contiguous `1` bits, and Clause 45 frames always require 32 `1` bits.
 
 ## Interrupts and Assumptions
 
 * **Interrupt routing**: `MDIO_LINKINT[1:0]` and `MDIO_USERINT[1:0]` are
   reflected in the raw/masked registers, `MdioController.linkint`/`userint`, and
-  the `MdioController.on_interrupt` callback `(kind, channel, level)`. **INTC
-  routing is not connected yet** because INTC is not present on this base.
+  the `MdioController.on_interrupt` callback `(kind, channel, level)` (`True`
+  when asserted, `False` when deasserted). **INTC routing is not connected
+  yet** because INTC is not present on this base.
 * **Polling vs. Clause 45**: the TRM defines `USER_ADDR0/1` only for user
   channels, not for polling. Background polling always issues a Clause 22 read
   of BMSR (register 1); PHYs that do not respond to Clause 22 should have their
@@ -96,7 +101,8 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   as `ENABLE = 1` (even with `POLL_EN = 0` and no transaction pending), and
   returns to `1` once `ENABLE` is cleared and any active frame finishes.
 * **Preamble suppression NACK**: when `PREAMBLE` disables the preamble, a PHY
-  with `preamble_suppression=False` does not answer (`ACK = 0`, `DATA = 0xFFFF`).
+  with `preamble_suppression=False` does not answer (`ACK = 0`, `DATA = 0xFFFF`,
+  and writes do not alter its registers).
 * **Clock source**: `MDCLK` is derived from the PRU clock.
 
 ## PHY Model (`MdioPhy`)
