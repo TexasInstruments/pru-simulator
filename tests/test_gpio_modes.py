@@ -492,3 +492,127 @@ def test_two_core_shift_out_to_shift_in_wire():
         for off in range(len(tx_bits) - 28)
     }
     assert received in windows
+
+
+def test_gpecfg_gp_en_updates_stopped_outputs_immediately():
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    for grp in range(4):
+        port.set_loopback_group(grp, True)
+    wr(sim, 20, 4 << 8)  # fixed count 4, stop low, GP_EN=0
+    wr(sim, 8, (1 << 14) | (6 << 15))
+    port.write_r30((1 << 28) | 0x5554)
+    port.write_r30((1 << 29) | 0x0008)  # bit 3 is 1 (final bit of 4-bit packet)
+    port.write_r30((1 << 31) | 0xAAA8)
+    advance(port, 12)
+    assert rd(sim, 20) & (1 << 17)  # clock is now stopped
+    assert port.gpo == 0xAAA9
+    assert port.gpi & 0xFFFF == 0xAAA9
+    # Switching GP_EN=1 must update GPO2:15 and loopback without any clock edge.
+    wr(sim, 20, (4 << 8) | 64)
+    assert port.gpo == 0x5555
+    assert port.gpi & 0xFFFF == 0x5555
+    # Switching back to GP_EN=0 restores direct R30[15:2].
+    wr(sim, 20, 4 << 8)
+    assert port.gpo == 0xAAA9
+    assert port.gpi & 0xFFFF == 0xAAA9
+
+
+@pytest.mark.parametrize("high", [False, True])
+def test_fixed_count_mid_packet_disable_respects_stop_level(high):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    port.gpio_modes.record_edges = True
+    wr(sim, 20, (32 << 8) | (int(high) << 16))  # fixed count 32, CLK_FREE=0
+    wr(sim, 8, (1 << 14) | (2 << 15))  # half-period 1 cycle
+    port.write_r30((1 << 29) | 0x8001)  # bit 0 = 1, bit 15 = 1
+    port.write_r30((1 << 30) | 0xFFFF)
+    port.write_r30(1 << 31)  # bit 0 emitted before first edge
+    advance(port, 6)  # 3 rising edges (bits 1..3), still in SH0
+    port.write_r30(0)  # clear R30[31] mid-packet
+    advance(port, 40)
+    assert not port.gpio_modes.running
+    assert not port.gpio_modes.clear_data_pending
+    assert not (rd(sim, 20) & (1 << 17))  # count 32 did not expire -> DONE stays 0
+    assert rd(sim, 8) & (1 << 25) == 0
+    assert (port.gpo >> 1) & 1 == int(high)
+    if not high:
+        assert port.gpo & 1 == 0  # cleared after final falling edge
+    # Clock stays idle at the configured stop level until re-enabled.
+    before = list(port.gpio_modes.edges)
+    advance(port, 10)
+    assert port.gpio_modes.edges == before
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_reenable_before_shadow_boundary_cancels_pending_stop(free):
+    sim = make_sim()
+    port = sim.cores["pru0"].io_port
+    wr(sim, 20, (0x23 if free else (32 << 8)))
+    wr(sim, 8, (1 << 14) | (2 << 15))
+    port.write_r30((1 << 29) | 0xA55A)
+    port.write_r30((1 << 30) | 0x3CC3)
+    port.write_r30(1 << 31)
+    advance(port, 6)
+    port.write_r30(0)  # transient write without bit 31
+    assert port.gpio_modes.stop_pending
+    port.write_r30(1 << 31)  # re-assert enable before SH0 finishes
+    assert not port.gpio_modes.stop_pending
+    # Advance past the 16-bit boundary into SH1; shifting must continue.
+    advance(port, 30)
+    assert rd(sim, 8) & (1 << 25)  # now in SH1
+    assert port.gpio_modes.running
+
+
+def test_serial_output_r30_write_settles_reactive_device_once():
+    from perif.gpio_modes import GpioModes
+    from pru_io.device_model import DeviceModel, OPEN_DRAIN, PUSH_PULL
+    from pru_io.io_port import IOPort
+
+    class CountingDevice(DeviceModel):
+        name = "counter"
+        nets = {2: OPEN_DRAIN, 3: PUSH_PULL}
+
+        def __init__(self):
+            self.ticks = []
+
+        def tick(self, cycle, bus):
+            self.ticks.append((cycle, (bus >> 2) & 1))
+            return (1 << 3, ((bus >> 2) & 1) << 3)
+
+    # Standalone IOPort: DeviceBus.settle ticks every reactive device on call.
+    port = IOPort()
+    port.gpio_modes = GpioModes(port)
+    dev = CountingDevice()
+    port.attach_device(dev)
+    port.set_gpo_drive_mask(0x4)
+    port.gpio_modes.configure(1 << 14)
+    dev.ticks.clear()
+    port.write_r30(0x0004)
+    assert dev.ticks == [(0, 1)]
+    # Repeated write with unchanged physical pins must not tick again.
+    port.write_r30(0x0004)
+    assert dev.ticks == [(0, 1)]
+
+    # Simulator IOPort: verify tick_devices itself is called once per pin change.
+    sim = make_sim()
+    sim_port = sim.cores["pru0"].io_port
+    sim_dev = CountingDevice()
+    sim_port.attach_device(sim_dev)
+    sim_port.set_gpo_drive_mask(0x4)
+    wr(sim, 8, (1 << 14) | (2 << 15))
+    settle_calls = []
+    orig_tick_devices = sim_port.tick_devices
+    sim_port.tick_devices = lambda cycle: (
+        settle_calls.append((cycle, sim_port.gpo)), orig_tick_devices(cycle)
+    )[1]
+    sim_dev.ticks.clear()
+    sim_port.write_r30(0x0004)
+    assert settle_calls == [(0, 4)]
+    assert sim_dev.ticks == [(0, 1)]
+
+
+def test_asm_examples_have_register_maps():
+    for name in ("gpio_parallel_capture.asm", "gpio_shift_in.asm", "gpio_shift_out.asm"):
+        head = "\n".join(Path("source", name).read_text(encoding="utf-8").splitlines()[:6])
+        assert "; Register map:" in head
