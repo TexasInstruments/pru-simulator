@@ -26,10 +26,9 @@ Assumptions where SPRUIM2J Section 6.4.6.2.9 / Table 6-98 is silent or contradic
      for ``INT_SPIN_ID 0x90`` XOUT while its "Description" column says
      "during the XOUT R1.b3 transaction". Both ``&R1.b0, 1`` and ``&R1.b3, 1``
      are accepted, using ``R1.b0[5:0]`` as the selected flag.
-  3. Who may release: Table 6-98 does not explicitly state what happens when a
-     non-owner asserts ``own_req_clr``. Only the current owner of a flag may
-     release it; an XOUT from any other core (or on an unowned flag) leaves
-     ownership unchanged and increments :attr:`SpinlockBank.ignored_releases`.
+  3. Who may release: any core may release an owned flag (measured on an
+     AM2434). An XOUT on a free flag increments
+     :attr:`SpinlockBank.ignored_releases`.
   4. Re-acquisition by owner: If the core that already owns a flag executes
      ``XIN 0x90, &r1.b3, 1`` for that flag, ``R1.b3[0]`` returns ``1``
      ("1h: owned/won").
@@ -41,9 +40,8 @@ Assumptions where SPRUIM2J Section 6.4.6.2.9 / Table 6-98 is silent or contradic
      standing in for the 1-clock ``SPINLOCK_FEED_REQ`` pulse) and
      :attr:`SpinlockBank.on_freed` is invoked if set. INTC routing for
      ``SPINLOCK_FEED_REQ[63:0]`` is not connected yet.
-  7. Single-core reset: Section 6.4.6.2.9 is silent on per-core reset;
-     ``release_owner()`` drops flags owned by the reset core without setting
-     :attr:`SpinlockBank.freed_flags` or calling :attr:`SpinlockBank.on_freed`.
+  7. Single-core reset: a core that owns a flag keeps it across its own reset
+     (measured on an AM2434). Only :meth:`SpinlockBank.reset` clears flags.
 """
 
 from __future__ import annotations
@@ -96,9 +94,9 @@ class SpinlockBank:
         return current == requester
 
     def release(self, flag: int, requester: str) -> bool:
-        """Release *flag* only if *requester* is its current owner."""
+        """Release *flag*. Any core may release it, as measured on an AM2434."""
         idx = _check_flag(flag)
-        if self._owners[idx] != requester:
+        if self._owners[idx] is None:
             self.ignored_releases += 1
             return False
         self._owners[idx] = None
@@ -106,12 +104,6 @@ class SpinlockBank:
         if self.on_freed is not None:
             self.on_freed(idx)
         return True
-
-    def release_owner(self, requester: str) -> None:
-        """Clear all flags owned by *requester* (used on single-core reset)."""
-        for idx, current in enumerate(self._owners):
-            if current == requester:
-                self._owners[idx] = None
 
     def reset(self) -> None:
         """Reset all 64 ownership flags and status counters to power-on state."""
@@ -174,4 +166,4 @@ class SpinlockAccelerator(Accelerator):
         )
 
     def reset(self) -> None:
-        self.bank.release_owner(self.core_name)
+        """A core reset leaves the shared flags as they are."""

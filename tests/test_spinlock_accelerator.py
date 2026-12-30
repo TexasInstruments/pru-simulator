@@ -54,7 +54,7 @@ class TestSpinlockUnit:
         acc0.xout(1, b"\x00", 3)    # Table 6-98 Description text R1.b3
         assert sim.spinlock.owner(5) is None
 
-    def test_who_may_release_only_owner_can_clear(self):
+    def test_any_core_can_release(self):
         sim = _build_icssg_sim()
         pru0 = sim.cores["pru0"]
         pru1 = sim.cores["pru1"]
@@ -68,15 +68,11 @@ class TestSpinlockUnit:
         assert pru1.accelerators[0x90].xin(1, 1, 3) == b"\x00"
         assert rtu0.accelerators[0x90].xin(1, 1, 3) == b"\x00"
 
-        # Non-owners cannot release flag 7
+        # A non-owner releases flag 7; a second XOUT finds it already free
         pru1.accelerators[0x90].xout(1, b"\x00", 3)
         rtu0.accelerators[0x90].xout(1, bytes([7]), 0)
-        assert sim.spinlock.owner(7) == "PRU0"
-        assert sim.spinlock.ignored_releases == 2
-
-        # Owner can release flag 7, then PRU1 can acquire it
-        pru0.accelerators[0x90].xout(1, b"\x00", 3)
         assert sim.spinlock.owner(7) is None
+        assert sim.spinlock.ignored_releases == 1
         assert pru1.accelerators[0x90].xin(1, 1, 3) == b"\x01"
         assert sim.spinlock.owner(7) == "PRU1"
 
@@ -91,13 +87,8 @@ class TestSpinlockUnit:
         pru1.registers.write(1, 0, 8, 12)
 
         pru0.accelerators[0x90].xin(1, 1, 3)
-        # Non-owner release must not fire freed hook
+        # A release by any core transitions 1 -> 0 and records SPINLOCK_FEED_REQ
         pru1.accelerators[0x90].xout(1, b"\x00", 3)
-        assert freed_events == []
-        assert sim.spinlock.freed_flags == 0
-
-        # Owner release transitions 1 -> 0 and records SPINLOCK_FEED_REQ hook
-        pru0.accelerators[0x90].xout(1, b"\x00", 3)
         assert freed_events == [12]
         assert sim.spinlock.freed_flags == (1 << 12)
 
@@ -139,8 +130,9 @@ class TestSpinlockUnit:
         assert bank.acquire(5, "PRU0") is True
         assert bank.release(5, "PRU0") is True
         assert bank.acquire(6, "PRU1") is True
+        assert bank.release(6, "PRU0") is True
         assert bank.release(6, "PRU0") is False
-        assert bank.freed_flags == (1 << 5)
+        assert bank.freed_flags == (1 << 5) | (1 << 6)
         assert bank.ignored_releases == 1
 
         bank.reset()
@@ -251,21 +243,13 @@ class TestSpinlockPacedContention:
         assert (sim.registers("pru1")[1] >> 24) & 1 == 0
         assert sim.spinlock.owner(9) == "RTU0"
 
-    def test_assembly_release_via_r1_b0_and_non_owner_cannot_release(self):
+    def test_assembly_non_owner_release_via_r1_b0(self):
         sim = _build_icssg_sim()
         assert sim.load("pru0", "ldi r1.b0, 15\nxin 0x90, &r1.b3, 1\nhalt") == []
         assert sim.load("rtu1", "ldi r1.b0, 15\nxout 0x90, &r1.b0, 1\nhalt") == []
         sim.cores["pru0"].run(10)
         sim.cores["rtu1"].run(10)
-        # Non-owner RTU1 could not release PRU0's lock
-        assert sim.spinlock.owner(15) == "PRU0"
-        assert sim.spinlock.ignored_releases == 1
-
-        # Owner PRU0 releases via XOUT &r1.b0, 1 (without resetting the core)
-        assert sim.load("pru0", "ldi r1.b0, 15\nxout 0x90, &r1.b0, 1\nhalt") == []
-        sim.cores["pru0"].pc = 0
-        sim.cores["pru0"].halted = False
-        sim.cores["pru0"].run(10)
+        # Non-owner RTU1 released PRU0's lock
         assert sim.spinlock.owner(15) is None
         assert sim.spinlock.freed_flags & (1 << 15)
 
@@ -275,27 +259,27 @@ class TestSpinlockPacedContention:
 # ---------------------------------------------------------------------------
 
 class TestSpinlockLifecycle:
-    def test_single_core_reset_releases_only_that_cores_locks(self):
+    def test_single_core_reset_keeps_locks_and_hard_reset_clears_them(self):
         sim = _build_icssg_sim()
         sim.cores["pru0"].registers.write(1, 0, 8, 1)
         sim.cores["pru1"].registers.write(1, 0, 8, 2)
         assert sim.cores["pru0"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
         assert sim.cores["pru1"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
 
-        # Trigger a release (sets freed_flags) and a non-owner XOUT (bumps ignored_releases)
+        # Set both status counters: one release, then an XOUT on the free flag
+        sim.cores["pru0"].registers.write(1, 0, 8, 3)
+        assert sim.cores["pru0"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
         sim.cores["pru0"].accelerators[0x90].xout(1, b"\x00", 3)
-        sim.cores["pru0"].registers.write(1, 0, 8, 2)
         sim.cores["pru0"].accelerators[0x90].xout(1, b"\x00", 3)
-        assert sim.spinlock.freed_flags == (1 << 1)
+
+        sim.reset("pru0")
+        assert sim.spinlock.owner(1) == "PRU0"
+        assert sim.spinlock.owner(2) == "PRU1"
+        assert sim.spinlock.freed_flags == (1 << 3)
         assert sim.spinlock.ignored_releases == 1
 
-        sim.cores["pru0"].registers.write(1, 0, 8, 1)
-        assert sim.cores["pru0"].accelerators[0x90].xin(1, 1, 3) == b"\x01"
-        sim.reset("pru0")
-        assert sim.spinlock.owner(1) is None
-        assert sim.spinlock.owner(2) == "PRU1"
-
         sim.hard_reset()
+        assert sim.spinlock.owner(1) is None
         assert sim.spinlock.owner(2) is None
         assert sim.spinlock.freed_flags == 0
         assert sim.spinlock.ignored_releases == 0

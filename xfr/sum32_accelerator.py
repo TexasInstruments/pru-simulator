@@ -17,13 +17,9 @@ Register mapping (Table 6-94):
              32-bit SUM value; the read event self-clears the SUM to 0.
 
 Assumptions where SPRUIM2J Section 6.4.6.2.6 is silent or contradicts itself:
-  1. Accumulation width: Section 6.4.6.2.6 states SUM32 "is used to help
-     generate UDP checksum" and returns a "32-bit SUM value" from 32-byte
-     XOUTs (R2-R9), without specifying the internal adder lane width. This
-     model sums the sixteen 16-bit little-endian halfwords of each 32-byte
-     block into a 32-bit wrapping accumulator ``(sum + sum(h0..h15)) &
-     0xFFFFFFFF`` so firmware can fold R29 into a 16-bit RFC 1071 UDP
-     checksum.
+  1. Accumulation: the TRM does not state the adder. Measured on an AM2434:
+     the eight 32-bit words of R2-R9 are added with end-around carry (32-bit
+     ones' complement).
   2. Read ID vs prose: Table 6-93 assigns XFR ID 2 to XIN (read) and IDs
      49/47 (PRU) and 38/39 (RTU_PRU) to XOUT (write), while Table 6-91 marks
      49/38 write-only. The prose sentence "An XIN with either mode's Device
@@ -31,8 +27,10 @@ Assumptions where SPRUIM2J Section 6.4.6.2.6 is silent or contradicts itself:
      Table 6-93 and Table 6-91 (XIN is accepted on ID 2 only).
   3. Pipeline timing: Section 6.4.6.2.6 mentions a 2-cycle operation plus
      1-cycle read pipe ("can see up to 2 cycle stall ... FW must insure 3
-     NOPs"). Accumulation and readback are modelled immediately without
-     unverified stall injection.
+     NOPs"). The model accumulates and reads back immediately, so it does not
+     catch missing NOPs. Measured on an AM2434: with 0 or 1 NOP between the
+     XOUT and the XIN, the XIN returns 0 and the sum is lost; with 2 or more
+     it returns the full sum. Firmware should keep the 3 NOPs the TRM asks for.
   4. BS RAM snoop mode (IDs 49/38): Broadside RAM itself (IDs 48/30) is not
      modelled in this simulator, so XOUT to 49/38 updates SUM32 without writing
      to a separate BS RAM backing store.
@@ -75,17 +73,20 @@ class SUM32Unit:
         self.sum: int = 0
 
     def accumulate(self, data: bytes) -> None:
-        """Accumulate sixteen 16-bit little-endian halfwords from a 32-byte XOUT."""
+        """Add eight 32-bit little-endian words with end-around carry."""
         if len(data) != SUM32_WRITE_BYTES:
             raise ValueError(
                 f"SUM32 requires {SUM32_WRITE_BYTES} bytes (SPRUIM2J Table 6-94); "
                 f"got {len(data)}"
             )
-        chunk_sum = sum(
-            int.from_bytes(data[offset:offset + 2], "little")
-            for offset in range(0, SUM32_WRITE_BYTES, 2)
+        total = self.sum + sum(
+            int.from_bytes(data[offset:offset + 4], "little")
+            for offset in range(0, SUM32_WRITE_BYTES, 4)
         )
-        self.sum = (self.sum + chunk_sum) & 0xFFFFFFFF
+        # End-around carry, as measured on an AM2434.
+        while total >> 32:
+            total = (total & 0xFFFFFFFF) + (total >> 32)
+        self.sum = total
 
     def read_and_clear(self) -> bytes:
         """Return the 32-bit SUM value (little-endian) and self-clear to 0."""

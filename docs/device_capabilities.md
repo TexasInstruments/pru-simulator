@@ -43,7 +43,7 @@ ICSSG adds these IDs (SPRUIM2J Table 6-60, pp.572–573):
 
 | Widget | IDs |
 |---|---|
-| SUM32 (modelled per core on PRU0/1 and RTU0/1; BS RAM snoop store unmodelled) | 2, 38, 39, 47, 49 |
+| SUM32 (modelled per core on PRU0/1 and RTU0/1; BS RAM snoop store and the 3 NOPs needed before the XIN unmodelled) | 2, 38, 39, 47, 49 |
 | Stitch FIFO, queue pointer (both unmodelled) | 8, 9 |
 | IPC SPAD, RX classifier | 15, 22 |
 | FDB / broadside RAM / RX data, depending on core and mode | 30–35, 38, 48, 49 |

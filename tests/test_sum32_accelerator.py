@@ -16,13 +16,14 @@ from xfr.xfr_bus import XFRBus
 def _hand_sum32_reference(payload: bytes) -> int:
     """Reference 32-bit SUM32 over arbitrary bytes (zero-padded to 32-byte blocks).
 
-    Each 32-byte XOUT sums sixteen 16-bit little-endian halfwords into a 32-bit
-    unsigned accumulator.
+    Each 32-byte XOUT adds eight 32-bit little-endian words with end-around
+    carry (measured on an AM2434).
     """
     padded = payload + bytes((-len(payload)) % 32)
     total = 0
-    for off in range(0, len(padded), 2):
-        total = (total + int.from_bytes(padded[off:off + 2], "little")) & 0xFFFFFFFF
+    for off in range(0, len(padded), 4):
+        total += int.from_bytes(padded[off:off + 4], "little")
+        total = (total & 0xFFFFFFFF) + (total >> 32)
     return total
 
 
@@ -56,11 +57,12 @@ class TestSUM32Unit:
 
         block = b"".join((i + 1).to_bytes(2, "little") for i in range(16))
         xout_acc.xout(2, block, 0)
-        assert unit.sum == sum(range(1, 17))
+        expected = _hand_sum32_reference(block)
+        assert unit.sum == expected
 
         # XIN reads 4 bytes at R29 and self-clears the SUM
         raw = xin_acc.xin(29, 4, 0)
-        assert int.from_bytes(raw, "little") == sum(range(1, 17))
+        assert int.from_bytes(raw, "little") == expected
         assert unit.sum == 0
         assert int.from_bytes(xin_acc.xin(29, 4, 0), "little") == 0
 
@@ -72,10 +74,10 @@ class TestSUM32Unit:
         xout_acc = SUM32Accelerator(unit, 47, "PRU0")
         xin_acc = SUM32Accelerator(unit, 2, "PRU0")
 
-        # 0xFFFF_FFF0 + 0x0020 wraps modulo 2^32 to 0x0000_0010
+        # 0xFFFF_FFF0 + 0x0020: the carry comes back into bit 0
         xout_acc.xout(2, b"\x20\x00" + bytes(30), 0)
-        assert unit.sum == 0x0000_0010
-        assert int.from_bytes(xin_acc.xin(29, 4, 0), "little") == 0x0000_0010
+        assert unit.sum == 0x0000_0011
+        assert int.from_bytes(xin_acc.xin(29, 4, 0), "little") == 0x0000_0011
 
     @pytest.mark.parametrize("start_reg,start_byte,length", [
         (3, 0, 32),
@@ -311,7 +313,7 @@ class TestSUM32Assembly:
         assert sim.cores["pru0"].counters.cycles == 3
 
     def test_fixed_hand_computed_vector_literal(self):
-        """Hand-computed 32-byte vector 0x01..0x20 verifies 16-bit LE lane sum literally."""
+        """Hand-computed 32-byte vector 0x01..0x20 verifies the 32-bit end-around-carry sum literally."""
         sim = _build_icssg_sim()
         payload = bytes(range(1, 33))
         _write_bytes_to_shared(sim, 0x10000, payload)
@@ -332,8 +334,8 @@ class TestSUM32Assembly:
         assert sim.load("pru0", asm) == []
         sim.cores["pru0"].run(100)
         regs = sim.registers("pru0")
-        # 0x0201 + 0x0403 + ... + 0x201F = 0x11100; folded = 0x1101; ~0x1101 = 0xEEFE
-        assert regs[29] == 0x11100
+        # Word sum with end-around carry = 0x90888078 (as read on an AM2434); folded = 0x1101; ~0x1101 = 0xEEFE
+        assert regs[29] == 0x90888078
         assert regs[28] & 0xFFFF == 0xEEFE
 
 
