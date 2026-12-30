@@ -24,6 +24,13 @@ BLOCK_INDEX_MASK = 0xFF
 AM335X_BLOCK_INDEX_MASK = 0x0F
 
 
+def default_constant_table(target: str = "am243x") -> "ConstantTable":
+    """Empty table with the C24-C31 rules of *target* (a normalized name)."""
+    if target == "am335x":
+        return ConstantTable(AM335X_POINTER_BASES, AM335X_BLOCK_INDEX_MASK)
+    return ConstantTable()
+
+
 class ConstantTable:
     """Holds 32 constant entries (C0-C31) used by LBCO/SBCO instructions.
 

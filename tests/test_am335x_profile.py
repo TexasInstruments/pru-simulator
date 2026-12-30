@@ -14,7 +14,12 @@ from pathlib import Path
 import pytest
 
 from core.device_capabilities import get_device_capabilities
+from core.pru_core import PRUCore
+from mem.constant_table import ConstantTable
+from mem.memory_bus import MemoryBus
+from pru_io.io_port import IOPort
 from simulator import Simulator
+from xfr.xfr_bus import XFRBus
 
 ROOT = Path(__file__).resolve().parents[1]
 AM335X = str(ROOT / "config" / "memory_am335x.cfg")
@@ -384,6 +389,22 @@ def test_ctbir_block_index_width(config, c24, c25):
         if index == 0x10:
             assert table.resolve(25) == c25
     assert got == c24
+
+
+# A core built without a table gets its target's C24-C31 rules, and a table
+# passed in is kept as it is.
+@pytest.mark.parametrize("target,want", [
+    ("AM335x", [0x000, 0x2800, 0x49001200, 0x40300000, 0x80008000]),
+    ("am62x", [0x1000, 0x3800, 0xD0001200, 0xE0300000, 0xF0008000]),
+])
+def test_bare_core_uses_its_targets_constant_table(target, want):
+    core = PRUCore("PRU0", MemoryBus(), XFRBus(), IOPort(), target=target)
+    for reg, value in ((0, 0x00180010), (2, 0x00120100), (3, 0x00803000)):
+        core.constant_table.write_ctrl(reg, value)
+    assert [core.constant_table.resolve(n) for n in (24, 25, 29, 30, 31)] == want
+    own = ConstantTable()
+    assert PRUCore("PRU0", MemoryBus(), XFRBus(), IOPort(), own,
+                   target=target).constant_table is own
 
 
 # The same through LBCO. CTBIR0 and the RAM words are written from the host,

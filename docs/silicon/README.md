@@ -143,11 +143,12 @@ timing registers only; for the three scratchpad XCHG programs
           docs/silicon/am335x_profile/ddr_isolated_10_runs.jsonl
 
   The model uses the commonest cost: 48 / 55 / 63 for 4 / 32 / 64 B.
-- 6 have no CYCLE read, so `compare.py` checks only their marker: `_30` (CRC),
-  `_43` (MAC), `_44`-`_46` (scratchpad) and `_53` (SYSCFG through C4). Checked
+- 9 have no CYCLE read, so `compare.py` checks only their marker: `_30` (CRC),
+  `_43` (MAC), `_44`-`_46` (scratchpad banks), `_47`-`_49` (scratchpad XCHG)
+  and `_56` (SYSCFG through C4). Checked
   by hand, their raw words equal the simulator's apart from r27, which holds
   CONTROL (silicon reads 0x800B, the simulator 0x8: its status bits are not
-  modelled), and, in `_53`, the SYSCFG reset value the test reads back.
+  modelled), and, in `_56`, the SYSCFG reset value the test reads back.
 
 **Not run:**
 - The fault tests. They check that unmodelled blocks are left unmapped.

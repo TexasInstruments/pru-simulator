@@ -23,8 +23,8 @@ from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
-    AM335X_BLOCK_INDEX_MASK, AM335X_POINTER_BASES, ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET,
-    POINTER_BASES, PROGRAMMABLE_FIRST)
+    ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST,
+    default_constant_table)
 from xfr.xfr_bus import XFRBus
 from pru_io.device_model import DeviceBus, DeviceModel
 from pru_io.io_port import IOPort
@@ -811,8 +811,7 @@ class Simulator:
         """
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
         target = self._device_target(self._get_device_config(config_path)).lower()
-        table = (ConstantTable(AM335X_POINTER_BASES, AM335X_BLOCK_INDEX_MASK)
-                 if target == "am335x" else ConstantTable(POINTER_BASES))
+        table = default_constant_table(target)
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
         # AM335x never takes AM243x's table in place of its own: with neither
         # beside the config, it gets the empty table, as a config with no

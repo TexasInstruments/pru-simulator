@@ -26,7 +26,7 @@ from core.counters import CycleCounters
 from core.parser import Parser, Instruction
 from core.operands import Register, Immediate, BitField, Label, MVIOperand
 from mem.memory_bus import MemoryBus
-from mem.constant_table import ConstantTable
+from mem.constant_table import ConstantTable, default_constant_table
 from xfr.xfr_bus import XFRBus, IPC_SPAD, SPAD_BANK0, SPAD_BANK1, SPAD_BANK2
 from pru_io.io_port import IOPort
 from xfr.accelerator import Accelerator
@@ -122,7 +122,9 @@ class PRUCore:
         self.memory = memory
         self.xfr = xfr
         self.io_port = io_port
-        self.constant_table: ConstantTable = constant_table if constant_table is not None else ConstantTable()
+        self.constant_table: ConstantTable = (
+            constant_table if constant_table is not None
+            else default_constant_table(self.target))
         # PRU1/RTU1 see DRAM1 at local 0x0000 and DRAM0 at 0x2000. See
         # _map_data_addr.
         self.dram_swap = dram_swap
