@@ -130,8 +130,8 @@ The simulator loads `memory.cfg` at startup. Six built-in configs are provided i
 | `memory_am243x.cfg` | AM243x | Default |
 | `memory_am64x.cfg` | AM64x | Same PRU_ICSSG as AM243x (the A53 cores are not modeled); uses `constants_am243x.cfg` |
 | `memory_am263x.cfg` | AM263x | |
-| `memory_am261x.cfg` | AM261x | MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
-| `memory_am261x_200mhz.cfg` | AM261x | 200 MHz ICSSM clock variant: MSRAM 12 + 10 cycles per word. `memory_am261x.cfg` is the 225 MHz SDK default (12 + 9 per word) |
+| `memory_am261x.cfg` | AM261x | SDK clocks: 225 MHz ICSSM core clock, MSRAM 12 + 9 cycles per word. MSRAM burst timing measured on LP-AM261; selected by cfg file, not by target |
+| `memory_am261x_200mhz.cfg` | AM261x | ICSSM core clock on SYS_CLK, 200 MHz: MSRAM 12 + 10 cycles per word, or 13 + 1 with `CORE_SYNC` set (see below). Cycle counts measured on a 500 MHz-grade LP-AM261, where SYS_CLK is 250 MHz |
 | `memory_am62x.cfg` | AM62x | Copied from AM261x; MS_RAM sized to the 64 KB OCRAM at 0x70000000 (SPRUIV7C). Timing not verified on hardware |
 
 Switch config by editing `memory.cfg` or copying one of the `config/` files over it.
@@ -142,6 +142,19 @@ Clock keys in the `[device]` section:
 |---|---|---|
 | `pru_clock_mhz` | every PRU/RTU core, and the IEP OCP clock | 200 |
 | `iep_clock_mhz` | IEP while ICSS CFG `IEPCLK` bit 0 is clear | 200 |
+
+The AM261x and AM263x/AM263Px presets leave `iep_clock_mhz` at its 200 MHz default. On AM261x the IEP's default clock is SYS_CLK, which is 200 MHz on a 400 MHz R5F-grade part. A 500 MHz-grade part such as the LP-AM261 E2 runs SYS_CLK at 250 MHz (measured against the R5F PMU and the 25 MHz crystal); set `iep_clock_mhz = 250`, and `pru_clock_mhz = 250` in `memory_am261x_200mhz.cfg`, to model it.
+
+### CORE_SYNC and the MSRAM fast path
+
+ICSS CFG `CORE_SYNC_REG` (C4 + 0x3C, PRU address `0x0002603C`, bit 0 `CORE_VBUSP_SYNC_EN`) is mapped on every target. When the ICSS core clock is synchronous to the VBUSP interface clock, setting it removes the clock-domain crossing on PRU reads of SoC memory. A memory section opts in with two keys, used instead of `read_latency` / `per_word_latency` while the bit is set:
+
+| Key | Meaning |
+|---|---|
+| `sync_read_latency` | First-word read stalls while `CORE_SYNC` is set |
+| `sync_per_word_latency` | Stalls per further 32-bit word while `CORE_SYNC` is set |
+
+Set both or neither. `memory_am261x_200mhz.cfg` sets them for `MS_RAM` from LP-AM261 silicon: LBBO costs 14 / 17 / 21 / 29 cycles for 4 / 16 / 32 / 64 B with the bit set, against 22 / 52 / 92 / 172 without it. Stores are unchanged (5 / 9 / 17 cycles for 16 / 32 / 64 B in both modes). On silicon, clearing the bit after setting it hangs the PRU on its next MSRAM read until a power cycle; the simulator faults that read (and every later read of a region with sync timing) until `hard_reset()`. Set the bit once at init and leave it set. The 225 MHz preset has no sync timing, because the SDK's DPLL_ETH core clock is not synchronous to VBUSP and that combination was not measured.
 
 Omitting `pru_clock_mhz` preserves the simulator's 200 MHz core default; all PRU and RTU cores always share this one frequency (the removed `pru1_clock_mhz` key is rejected with an error). Explicitly configured rates, including 250 MHz, remain unchanged. The external IEP defaults independently to 200 MHz, the rate the TRM gives for ICSSG_IEP_CLK (SPRUIM2J §6.4.13.2.4). Core and IEP clocks remain independently configurable, including positive fractional MHz values, and changing the core speed leaves the external IEP clock unchanged. Firmware's IEPCLK register selects which configured source drives the timer.
 

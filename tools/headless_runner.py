@@ -19,6 +19,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from mem.regions import CoreSyncDesyncError  # noqa: E402
 from simulator import Simulator  # noqa: E402
 
 
@@ -165,6 +166,7 @@ def _state(sim: Simulator, core: str, steps: int) -> dict:
     status = sim.status()[core]
     return {
         "cycles": status["cycles"],
+        "fault": status["fault"],
         "halted": status["halted"],
         "instruction_count": status["instruction_count"],
         "pc": status["pc"],
@@ -296,7 +298,12 @@ def _next_instruction_cycle_bounds(sim: Simulator, core: str) -> tuple[int, int]
     if instruction.opcode in ("LBBO", "LBCO"):
         # Ask the region (with the requesting core), so the runner and the core
         # cannot disagree about reads such as the MSRAM line-crossing cost.
-        minimum = 1 + region.deterministic_read_stalls(address, length, requester=pru.name)
+        try:
+            minimum = 1 + region.deterministic_read_stalls(address, length, requester=pru.name)
+        except CoreSyncDesyncError:
+            # The core will fault this read (core.fault) without stalling; let it
+            # run so the fault is reported as a core fault, not a runner crash.
+            return 1, 1
         return minimum, minimum + region.jitter
     # Stores are deterministic: ask the region, so penalties such as the
     # misaligned multi-word store cost (#77) are never re-derived here.
@@ -371,6 +378,11 @@ def run(args: argparse.Namespace) -> tuple[int, dict]:
         steps += 1
         after = sim.status()[args.core]
 
+        # A faulting access halts the core too, so check it before accepting a
+        # halt (or any other condition) as success.
+        if after["fault"] is not None:
+            reason = "core_fault"
+            break
         if condition_met():
             reason = "halted" if args.until == "halt" else "condition_met"
             break

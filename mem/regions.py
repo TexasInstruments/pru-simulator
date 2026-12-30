@@ -3,6 +3,14 @@
 import random
 
 
+class CoreSyncDesyncError(ValueError):
+    """A PRU read of a CORE_SYNC-timed region after CORE_SYNC_REG bit 0 was cleared.
+
+    Subclasses ValueError so the PRU core records it as an ordinary LBBO/LBCO
+    fault; tools that only bound cycles (headless runner) can tell it apart.
+    """
+
+
 class MemoryRegion:
     """A named memory region with configurable read/write latency and jitter."""
 
@@ -19,6 +27,8 @@ class MemoryRegion:
         line_bytes: int = 0,
         line_cross_fit: int = 0,
         line_readers: tuple[str, ...] = (),
+        sync_read_latency: int | None = None,
+        sync_per_word_latency: int | None = None,
     ):
         self.name = name
         self.base_addr = base_addr
@@ -32,8 +42,22 @@ class MemoryRegion:
         self.misaligned_write_penalty = misaligned_write_penalty
         # Cycles charged for each 32-bit word after the first of a burst read.
         # 1 is the original model; LP-AM261 MSRAM measures 9 at the SDK's
-        # 225 MHz ICSSM clock and 10 at 200 MHz.
+        # 225 MHz ICSSM clock and 10 with the ICSSM clock on SYS_CLK.
         self.per_word_latency = per_word_latency
+        # Read timing while ICSS CFG CORE_SYNC_REG bit 0 is set (mem/core_sync.py).
+        # Both or neither: a region without them ignores CORE_SYNC.
+        if (sync_read_latency is None) != (sync_per_word_latency is None):
+            raise ValueError(
+                f"region '{name}': set both sync_read_latency and "
+                "sync_per_word_latency, or neither")
+        if sync_read_latency is not None and (sync_read_latency < 0
+                                              or sync_per_word_latency < 0):
+            raise ValueError(f"region '{name}': sync latencies must be nonnegative")
+        self.sync_read_latency = sync_read_latency
+        self.sync_per_word_latency = sync_per_word_latency
+        # The simulator attaches its CoreSyncRegisterRegion here when the
+        # region has sync timing; None means always use the base timing.
+        self.core_sync = None
         if line_bytes < 0 or line_bytes % 4:
             raise ValueError("line_bytes must be zero or a positive multiple of 4")
         if line_cross_fit < 0:
@@ -91,11 +115,33 @@ class MemoryRegion:
         local = addr - self.base_addr
         self._data[local : local + len(data)] = data
 
+    def _read_timing(self, addr: int, requester: str | None = None) -> tuple[int, int]:
+        """Return (read_latency, per_word_latency) for the current CORE_SYNC state."""
+        sync = self.core_sync
+        if sync is None or self.sync_read_latency is None:
+            return self.read_latency, self.per_word_latency
+        if sync.desynced:
+            if requester is None:
+                # Host, debugger, UI and XFR reads: the silicon evidence covers
+                # only the PRU's own OCP read, so keep them working (base timing)
+                # and let the user inspect memory after the fault.
+                return self.read_latency, self.per_word_latency
+            # LP-AM261 silicon: the PRU hangs on its next MSRAM read and only a
+            # power cycle recovers it. Fault the read instead of hanging.
+            raise CoreSyncDesyncError(
+                f"read at 0x{addr:08X} in region '{self.name}' after CORE_SYNC_REG "
+                "bit 0 was cleared once set: on silicon this read never completes "
+                "and the board needs a power cycle (hard_reset() clears the model)")
+        if sync.sync_enabled:
+            return self.sync_read_latency, self.sync_per_word_latency
+        return self.read_latency, self.per_word_latency
+
     def deterministic_read_stalls(self, addr: int, length: int, *, requester: str | None = None) -> int:
         """Return the jitter-free stall cycles for a read of *length* bytes at *addr*."""
         self._check_bounds(addr, length)
         words = self._word_count(addr, length)
-        stalls = self.read_latency + (words - 1) * self.per_word_latency
+        read_latency, per_word_latency = self._read_timing(addr, requester)
+        stalls = read_latency + (words - 1) * per_word_latency
         if (self.line_bytes and self.line_cross_fit and 0 < length <= self.line_bytes
                 and (not self.line_readers
                      or (requester is not None and requester.lower() in self.line_readers))):
