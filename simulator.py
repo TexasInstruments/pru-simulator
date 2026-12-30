@@ -23,7 +23,8 @@ from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
 from mem.constant_table import (
-    ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
+    AM335X_BLOCK_INDEX_MASK, AM335X_POINTER_BASES, ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET,
+    POINTER_BASES, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
 from pru_io.device_model import DeviceBus, DeviceModel
 from pru_io.io_port import IOPort
@@ -144,13 +145,47 @@ class IepClockRegisterRegion(MemoryRegion):
         self._iep.write_iepclk(int.from_bytes(value, "little"))
 
 
+class SppRegisterRegion(MemoryRegion):
+    """AM335x PRU-ICSS CFG SPP word at C4 + 0x34 (SPRUH73, PRU_ICSS_CFG SPP).
+
+    Bit 1 XFR_SHIFT_EN is the scratchpad shift enable the XFR bus already
+    models, so it reads and writes that state (measured on a BeagleBone Black,
+    docs/silicon/am335x_profile/probes/scratchpad.asm). The other bits are
+    stored.
+    """
+
+    BASE_ADDR = 0x00026034
+    _XFR_SHIFT_EN = 1 << 1
+
+    def __init__(self, xfr: XFRBus):
+        super().__init__("ICSS_SPP", self.BASE_ADDR, 4, 2, 1, 0)
+        self._xfr = xfr
+
+    def _value(self) -> int:
+        value = int.from_bytes(self._data, "little") & ~self._XFR_SHIFT_EN
+        return value | (self._XFR_SHIFT_EN if self._xfr.xfr_shift_en else 0)
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        local = addr - self.base_addr
+        return self._value().to_bytes(4, "little")[local : local + length]
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        local = addr - self.base_addr
+        value = bytearray(self._value().to_bytes(4, "little"))
+        value[local : local + len(data)] = data
+        self._data[:] = value
+        self._xfr.xfr_shift_en = bool(value[0] & self._XFR_SHIFT_EN)
+
+
 class PruControlRegion(MemoryRegion):
     """CTRL window with a CYCLE register tracking the addressed simulator core.
 
     CYCLE is at 0x0c (TI PRU Software Support Package, pru_ctrl.h). Per
     SPRUIM2J (ICSSG_PRU_CYCLE) it is writable and does not wrap: a write
-    clears the count on ICSSG targets and AM62x; a count past FFFFFFFFh reads
-    back saturated.
+    clears the count on ICSSG targets, AM62x and AM335x (the last two
+    measured); a count past FFFFFFFFh reads back saturated.
 
     CONTROL.COUNTER_ENABLE (bit 3) gates the count: a write that clears it
     holds CYCLE, and setting it again resumes from the held value. That is
@@ -162,14 +197,15 @@ class PruControlRegion(MemoryRegion):
     A burst reads its words one after another, per_word_latency cycles
     apart, so when a core loads CYCLE as word k of a burst, it reads the
     count k * per_word_latency cycles after the burst's first word (measured
-    on AM62x PRU0, words 1-3; assumed on the other targets, with their own
-    per-word cost). Host reads, and a core's loads of another core's CTRL
-    window, see the addressed core's count as it stands: that core may not
-    be running, and the simulator does not advance it during the burst. The
-    other CONTROL bits are stored but have no effect, and the STALL register
-    is not modelled. The rebase offset, the held count and the gate live in
-    a hidden tail of the storage buffer so that snapshot/restore of the
-    region carries them; an all-zero tail is the reset state.
+    on AM62x and AM335x PRU0, words 1-3; assumed on the other targets, with
+    their own per-word cost). Host reads, and a core's loads of another
+    core's CTRL window, see the addressed core's count as it stands: that
+    core may not be running, and the simulator does not advance it during
+    the burst. The other CONTROL bits are stored but have no effect, and the
+    STALL register is not modelled. The rebase offset, the held count and
+    the gate live in a hidden tail of the storage buffer so that
+    snapshot/restore of the region carries them; an all-zero tail is the
+    reset state.
     """
 
     _CONTROL = 0x00
@@ -426,7 +462,7 @@ class Simulator:
                 "[device] pru1_clock_mhz has been removed: all PRU cores use one "
                 "frequency, set it with pru_clock_mhz")
         iep_clock = dev.get("iep_clock_mhz", IEP_DEFAULT_CLOCK_MHZ)
-        target = dev.get("target", "AM243x").split("#", 1)[0].strip()
+        target = self._device_target(dev)
         self.target: str = target
         self.capabilities = get_device_capabilities(target)
         core_names = (["pru0", "rtu0", "pru1", "rtu1"] if self.capabilities.rtu
@@ -446,13 +482,18 @@ class Simulator:
             raise ValueError(
                 f"Unknown icssg_only_blocks {icssg_only!r}; "
                 f"expected one of {', '.join(_ICSSG_ONLY_MODES)}")
-        if not self.capabilities.rtu:
+        am335x = target.lower() == "am335x"
+        if not self.capabilities.rtu and not am335x:
             for region in icssg_only_regions(target, icssg_only):
                 self.memory.add_region(region)
 
         # SPRUIM2J Table 6-65: these fixed entries depend on the executing
         # core. A shared sidecar cannot provide all four sets of addresses.
-        if target.lower() in ("am243x", "am64x"):
+        if am335x:
+            # AM335x_PRU.cmd: C10, C11 and C22 are fixed L4 addresses, the
+            # same for both cores (constants_am335x.cfg).
+            core_constants = {}
+        elif target.lower() in ("am243x", "am64x"):
             core_constants = {
                 "pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
                 "rtu0": {10: 0x2A100, 11: 0x23000, 22: 0x8000},
@@ -543,10 +584,11 @@ class Simulator:
                 # AM62x only); clear-on-write and the deferral are per target.
                 self._ctrl_regions[name] = PruControlRegion(
                     self.cores[name], backing, latency,
-                    clear_on_write=target.lower() in ("am243x", "am64x", "am62x"),
+                    clear_on_write=target.lower() in ("am243x", "am64x", "am62x", "am335x"),
                     self_read_latency=rtu_read if rtu and not explicit else None,
                     self_write_latency=rtu_write if rtu and not explicit_write else None,
-                    effect_after_first_cycle=target.lower() in ("am243x", "am64x", "am62x"),
+                    effect_after_first_cycle=target.lower() in (
+                        "am243x", "am64x", "am62x", "am335x"),
                     cores=self.cores.values())
                 self.memory.add_region(self._ctrl_regions[name])
             else:
@@ -645,6 +687,28 @@ class Simulator:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
             self.pwm = IcssgPwm(self.iep)
             self.memory.add_region(PwmRegisterRegion(self.pwm))
+        if am335x:
+            # AM335x CFG stops at PIN_MX (0x40), so the sigma-delta and
+            # Peripheral Interface register blocks above it do not exist, and
+            # its IEP has a different register layout from the ICSSG/ICSS-M
+            # IEP modelled here. Leave them unmapped so an access faults
+            # instead of answering for other hardware. GPCFG and IEPCLK stay.
+            self.memory.regions = [
+                r for r in self.memory.regions
+                if not isinstance(r, (SDRegisterRegion, PerifRegisterRegion,
+                                      IepRegisterRegion))]
+            # SPP's XFR_SHIFT_EN drives the scratchpad shift the XFR bus models.
+            self.memory.add_region(SppRegisterRegion(self.xfr))
+            # The models behind those blocks go too: no GPCFG mux value or R30
+            # bit selects them, so R31 reads GPI and the dashboard shows GPIO.
+            for core in self.cores.values():
+                core.io_port.sd_filter = None
+                core.io_port.perif = None
+            self._gpcfg.on_mux_change = None
+        self.has_sd_perif = not am335x
+        # AM335x keeps the IEP model for IEPCLK and timekeeping, but its
+        # registers are unmapped, so the timer state is not reported.
+        self.has_iep_registers = not am335x
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
@@ -737,18 +801,24 @@ class Simulator:
         """Load the C0-C31 table for the config's [device] target.
 
         Uses constants_<target>.cfg (e.g. constants_am261x.cfg) and falls back
-        to constants_am243x.cfg when the target has no file of its own.  AM243x,
+        to constants_am243x.cfg when there is none, except on AM335x, whose
+        table differs too much for AM243x's to stand in.  AM243x,
         AM261x, AM263x and AM62x each have a named file (AM263x's and AM62x's carry
         the AM261x values; AM62x's CTRL timing is measured on silicon, its
         constants and MS_RAM timing are still AM261x's).  A
         root-level config (memory.cfg) finds the file in its config/
         subdirectory; a preset inside config/ finds it alongside.
         """
-        table = ConstantTable()
         cfg_dir = os.path.dirname(os.path.abspath(config_path))
-        target = self._get_device_config(config_path).get("target", "").strip().lower()
+        target = self._device_target(self._get_device_config(config_path)).lower()
+        table = (ConstantTable(AM335X_POINTER_BASES, AM335X_BLOCK_INDEX_MASK)
+                 if target == "am335x" else ConstantTable(POINTER_BASES))
         names = [f"constants_{target}.cfg"] if re.fullmatch(r"[a-z0-9_]+", target) else []
-        names.append("constants_am243x.cfg")
+        # AM335x never takes AM243x's table in place of its own: with neither
+        # beside the config, it gets the empty table, as a config with no
+        # constants file always has. Other targets keep the AM243x fallback.
+        if target != "am335x":
+            names.append("constants_am243x.cfg")
         candidates = [os.path.join(d, n) for n in names
                       for d in (os.path.join(cfg_dir, "config"), cfg_dir)]
         constants_path = next((p for p in candidates if os.path.exists(p)), None)
@@ -769,6 +839,15 @@ class Simulator:
                         continue
                     table.set(n, int(val, 0))
         return table
+
+    @staticmethod
+    def _device_target(dev: dict) -> str:
+        """The [device] target, without an inline comment; AM243x if unset.
+
+        Core selection, the constants file and the C29-C31 bases all read the
+        target through here, so a commented line selects them consistently.
+        """
+        return dev.get("target", "AM243x").split("#", 1)[0].strip()
 
     def _get_device_config(self, config_path: str) -> dict:
         """Read [device] section from config file."""

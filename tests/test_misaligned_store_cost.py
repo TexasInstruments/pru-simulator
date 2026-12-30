@@ -143,13 +143,19 @@ def test_am261x_preset_msram_store_has_no_penalty(offset):
     assert _preset_cost(PRESETS["AM261x"], setup, f"sbbo &r4, r1, {offset}, 4") == 1 + words
 
 
+# AM335x PRU-ICSS has no misaligned-store penalty (BeagleBone Black: an 8 B
+# store at +2 costs the same as an aligned one; tests/test_am335x_profile.py).
+_LOCAL_RAM_PENALTY = {"memory_am335x.cfg": 0}
+
+
 @pytest.mark.parametrize("path", SHIPPED_CONFIGS, ids=os.path.basename)
 def test_every_shipped_config_sets_the_local_ram_penalty(path):
     cfg = configparser.ConfigParser()
     cfg.read(path)
+    want = _LOCAL_RAM_PENALTY.get(os.path.basename(path), 1)
     for section in LOCAL_RAM:
         if section in cfg:
-            assert cfg[section].getint("misaligned_write_penalty", 0) == 1, (
-                f"{os.path.basename(path)} [{section}] must set misaligned_write_penalty = 1")
+            assert cfg[section].getint("misaligned_write_penalty", -1) == want, (
+                f"{os.path.basename(path)} [{section}] must set misaligned_write_penalty = {want}")
     if "MS_RAM" in cfg:
         assert cfg["MS_RAM"].getint("misaligned_write_penalty", 0) == 0
