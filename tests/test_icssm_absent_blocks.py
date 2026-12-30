@@ -255,9 +255,12 @@ def test_am243x_unchanged(mode, tmp_path):
     assert hasattr(sim, "pwm")
     sim.memory.write(0x0002616C, (0xA5A).to_bytes(4, "little"))
     assert sim.memory_read(0x0002616C, 4) == (0xA5A).to_bytes(4, "little")
-    for addr in (0x0002F000, 0x00023000):
-        with pytest.raises(ValueError, match="No memory region mapped"):
-            sim.memory.read(addr, 4)
+    with pytest.raises(ValueError, match="No memory region mapped"):
+        sim.memory.read(0x0002F000, 4)
+    # RTU_PRU0 CTRL is a real block here: CYCLE follows RTU0 (test_pru_ctrl_timing).
+    sim.cores["rtu0"].counters.cycles = 7
+    data, _ = sim.memory.read(0x0002300C, 4)
+    assert int.from_bytes(data, "little") == 7
 
 
 # ---------------------------------------------------------------------------

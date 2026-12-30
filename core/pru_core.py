@@ -26,7 +26,7 @@ from core.counters import CycleCounters
 from core.parser import Parser, Instruction
 from core.operands import Register, Immediate, BitField, Label, MVIOperand
 from mem.memory_bus import MemoryBus
-from mem.constant_table import ConstantTable
+from mem.constant_table import ConstantTable, default_constant_table
 from xfr.xfr_bus import XFRBus, IPC_SPAD, SPAD_BANK0, SPAD_BANK1, SPAD_BANK2
 from pru_io.io_port import IOPort
 from xfr.accelerator import Accelerator
@@ -122,7 +122,9 @@ class PRUCore:
         self.memory = memory
         self.xfr = xfr
         self.io_port = io_port
-        self.constant_table: ConstantTable = constant_table if constant_table is not None else ConstantTable()
+        self.constant_table: ConstantTable = (
+            constant_table if constant_table is not None
+            else default_constant_table(self.target))
         # PRU1/RTU1 see DRAM1 at local 0x0000 and DRAM0 at 0x2000. See
         # _map_data_addr.
         self.dram_swap = dram_swap
@@ -554,7 +556,11 @@ class PRUCore:
             length = self._read_operand(length_op)
             addr = self._map_data_addr(base + offset)
             try:
-                data, stalls = self.memory.read(addr, length, requester=self.name)
+                self._load_active = True
+                try:
+                    data, stalls = self.memory.read(addr, length, requester=self.name)
+                finally:
+                    self._load_active = False
                 start_reg = reg_op.index if isinstance(reg_op, Register) else 0
                 start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
                 self._write_registers_from_bytes(start_reg, data, start_byte)
@@ -573,7 +579,11 @@ class PRUCore:
             length = self._read_operand(length_op)
             addr = self._map_data_addr(base + offset)
             try:
-                data, stalls = self.memory.read(addr, length, requester=self.name)
+                self._load_active = True
+                try:
+                    data, stalls = self.memory.read(addr, length, requester=self.name)
+                finally:
+                    self._load_active = False
                 start_reg = reg_op.index if isinstance(reg_op, Register) else 0
                 start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
                 self._write_registers_from_bytes(start_reg, data, start_byte)
@@ -594,7 +604,11 @@ class PRUCore:
             start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
             data = self._read_registers_to_bytes(start_reg, length, start_byte)
             try:
-                stalls = self.memory.write(addr, data)
+                self._store_active = True
+                try:
+                    stalls = self.memory.write(addr, data, requester=self.name)
+                finally:
+                    self._store_active = False
                 self.counters.stall(stalls)
             except ValueError as e:
                 logger.error(f"SBCO fault at 0x{addr:08X}: {e}")
@@ -612,7 +626,11 @@ class PRUCore:
             start_byte = (reg_op.offset // 8) if isinstance(reg_op, Register) else 0
             data = self._read_registers_to_bytes(start_reg, length, start_byte)
             try:
-                stalls = self.memory.write(addr, data)
+                self._store_active = True
+                try:
+                    stalls = self.memory.write(addr, data, requester=self.name)
+                finally:
+                    self._store_active = False
                 self.counters.stall(stalls)
             except ValueError as e:
                 logger.error(f"SBBO fault at 0x{addr:08X}: {e}"
@@ -700,6 +718,14 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
+            elif (not self.capabilities.scratchpad_xchg
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)):
+                # The bank is read, not written: XCHG acts as XIN (AM335x).
+                if self.xfr.xfr_shift_en:
+                    self._xin_shifted(device_id, start_reg, length, start_byte)
+                else:
+                    data = self.xfr.xin(device_id, start_reg * 4 + start_byte, length)
+                    self._write_registers_from_bytes(start_reg, data, start_byte)
             elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
                 self._xchg_shifted(device_id, start_reg, length, start_byte)
             else:

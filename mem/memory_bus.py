@@ -43,12 +43,14 @@ class MemoryBus:
         stalls = region.calc_read_stalls(addr, length, requester=requester)
         return data, stalls
 
-    def write(self, addr: int, data: bytes) -> int:
+    def write(self, addr: int, data: bytes, *, requester: str | None = None) -> int:
         """Write *data* to *addr*.
+
+        *requester* is the name of the issuing core; only SBBO/SBCO pass it.
 
         Returns:
             stall_cycles
         """
         region = self._find_region(addr)
         region.write(addr, data)
-        return region.calc_write_stalls(addr, len(data))
+        return region.calc_write_stalls(addr, len(data), requester=requester)
