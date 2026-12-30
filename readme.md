@@ -7,7 +7,7 @@ simulator through an MCP server.
 ## Supported features
 
 The simulator models **AM243x/AM64x** (PRU_ICSSG) and **AM261x/AM263x**
-(PRU-ICSSM), all with V4 ISA. **AM62x** is also selectable; its profile started as a
+(PRU-ICSSM; V3 cores, while ICSSG is V4). **AM62x** is also selectable; its profile started as a
 copy of AM261x. Its CTRL window timing (CYCLE, COUNTER_ENABLE, CTRL load and store
 costs) is measured on AM62x silicon; MS_RAM timing is still AM261x's and not verified.
 **AM335x** (PRU-ICSS) is a community addition, not validated by TI on hardware. It is

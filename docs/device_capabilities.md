@@ -10,15 +10,17 @@ raise `ValueError`. The target profile supplies the core version; the legacy
 Capabilities describe hardware presence, including hardware that is not yet
 simulated. Broadside IDs are the union across the subsystem: existing core
 restrictions still apply (for example, XFR2TR is RTU only). TX_PRU is present in
-ICSSG silicon but is not simulated. The ICSSG and ICSSM targets use V4 ISA (AM335x is listed as V3; the simulator enforces no V3/V4 difference);
-ICSSM is not a V3 instruction-set restriction.
+ICSSG silicon but is not simulated. ICSSG (AM243x, AM64x) is V4; ICSSM
+(AM261x, AM263x) is V3, per the OpenPRU PRU Assembly Instruction Cheat Sheet
+(`docs/PRU Assembly Instruction Cheat Sheet.md`, "Devices by Core Revision").
+AM335x is V3 too. The simulator enforces no V3/V4 difference.
 
 | Target | Core version | Broadside ID set below | RTU | TX_PRU | `icssg_pwm` | Source |
 |---|---|---|---|---|---|---|
 | AM243x | V4 | ICSSG | true | true | true | SPRUIM2J §§6.4.1–6.4.4, Table 6-60, §6.4.10 (PWM) |
 | AM64x | V4 | ICSSG | true | true | true | SPRUIM2J covers both AM64x and AM243x, same sections |
-| AM261x | V4 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V4 clarification from TI hardware owners in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
-| AM263x | V4 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
+| AM261x | V3 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V3 per the OpenPRU instruction cheat sheet, which supersedes the V4 statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
+| AM263x | V3 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
 | AM335x | V3 | {0, 10, 11, 12, 14} | false | false | false | Community addition, not validated by TI on hardware. MAC and scratchpad banks 10-12 work on a BeagleBone Black; an XOUT/XIN on ID 1 (CRC on ICSSM) reads back zero, like the other absent IDs. Firmware sets the scratchpad shift with `SPP.XFR_SHIFT_EN` (C4 + 0x34, bit 1), and XCHG on a bank returns the slot's old value without writing it, the same as XIN; both measured on a BeagleBone Black (`docs/silicon/am335x_profile/probes/scratchpad.asm`). ID 14 is the PRU-to-PRU direct connect (TI PRU Software Support Package, `examples/am335x/PRU_Direct_Connect0`): present, not simulated. No RTU_PRU, TX_PRU or ICSSG PWM. Core revision V3, the clpru `-v3` silicon version |
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
