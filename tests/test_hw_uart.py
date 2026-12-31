@@ -1086,6 +1086,43 @@ def test_loopback_first_stop_bit_rule_follows_target(tmp_path, target, expected)
     assert sim.uart.rx_at_first_stop_bit is expected
 
 
+def _uart_sim(tmp_path, target, extra=""):
+    (tmp_path / f"constants_{target}.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    cfg = tmp_path / "u.cfg"
+    cfg.write_text(f"[device]\ntarget = {target}\npru_clock_mhz = 200\n{extra}"
+                   "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
+                   encoding="utf-8")
+    return Simulator(str(cfg))
+
+
+@pytest.mark.parametrize("target,expected", [("am261x", 4), ("am243x", 0)])
+def test_thre_delay_and_cts_lag_default_follows_target(tmp_path, target, expected):
+    sim = _uart_sim(tmp_path, target)
+    assert sim.uart.thre_delay_clocks == expected
+    assert sim.uart.cts_lag_clocks == expected
+
+
+@pytest.mark.parametrize("target,key,attr", [
+    ("am261x", "uart_thre_delay_clocks", "thre_delay_clocks"),
+    ("am261x", "uart_cts_lag_clocks", "cts_lag_clocks"),
+    ("am243x", "uart_thre_delay_clocks", "thre_delay_clocks"),
+    ("am243x", "uart_cts_lag_clocks", "cts_lag_clocks"),
+])
+@pytest.mark.parametrize("value", [0, 3, 5.5])
+def test_thre_delay_and_cts_lag_override_is_respected(tmp_path, target, key, attr, value):
+    # Both directions: switch the rule off on am261x (0), on for am243x (3, 5.5).
+    sim = _uart_sim(tmp_path, target, f"{key} = {value}\n")
+    assert getattr(sim.uart, attr) == value
+    other = "cts_lag_clocks" if attr == "thre_delay_clocks" else "thre_delay_clocks"
+    assert getattr(sim.uart, other) == (4 if target == "am261x" else 0)   # the other key is untouched
+
+
+@pytest.mark.parametrize("target,value,expected", [("am261x", "false", False), ("am243x", "true", True)])
+def test_first_stop_bit_override_is_respected(tmp_path, target, value, expected):
+    sim = _uart_sim(tmp_path, target, f"uart_rx_first_stop_bit = {value}\n")
+    assert sim.uart.rx_at_first_stop_bit is expected
+
+
 # ---------------------------------------------------------------------------
 # AM261x (ICSSM) THRE interrupt after a THR write, measured on one board
 # ---------------------------------------------------------------------------

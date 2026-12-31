@@ -93,6 +93,20 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
 
 * The UART functional clock defaults to `192 MHz` (`[device] uart_clock_mhz`,
   shared with the Peripheral Interface).
+* Three loopback timing rules are on by default for `target = am261x` and off for
+  other targets. Each has a `[device]` override that applies on any target:
+  * `uart_rx_first_stop_bit` (boolean): the receiver sets `DR` at the first stop
+    bit instead of the last.
+  * `uart_thre_delay_clocks` (number, default `4` on am261x, `0` elsewhere): the
+    THRE interrupt returns this many UART functional clocks after the THR write
+    moves to the shifter, not at the write itself.
+  * `uart_cts_lag_clocks` (number, default `4` on am261x, `0` elsewhere): in
+    loopback, `MSR.CTS` trails the other modem status lines by this many UART
+    functional clocks.
+  All three were measured on one device family (AM261x ICSSM) only; no other
+  device has been measured, so the other targets keep the earlier behaviour. For
+  the 4-clock values the measurement brackets the delay: 3 to 5 clocks all fit,
+  and 4 is the midpoint, not a measured value.
 * `bit_time = oversample * divisor / uart_clock_hz`, where `oversample` is `16`
   (`MDR.OSM_SEL = 0`) or `13` (`MDR.OSM_SEL = 1`) and `divisor = (DLH << 8) | DLL`.
   When `divisor = 0`, BCLK does not run (TRM §6.4.8.3.9.1).
