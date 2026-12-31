@@ -154,6 +154,9 @@ AM261x / AM263x behaviour.
   not repeat in 50,000 reads. The cause is not known and the model does not repeat
   frames. TI erratum i2329 (SPRZ457J) lists this state machine as unreliable on
   AM64x / AM243x and recommends manual mode, without describing a repeated frame.
+- **Inferred, not measured:** that a PHY without preamble suppression answers a read
+  with `PREAMBLE = 1` (the 32 ones are on the line, but no such PHY was tried), and
+  that AM64x behaves like AM243x.
 - **Not measured:** whether a repeated read returns the first or the second frame's
   data, whether writes repeat, a PHY without preamble suppression, polls with
   `PREAMBLE = 1`, Clause 45, manual-mode timing, AM64x and the AM26x family.
