@@ -1153,3 +1153,85 @@ def test_thre_delay_survives_snapshot_restore():
     assert uart.read32(IIR) == 0xC1             # back before the delay ran out
     now[0] += _cyc_ns(10)
     assert uart.read32(IIR) == 0xC2
+
+
+# ---------------------------------------------------------------------------
+# AM261x (ICSSM) loopback modem status, measured on one board
+# ---------------------------------------------------------------------------
+# Divisor 2, loopback. MSR read before (MCR = 0x10), MCR = 0x1F, then four MSR
+# reads one PRU instruction (4 cycles) apart, a settled read 100 cycles later,
+# then EDSSI, MCR = 0x10 and the IIR 100 cycles later. Three passes, same words:
+#   0x00, then 0xEA, 0xF1, 0xF0, 0xF0, settled 0xF0, IIR 0xC0.
+# DCD, RI and DSR appear at the MCR write (0xEA has DDCD and DDSR); CTS and
+# DCTS only on the next read (0xF1).
+MSR_BOARD_WORDS = [0x00, 0xEA, 0xF1, 0xF0, 0xF0, 0xF0, 0xC0]
+
+
+def _board_msr_words(cts_lag_clocks):
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0],
+                     cts_lag_clocks=cts_lag_clocks)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    now[0] = _cyc_ns(1000)
+    words = [uart.read32(MSR)]
+    uart.write32(MCR, 0x1F)
+    t = 1000
+    for _ in range(4):
+        t += 4
+        now[0] = _cyc_ns(t)
+        words.append(uart.read32(MSR))
+    now[0] = _cyc_ns(t + 100)
+    words.append(uart.read32(MSR))
+    uart.read32(MSR)
+    uart.write32(IER, 0x08)
+    uart.write32(MCR, 0x10)
+    now[0] += _cyc_ns(100)
+    words.append(uart.read32(IIR))
+    return words
+
+
+def test_am261x_cts_trails_the_other_modem_lines_by_one_read():
+    # Reads are taken at 3, 7, 11 and 15 cycles after the write in the first read of each pass;
+    # the first read here is at 4 cycles, between the board's 3 and 7.
+    assert _board_msr_words(4) == MSR_BOARD_WORDS
+
+
+@pytest.mark.parametrize("clocks", [3, 4, 5])
+def test_am261x_cts_lag_between_three_and_five_uart_clocks_fits(clocks):
+    assert _board_msr_words(clocks) == MSR_BOARD_WORDS
+
+
+def test_cts_appears_at_the_mcr_write_when_lag_is_off():
+    # Present behaviour for other targets.
+    assert _board_msr_words(0)[1:3] == [0xFB, 0xF0]
+
+
+def test_cts_lag_raises_the_modem_interrupt_after_the_lag():
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0], cts_lag_clocks=4)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    uart.read32(MSR)
+    uart.write32(IER, 0x08)
+    uart.write32(MCR, 0x12)                     # RTS only: CTS input moves after the lag
+    assert not uart.irq_pending
+    now[0] += 100                               # 100 ns, no register access in between
+    assert uart.irq_pending
+    assert uart.read32(IIR) == 0xC0
+    assert uart.read32(MSR) == 0x11
+
+
+def test_cts_lag_survives_snapshot_restore():
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0], cts_lag_clocks=4)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    uart.write32(MCR, 0x12)
+    snap = copy.deepcopy(uart.snapshot())
+    t0 = now[0]
+    now[0] += 100
+    assert uart.read32(MSR) & 0x11 == 0x11
+    uart.restore(snap)
+    now[0] = t0
+    assert uart.read32(MSR) & 0x10 == 0

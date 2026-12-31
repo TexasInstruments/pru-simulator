@@ -153,6 +153,7 @@ class IcssUart0:
         iep=None,
         rx_at_first_stop_bit: bool = False,
         thre_delay_clocks: float = 0,
+        cts_lag_clocks: float = 0,
     ):
         clock_hz = Fraction(str(uart_clock_mhz)) * 1_000_000
         if clock_hz <= 0:
@@ -168,6 +169,13 @@ class IcssUart0:
             raise ValueError("thre_delay_clocks must not be negative")
         self.thre_delay_clocks = thre_delay_clocks
         self._thre_delay_ns = Fraction(str(thre_delay_clocks)) * 1_000_000_000 / clock_hz
+        # In loopback the RTS to CTS path trails the other modem lines by this many
+        # UART functional clocks (measured on one AM261x board; DTR, OUT1 and OUT2
+        # appear at the MCR write).
+        if cts_lag_clocks < 0:
+            raise ValueError("cts_lag_clocks must not be negative")
+        self.cts_lag_clocks = cts_lag_clocks
+        self._cts_lag_ns = Fraction(str(cts_lag_clocks)) * 1_000_000_000 / clock_hz
         self._iep = iep
         self._time_provider = time_provider
         self._standalone_ns = Fraction(0)
@@ -224,6 +232,8 @@ class IcssUart0:
 
         self._msr_prev_inputs = 0
         self._msr_deltas = 0
+        self._rts_seen = 0                              # RTS as the CTS path sees it
+        self._rts_pending: tuple[int, Fraction] | None = None
 
         self.tx_history: list[dict] = []
         self._last_irq_state: tuple[bool, int] = (False, _INTID_NONE)
@@ -269,6 +279,7 @@ class IcssUart0:
             or self._rto_deadline_ns is not None
             or self._tx_rx_early_ns is not None
             or self._thre_int_at_ns is not None
+            or self._rts_pending is not None
         )
 
     def _bit_time_ns(self) -> Fraction:
@@ -326,6 +337,11 @@ class IcssUart0:
                 next_kind = "thre"
                 next_t = self._thre_int_at_ns
 
+            if (self._rts_pending is not None and self._rts_pending[1] <= now
+                    and (next_t is None or self._rts_pending[1] < next_t)):
+                next_kind = "cts"
+                next_t = self._rts_pending[1]
+
             if self._rx_wire_queue and self._rx_wire_queue[0].end_ns <= now:
                 t_rx = self._rx_wire_queue[0].end_ns
                 if next_t is None or t_rx < next_t:
@@ -342,6 +358,8 @@ class IcssUart0:
 
             if next_kind == "tx":
                 self._complete_tx(next_t)
+            elif next_kind == "cts":
+                self._update_msr_inputs(next_t)
             elif next_kind == "thre":
                 self._thre_int_at_ns = None
                 self._thre_int_pending = True
@@ -544,17 +562,35 @@ class IcssUart0:
             lsr |= _LSR_RXFIFOE
         return lsr
 
-    def _update_msr_inputs(self) -> None:
+    def _rts_for_cts(self, now: Fraction) -> int:
+        """RTS level at the CTS input: the MCR bit, trailing by the CTS lag."""
+        if self._rts_pending is not None and self._rts_pending[1] <= now:
+            self._rts_seen, self._rts_pending = self._rts_pending[0], None
+        return self._rts_seen
+
+    def _update_msr_inputs(self, at: Fraction | None = None) -> None:
+        now = self._now_ns() if at is None else at
         if self.loopback_en:
             # Table 14-10874: MSR[7]=OUT2(bit3), [6]=OUT1(bit2), [5]=DTR(bit0), [4]=RTS(bit1)
+            rts = 1 if self.mcr & _MCR_RTS else 0
+            if self._cts_lag_ns:
+                target = self._rts_pending[0] if self._rts_pending is not None else self._rts_seen
+                if rts != target:
+                    self._rts_for_cts(now)
+                    if rts == self._rts_seen:
+                        self._rts_pending = None
+                    else:
+                        self._rts_pending = (rts, now + self._cts_lag_ns)
+                rts = self._rts_for_cts(now)
             cur = (
                 ((1 if self.mcr & _MCR_OUT2 else 0) << 3)
                 | ((1 if self.mcr & _MCR_OUT1 else 0) << 2)
                 | ((1 if self.mcr & _MCR_DTR else 0) << 1)
-                | (1 if self.mcr & _MCR_RTS else 0)
+                | rts
             )
         else:
             cur = 0
+            self._rts_seen, self._rts_pending = 0, None
         changed = cur ^ self._msr_prev_inputs
         # DCTS (0), DDSR (1), DCD (3) track any edge; TERI (2) sets on RI input
         # low->high, which is a 1->0 edge of MSR.RI (complement of input, Table 14-10874).
@@ -817,6 +853,8 @@ class IcssUart0:
             "thre_int_at_ns": self._thre_int_at_ns,
             "msr_prev_inputs": self._msr_prev_inputs,
             "msr_deltas": self._msr_deltas,
+            "rts_seen": self._rts_seen,
+            "rts_pending": self._rts_pending,
             "tx_history": [dict(e) for e in self.tx_history],
             "last_irq_state": self._last_irq_state,
             "standalone_ns": self._standalone_ns,
@@ -852,6 +890,8 @@ class IcssUart0:
         self._thre_int_at_ns = snap.get("thre_int_at_ns")
         self._msr_prev_inputs = snap["msr_prev_inputs"]
         self._msr_deltas = snap["msr_deltas"]
+        self._rts_seen = snap.get("rts_seen", 0)
+        self._rts_pending = snap.get("rts_pending")
         self.tx_history = [dict(e) for e in snap["tx_history"]]
         self._last_irq_state = snap["last_irq_state"]
         self._standalone_ns = snap["standalone_ns"]

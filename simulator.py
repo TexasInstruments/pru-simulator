@@ -391,6 +391,8 @@ class Simulator:
                     dev, "uart_rx_first_stop_bit", target.lower() == "am261x"),
                 thre_delay_clocks=_device_number(
                     dev, "uart_thre_delay_clocks", 4 if target.lower() == "am261x" else 0),
+                cts_lag_clocks=_device_number(
+                    dev, "uart_cts_lag_clocks", 4 if target.lower() == "am261x" else 0),
             )
             self.memory.add_region(UartRegisterRegion(self.uart))
             self.iep.add_reset_listener(self.uart.reset)
