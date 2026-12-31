@@ -20,7 +20,10 @@ RUN, SYNCEN, SWSYNC, APWM, POL = (1 << n for n in (20, 21, 24, 25, 26))
 
 
 class Ecap:
-    def __init__(self, clock_mhz=250):
+    def __init__(self, clock_mhz=250, swsync_needs_running=False):
+        # swsync_needs_running: SWSYNC loads CNTPHS only while the counter runs
+        # (TSCNTSTP = 1). Measured on one AM261x (ICSSM) board; off elsewhere.
+        self.swsync_needs_running = bool(swsync_needs_running)
         # Plain pulse hook; INTC routing is not connected yet (12.4.2.4.1.1.6).
         self.clock_hz = Fraction(str(clock_mhz).split("#", 1)[0].strip()) * 1_000_000
         if self.clock_hz <= 0:
@@ -117,7 +120,8 @@ class Ecap:
                     self.prescale_count = 0
                     self.prescale_level = False
                 self.control = merged & 0x07ffffff & ~(SWSYNC | REARM)
-                if value & SWSYNC and self.control & SYNCEN:
+                if (value & SWSYNC and self.control & SYNCEN
+                        and (self.control & RUN or not self.swsync_needs_running)):
                     self.count = self.phase
                     self.pending_reset = False
                 if value & REARM:

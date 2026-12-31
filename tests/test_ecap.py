@@ -697,3 +697,74 @@ def test_am261x_preset_ecap_counts_at_the_measured_ratio_to_the_pru_cycle_counte
 @pytest.mark.parametrize("name", ["memory_am261x_200mhz.cfg", "memory_am263x.cfg"])
 def test_other_icssm_presets_keep_the_200_mhz_profile_rate(name):
     assert Simulator(str(_CONFIG_DIR / name)).ecap.clock_hz == 200_000_000
+
+
+# SWSYNC on AM261x (ICSSM) silicon. One board, three passes, same words each
+# time: CNTPHS = 0x55, TSCNT preset 0x1000, then a read of TSCNT after each
+# sequence. Sequence 1: stopped, SYNCI_EN set in an earlier write, then SWSYNC.
+# 2: running, same two writes. 3: running, SYNCI_EN and SWSYNC in one write.
+# 4: stopped, one write. 5: running, SWSYNC with SYNCI_EN = 0.
+# Measured TSCNT: 0x1000, 0x56, 0x56, 0x1000, 0x1006.
+AM261X_SWSYNC_WORDS = [0x1000, 0x56, 0x56, 0x1000, 0x1006]
+SYN, SW, RUN_CTL, STOP_CTL = 1 << 21, 1 << 24, 0x160000, 0x60000
+
+
+def swsync_sequences(e):
+    words = []
+    wr(e, 0x04, 0x55)
+    # 1: stopped, two writes
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, STOP_CTL | SYN)
+    wr(e, 0x28, STOP_CTL | SYN | SW)
+    advance(e, 1)
+    words.append(rd(e, 0x00))
+    # 2: running, two writes
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, RUN_CTL | SYN)
+    wr(e, 0x28, RUN_CTL | SYN | SW)
+    advance(e, 1)
+    words.append(rd(e, 0x00))
+    # 3: running, one write
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, RUN_CTL)
+    wr(e, 0x28, RUN_CTL | SYN | SW)
+    advance(e, 1)
+    words.append(rd(e, 0x00))
+    # 4: stopped, one write
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, STOP_CTL | SYN | SW)
+    advance(e, 1)
+    words.append(rd(e, 0x00))
+    # 5: running, SWSYNC without SYNCI_EN: the counter keeps its own value
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, RUN_CTL)
+    advance(e, 5)
+    wr(e, 0x28, RUN_CTL | SW)
+    advance(e, 1)
+    words.append(rd(e, 0x00))
+    return words
+
+
+def test_am261x_swsync_loads_only_while_counter_runs():
+    e = Ecap(clock_mhz=225, swsync_needs_running=True)
+    assert swsync_sequences(e) == AM261X_SWSYNC_WORDS
+
+
+def test_swsync_stopped_counter_loads_unless_am261x_rule_is_on():
+    # Default (other targets): the load happens on the SWSYNC write whether or not the counter runs.
+    e = Ecap(clock_mhz=225)
+    words = swsync_sequences(e)
+    assert words[0] == 0x55 and words[3] == 0x55
+    assert words[1:3] == AM261X_SWSYNC_WORDS[1:3] and words[4] == AM261X_SWSYNC_WORDS[4]
+
+
+@pytest.mark.parametrize("target,expected", [("am261x", True), ("am243x", False)])
+def test_swsync_rule_follows_target(tmp_path, target, expected):
+    (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    sim = clocked_sim(tmp_path, target=target)
+    assert sim.ecap.swsync_needs_running is expected

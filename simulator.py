@@ -364,7 +364,8 @@ class Simulator:
             global_cfg_reset=(GLOBAL_CFG_RESET_AM261X if target.lower() == "am261x"
                               else GLOBAL_CFG_RESET),
         )
-        self._ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz))
+        self._ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz),
+                          swsync_needs_running=target.lower() == "am261x")
         self._ecap_gpi = None
         self.memory.add_region(EcapRegisterRegion(self._ecap, self._sync_ecap))
         self.memory.add_region(IepRegisterRegion(self.iep))
