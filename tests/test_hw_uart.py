@@ -1084,3 +1084,72 @@ def test_loopback_first_stop_bit_rule_follows_target(tmp_path, target, expected)
                    encoding="utf-8")
     sim = Simulator(str(cfg))
     assert sim.uart.rx_at_first_stop_bit is expected
+
+
+# ---------------------------------------------------------------------------
+# AM261x (ICSSM) THRE interrupt after a THR write, measured on one board
+# ---------------------------------------------------------------------------
+# Divisor 2, FIFO on, IER = ETBEI, loopback. IIR reads one PRU instruction apart
+# (4 cycles at 225 MHz), three passes with the same words:
+#   before the write: 0xC2, 0xC1 (the first read clears the interrupt)
+#   THR write, then four reads: 0xC1, 0xC2, 0xC1, 0xC1
+#   after the frame: 0xC1
+# THRE comes back one read late (3 to 7 cycles after the write), not at the write.
+def _cyc_ns(cycles):
+    return Fraction(cycles * 1000, BOARD_PRU_MHZ)
+
+
+def _board_thre_words(thre_delay_clocks):
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0],
+                     thre_delay_clocks=thre_delay_clocks)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    t = 8434
+    now[0] = _cyc_ns(t)
+    uart.write32(IER, 0x02)
+    words = []
+    for t in (8437, 8441):
+        now[0] = _cyc_ns(t)
+        words.append(uart.read32(IIR))
+    now[0] = _cyc_ns(8446)
+    uart.write32(THR, 0x77)
+    for t in (8449, 8453, 8457, 8461):
+        now[0] = _cyc_ns(t)
+        words.append(uart.read32(IIR))
+    now[0] += 20000                           # frame over
+    words.append(uart.read32(IIR))
+    return words
+
+
+def test_am261x_thre_interrupt_returns_after_thr_to_tsr_move():
+    assert _board_thre_words(4) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
+
+
+@pytest.mark.parametrize("clocks", [3, 4, 5])
+def test_am261x_thre_delay_between_three_and_five_uart_clocks_fits(clocks):
+    # 3 to 5 clocks (18 to 30 ns) lie between the first and second read after the write (13 and 31 ns).
+    assert _board_thre_words(clocks) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
+
+
+def test_thre_interrupt_at_the_write_when_delay_is_off():
+    # Present behaviour for other targets: the interrupt is pending again at the THR write.
+    assert _board_thre_words(0)[2:4] == [0xC2, 0xC1]
+
+
+def test_thre_delay_survives_snapshot_restore():
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0], thre_delay_clocks=4)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(IER, 0x02)
+    assert uart.read32(IIR) == 0xC2
+    uart.write32(THR, 0x77)
+    snap = copy.deepcopy(uart.snapshot())
+    t_write = now[0]
+    now[0] += _cyc_ns(10)
+    assert uart.read32(IIR) == 0xC2
+    uart.restore(snap)
+    now[0] = t_write                            # the time source is the caller's
+    assert uart.read32(IIR) == 0xC1             # back before the delay ran out
+    now[0] += _cyc_ns(10)
+    assert uart.read32(IIR) == 0xC2

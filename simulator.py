@@ -227,6 +227,14 @@ def _device_flag(dev, key, default):
     return str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower() in ("1", "true", "yes", "on")
 
 
+def _device_number(dev, key, default):
+    """Numeric [device] key; ``default`` when the key is absent."""
+    raw = dev.get(key)
+    if raw is None:
+        return default
+    return float(str(raw).split("#", 1)[0].split(";", 1)[0].strip())
+
+
 class Simulator:
     """Orchestrates ICSSG cores sharing memory, XFR, and one IEP timer."""
 
@@ -381,6 +389,8 @@ class Simulator:
                 iep=self.iep,
                 rx_at_first_stop_bit=_device_flag(
                     dev, "uart_rx_first_stop_bit", target.lower() == "am261x"),
+                thre_delay_clocks=_device_number(
+                    dev, "uart_thre_delay_clocks", 4 if target.lower() == "am261x" else 0),
             )
             self.memory.add_region(UartRegisterRegion(self.uart))
             self.iep.add_reset_listener(self.uart.reset)

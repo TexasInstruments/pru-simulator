@@ -152,6 +152,7 @@ class IcssUart0:
         time_provider: Callable[[], Fraction] | None = None,
         iep=None,
         rx_at_first_stop_bit: bool = False,
+        thre_delay_clocks: float = 0,
     ):
         clock_hz = Fraction(str(uart_clock_mhz)) * 1_000_000
         if clock_hz <= 0:
@@ -161,6 +162,12 @@ class IcssUart0:
         # the transmitted frame are not detected (TRM, UART0 stop-bit text).
         # Measured on one AM261x board, so off unless the target turns it on.
         self.rx_at_first_stop_bit = bool(rx_at_first_stop_bit)
+        # The THRE interrupt comes back this many UART functional clocks after the
+        # THR to TSR move, not at the THR write (measured on one AM261x board).
+        if thre_delay_clocks < 0:
+            raise ValueError("thre_delay_clocks must not be negative")
+        self.thre_delay_clocks = thre_delay_clocks
+        self._thre_delay_ns = Fraction(str(thre_delay_clocks)) * 1_000_000_000 / clock_hz
         self._iep = iep
         self._time_provider = time_provider
         self._standalone_ns = Fraction(0)
@@ -213,6 +220,7 @@ class IcssUart0:
         self._rto_pending = False
         self._rto_deadline_ns: Fraction | None = None
         self._thre_int_pending = True
+        self._thre_int_at_ns: Fraction | None = None
 
         self._msr_prev_inputs = 0
         self._msr_deltas = 0
@@ -260,6 +268,7 @@ class IcssUart0:
             or bool(self._rx_wire_queue)
             or self._rto_deadline_ns is not None
             or self._tx_rx_early_ns is not None
+            or self._thre_int_at_ns is not None
         )
 
     def _bit_time_ns(self) -> Fraction:
@@ -312,6 +321,11 @@ class IcssUart0:
                 next_kind = "txrx"
                 next_t = self._tx_rx_early_ns
 
+            if (self._thre_int_at_ns is not None and self._thre_int_at_ns <= now
+                    and (next_t is None or self._thre_int_at_ns < next_t)):
+                next_kind = "thre"
+                next_t = self._thre_int_at_ns
+
             if self._rx_wire_queue and self._rx_wire_queue[0].end_ns <= now:
                 t_rx = self._rx_wire_queue[0].end_ns
                 if next_t is None or t_rx < next_t:
@@ -328,6 +342,9 @@ class IcssUart0:
 
             if next_kind == "tx":
                 self._complete_tx(next_t)
+            elif next_kind == "thre":
+                self._thre_int_at_ns = None
+                self._thre_int_pending = True
             elif next_kind == "txrx":
                 self._tx_rx_early_ns = None
                 if self.urrst and self.divisor > 0 and self._tx_byte is not None:
@@ -359,7 +376,11 @@ class IcssUart0:
             if early < self._tx_done_ns:
                 self._tx_rx_early_ns = early
         if not self._tx_fifo:
-            self._thre_int_pending = True
+            if self._thre_delay_ns:
+                self._thre_int_pending = False
+                self._thre_int_at_ns = now + self._thre_delay_ns
+            else:
+                self._thre_int_pending = True
 
     def _complete_tx(self, t_done: Fraction) -> None:
         tx_byte = self._tx_byte
@@ -633,6 +654,7 @@ class IcssUart0:
             elif self.utrst:
                 data = byte0 & self.data_mask
                 self._thre_int_pending = False
+                self._thre_int_at_ns = None
                 if self.fifo_en:
                     if len(self._tx_fifo) < _FIFO_DEPTH:
                         self._tx_fifo.append(data)
@@ -651,6 +673,7 @@ class IcssUart0:
                 old_etbei = bool(self.ier & _IER_ETBEI)
                 self.ier = byte0 & _IER_MASK
                 if not old_etbei and (self.ier & _IER_ETBEI) and not self._tx_fifo:
+                    self._thre_int_at_ns = None
                     self._thre_int_pending = True
 
         elif offset == REG_IIR_FCR:
@@ -661,6 +684,7 @@ class IcssUart0:
                 self._rx_fifo.clear()
                 self._rto_pending = False
                 self._rto_deadline_ns = None
+                self._thre_int_at_ns = None
                 self._thre_int_pending = True
             if self.fifo_en:
                 self.dma_mode1 = bool(byte0 & _FCR_DMAMODE1)
@@ -671,6 +695,7 @@ class IcssUart0:
                     self._rto_deadline_ns = None
                 if byte0 & _FCR_TXCLR:
                     self._tx_fifo.clear()
+                    self._thre_int_at_ns = None
                     self._thre_int_pending = True
 
         elif offset == REG_LCR:
@@ -703,6 +728,7 @@ class IcssUart0:
                 self._tx_done_ns = None
                 self._tx_loopback = False
                 self._tx_rx_early_ns = None
+                self._thre_int_at_ns = None
                 self._thre_int_pending = True
             elif not old_utrst and self.utrst:
                 self._thre_int_pending = True
@@ -788,6 +814,7 @@ class IcssUart0:
             "rto_pending": self._rto_pending,
             "rto_deadline_ns": self._rto_deadline_ns,
             "thre_int_pending": self._thre_int_pending,
+            "thre_int_at_ns": self._thre_int_at_ns,
             "msr_prev_inputs": self._msr_prev_inputs,
             "msr_deltas": self._msr_deltas,
             "tx_history": [dict(e) for e in self.tx_history],
@@ -822,6 +849,7 @@ class IcssUart0:
         self._rto_pending = snap["rto_pending"]
         self._rto_deadline_ns = snap["rto_deadline_ns"]
         self._thre_int_pending = snap["thre_int_pending"]
+        self._thre_int_at_ns = snap.get("thre_int_at_ns")
         self._msr_prev_inputs = snap["msr_prev_inputs"]
         self._msr_deltas = snap["msr_deltas"]
         self.tx_history = [dict(e) for e in snap["tx_history"]]
