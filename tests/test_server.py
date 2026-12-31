@@ -727,6 +727,7 @@ def test_step_history_evicts_old_snapshots_past_500_steps(fresh_sim, fresh_histo
     regions = fresh_sim.memory.regions
     msram_index = next(i for i, region in enumerate(regions) if region.name == "MS_RAM")
 
+    full_copies = {}
     srv._record_step("pru0")
     oldest = srv._history_order[0][1]
     oldest_id = id(oldest)
@@ -736,10 +737,14 @@ def test_step_history_evicts_old_snapshots_past_500_steps(fresh_sim, fresh_histo
         for index in range(len(regions)) if index != msram_index
     }
     del oldest
+    fresh_sim.step("pru0")
 
-    for _ in range(srv._MAX_HISTORY + 4):
-        fresh_sim.step("pru0")
+    for step_index in range(1, srv._MAX_HISTORY + 5):
+        if step_index >= srv._MAX_HISTORY:
+            full_copies[step_index] = [bytes(region._data) for region in regions]
         srv._record_step("pru0")
+        fresh_sim.step("pru0")
+    full_copies[srv._MAX_HISTORY + 5] = [bytes(region._data) for region in regions]
 
     assert len(srv._history_order) == srv._MAX_HISTORY
     assert len(srv._history["pru0"]) == srv._MAX_HISTORY
@@ -771,6 +776,24 @@ def test_step_history_evicts_old_snapshots_past_500_steps(fresh_sim, fresh_histo
     assert not last_old
     # Eviction releases the changed region bytes; only the local reference remains.
     assert refs == probe_refs
+
+    assert [bytes(region._data) for region in regions] == full_copies[505]
+    for expected_index in range(504, 500, -1):
+        assert srv._step_back("pru0")
+        assert [bytes(region._data) for region in regions] == full_copies[expected_index]
+        assert len(srv._history_order) == expected_index - 5
+        assert srv._history_order[-1][1]["mem"] == full_copies[expected_index - 1]
+
+    for expected_index in range(501, 505):
+        srv._record_step("pru0")
+        snapshot = srv._history_order[-1][1]
+        assert snapshot["mem"] == full_copies[expected_index]
+        assert all(type(region_data) is bytes for region_data in snapshot["mem"])
+        assert [bytes(region._data) for region in regions] == full_copies[expected_index]
+        fresh_sim.step("pru0")
+        assert [bytes(region._data) for region in regions] == full_copies[expected_index + 1]
+    assert len(srv._history_order) == srv._MAX_HISTORY
+    assert len(srv._history["pru0"]) == srv._MAX_HISTORY
 
 
 def test_multicore_run_reports_incomplete_catchup_without_blocking(fresh_sim):
