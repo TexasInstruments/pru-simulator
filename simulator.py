@@ -222,6 +222,14 @@ class ConstantTableRegisterRegion(MemoryRegion):
                 reg, int.from_bytes(image[4 * reg : 4 * reg + 4], "little"))
 
 
+def _device_flag(dev, key, default):
+    """Boolean [device] key; ``default`` when the key is absent."""
+    raw = dev.get(key)
+    if raw is None:
+        return bool(default)
+    return str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower() in ("1", "true", "yes", "on")
+
+
 class Simulator:
     """Orchestrates ICSSG cores sharing memory, XFR, and one IEP timer."""
 
@@ -365,7 +373,8 @@ class Simulator:
                               else GLOBAL_CFG_RESET),
         )
         self._ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz),
-                          swsync_needs_running=target.lower() == "am261x")
+                          swsync_needs_running=_device_flag(
+                              dev, "ecap_swsync_needs_running", target.lower() == "am261x"))
         self._ecap_gpi = None
         self.memory.add_region(EcapRegisterRegion(self._ecap, self._sync_ecap))
         self.memory.add_region(IepRegisterRegion(self.iep))

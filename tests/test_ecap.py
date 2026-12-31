@@ -768,3 +768,17 @@ def test_swsync_rule_follows_target(tmp_path, target, expected):
     (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
     sim = clocked_sim(tmp_path, target=target)
     assert sim.ecap.swsync_needs_running is expected
+
+
+@pytest.mark.parametrize("target,value,expected", [
+    ("am261x", "false", False), ("am261x", "true", True),
+    ("am243x", "true", True), ("am243x", "false", False),
+])
+def test_swsync_rule_device_override(tmp_path, target, value, expected):
+    (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    (tmp_path / "constants_am243x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    cfg = tmp_path / "ecap.cfg"
+    cfg.write_text(f"[device]\ntarget = {target}\npru_clock_mhz = 200\necap_swsync_needs_running = {value}\n"
+                   "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
+                   encoding="utf-8")
+    assert Simulator(str(cfg)).ecap.swsync_needs_running is expected

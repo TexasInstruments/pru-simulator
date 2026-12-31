@@ -104,6 +104,20 @@ board. The L and P grades are not measured. Set `[device] ecap_clock_mhz` for
 another clock configuration. This does not change `pru_clock_mhz` or
 `iep_clock_mhz`.
 
+## Software sync and a stopped counter
+
+By default a software sync (`SWSYNC` with `SYNCI_EN` set) loads `TSCNT` from
+`CNTPHS` whether or not the counter runs. For `target = am261x` the model
+instead loads the counter only while it runs (`ECCTL.TSCNTSTP` = run, evaluated on
+the control value after the same write). `[device] ecap_swsync_needs_running`
+(boolean) overrides the default on any target: `true` turns the rule on,
+`false` turns it off.
+
+The rule was measured on one device family (AM261x ICSSM) only; no other device
+has been measured. That the `RUN` bit counts when it is set in the same write as
+`SWSYNC` is inferred: the measurement only covers `RUN` set one write earlier or
+not set at all.
+
 Like IEP, eCAP advances to the furthest shared core time. Exact rational
 arithmetic retains clock phase and prevents fractional-frequency drift. While
 the counter is stopped or running in capture mode without a GPI tie or
