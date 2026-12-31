@@ -409,6 +409,7 @@ class Simulator:
                               else GLOBAL_CFG_RESET),
         )
         self.iep.event_sink = self.intc.raise_event
+        self.intc.level_sources[7] = self.iep.compare_pending
         self.memory.add_region(IepRegisterRegion(self.iep))
         self.memory.add_region(IepClockRegisterRegion(self.iep))
         if self.capabilities.icssg_pwm:

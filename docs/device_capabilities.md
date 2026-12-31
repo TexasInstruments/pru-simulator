@@ -143,27 +143,40 @@ the host or global enable; the model derives them from enabled status only.
 
 R31 bits 30/31 show host interrupts 0/1 on every PRU read (10/11 on ICSSG RTU
 cores), live each cycle. An R31 write with bit 5 (`vec_valid`) set pulses system
-event `16 + R31[3:0]` (SPRUIM2J Table 6-67, `pr<k>_pru_mst_intr[x]`).
+event `16 + R31[3:0]` (SPRUIM2J Table 6-67, `pr<k>_pru_mst_intr[x]`). Bit 4 is
+reserved there; a write with bits 5 and 4 both set raises nothing (measured on
+LP-AM243).
 
 Event publishers so far: IEP compare hit and capture -> event 7
 (`pr<n>_iep_tim_cap_cmp_pend`, Table 6-113) and R31 PRU events 16-31. MII_RT,
-ECAP and UART do not publish yet; they use `sim.intc.raise_event`. Harness/MCP
+ECAP and UART do not publish yet; they use `sim.intc.raise_event`. Event 7 is held
+by the IEP while any `CMP_STATUS` bit is set, so clear `CMP_STATUS` first and then
+the event; clearing only the event leaves it set (measured on LP-AM243). Harness/MCP
 entries: `Simulator.raise_intc_event`/`clear_intc_event`/`intc_host_state` and
 `pru_intc_raise_event`/`pru_intc_clear_event`/`pru_intc_state`. The host
 interrupt outputs 2.. (those that leave the ICSS) appear in `intc_host_state()["hosts"]`.
 
 **SLP** (upstream #132) no longer halts: the core stops issuing instructions
 without counting them as executed (idle cycles still advance the clocks) and
-resumes at the next instruction when `R31 & PRU_WAKEUP_EN` is non-zero.
+after `SLP 1` resumes at the next instruction when `R31 & PRU_WAKEUP_EN` is
+non-zero. `SLP 0` has no wake events (SPRUIJ2; measured on LP-AM243, where only
+clearing the CONTROL sleep bit woke the core), so in the model only a reset ends it.
 PRU_WAKEUP_EN is at the core's CTRL block + `0x8` (SPRUIM2J Table 14-10066, PRU0
 `0x22008`). SPRUJB6B's text does not list this register; the same offset is
 assumed on ICSSM (same PRU core). `HALT` stays permanent. `PRUCore.run()`, the
 dashboard Run and the run-until/export tools waiting for a halt stop at an SLP
-the core cannot resume from by itself (`core.asleep_for_good`: WAKEUP_EN is 0, or
-SLP was the last instruction), after any pending task-ring copy has drained.
-Another core can still write PRU_WAKEUP_EN, so multicore runs stop for this only
+the core cannot resume from by itself (`core.asleep_for_good`: it was `SLP 0`,
+WAKEUP_EN is 0, or SLP was the last instruction), after any pending task-ring copy
+has drained. Another core can still write PRU_WAKEUP_EN, so multicore runs stop for this only
 when no stepped core can still execute. VCD export treats a final SLP as
-`end_of_program` (complete), since no instruction is left to capture. The SLP
-immediate (0/1) is accepted but both forms sleep identically; the TRM text gives
-no further detail. The CONTROL.SLEEPING bit and its forced wake are not modelled
-(`core.sleeping` is the harness view).
+`end_of_program` (complete), since no instruction is left to capture. The
+CONTROL.SLEEPING bit and its forced wake are not modelled (`core.sleeping` is the
+harness view).
+
+**Known differences from LP-AM243** (ICSSG1 PRU0 at 200 MHz, reported on PR #135):
+
+- An event reaches R31 bit 30 in the model at the next instruction. On the board it
+  is the 6th instruction after an R31 event write and the 3rd after an indexed INTC
+  set or clear.
+- With only wake bit 31 enabled and R31 bit 31 reading 0, `SLP 1` woke within 1 us on
+  the board. The model stays asleep. The cause is not known.

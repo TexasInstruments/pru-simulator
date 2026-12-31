@@ -19,6 +19,7 @@ back from the model:
 * Table 14-10066: PRU_WAKEUP_EN at CTRL block + 0x8 (PRU0 CTRL 0x22000).
 """
 
+import copy
 import os
 
 import pytest
@@ -151,6 +152,9 @@ def test_iep_cmp0_reaches_r31_bit30_and_sicr_clears_it(sim):
     assert r31(sim) & (1 << 30)                     # ... and R31.b30 shows host 0
     assert r31(sim) & (1 << 31) == 0
     w32(sim, INTC + 0x24, 7)                        # STATUS_CLR_INDEX = SICR
+    assert r31(sim) & (1 << 30)                     # CMP_STATUS still set: stays
+    w32(sim, IEP + 0x74, 1)                         # CMP_STATUS, write 1 to clear
+    w32(sim, INTC + 0x24, 7)
     assert r31(sim) & (1 << 30) == 0
 
 
@@ -375,7 +379,7 @@ def test_slp_wakes_from_iep_compare(sim):
     assert sim.cores["pru0"].sleeping and sim.registers("pru0")[1] == 0
     for _ in range(80):
         sim.step("pru0")
-    assert sim.registers("pru0")[1] == 1
+    assert sim.registers("pru0")[1] >= 1        # CMP_STATUS holds event 7
 
 
 def test_halt_stays_permanent_and_ignores_events(sim):
@@ -580,7 +584,7 @@ def test_run_drains_the_task_ring_of_a_sleeping_rtu():
     core = make_core(SETUP_ASM + """
     ldi32 r2, 0x00030009
     xout 0x72, &r2, 4
-    slp 0
+    slp 1
     halt
 """, bus=bus)
     core.run(max_steps=1000)
@@ -645,7 +649,7 @@ def test_mcp_run_until_cycles_still_counts_sleep_cycles(sim_config):
 
 def test_mcp_run_until_halt_keeps_waiting_when_a_wake_is_enabled(sim_config):
     mcp = _mcp(sim_config)
-    mcp.pru_load(ASLEEP, "pru0")
+    mcp.pru_load(ASLEEP.replace("slp 0", "slp 1"), "pru0")
     w32(mcp.sim, PRU0_WAKEUP_EN, 1 << 30)
     assert mcp.pru_run_until("pru0", max_steps=50)["reason"] == "max_steps"
 
@@ -690,7 +694,7 @@ wait:
 loop:
     jmp loop
 """
-SLEEPER = "slp 0\nldi r1, 7\nhalt"
+SLEEPER = "slp 1\nldi r1, 7\nhalt"
 
 
 def _load_cross_core_wake(sim, sleeper="pru1"):
@@ -785,3 +789,73 @@ def test_dashboard_multicore_run_waits_for_a_cross_core_wake(
         else:
             assert sim.cores[sleeper].sleeping
             assert ui_server._execution_owner is not None
+
+
+def test_slp0_does_not_wake_on_r31(sim):
+    arm(sim, 16, 0)
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)
+    sim.load("pru0", "slp 0\nadd r1, r1, 1\nhalt")
+    sim.raise_intc_event(16)
+    for _ in range(20):
+        sim.step("pru0")
+    assert sim.cores["pru0"].asleep_for_good
+    assert sim.registers("pru0")[1] == 0
+
+
+def test_r31_write_with_bit4_set_raises_nothing(sim):
+    sim.load("pru0", "ldi r31.b0, 0x35\nhalt")
+    sim.step("pru0")
+    assert r32(sim, INTC + 0x200) == 0
+
+
+def test_event7_status_register_clear_is_held_by_cmp_status(sim):
+    w32(sim, IEP + 0x78, 50)                        # CMP0_REG0
+    w32(sim, IEP + 0x70, 1 << 1)                    # CMP_EN bit 1 = CMP0
+    w32(sim, IEP + 0x00, 0x551)
+    w32(sim, INTC + 0x28, 7)                        # ENABLE_SET_INDEX
+    sim.load("pru0", "\n".join(["nop"] * 40) + "\nhalt")
+    for _ in range(40):
+        sim.step("pru0")
+    sim.raise_intc_event(16)
+    w32(sim, INTC + 0x280, 1 << 7 | 1 << 16)        # ENA_STATUS_REG0, write 1 clears
+    assert r32(sim, INTC + 0x200) == 1 << 7         # 16 cleared, 7 held
+    w32(sim, IEP + 0x74, 1)
+    assert r32(sim, INTC + 0x200) == 1 << 7         # event stays until it is cleared
+    w32(sim, INTC + 0x280, 1 << 7)
+    assert r32(sim, INTC + 0x200) == 0
+
+
+def test_clearing_another_event_does_not_raise_event7(sim):
+    """CMP_STATUS can be set without an event 7; no INTC clear may add one."""
+    w32(sim, IEP + 0x70, 1 << 1)                    # CMP0 = 0 = COUNT: status only
+    assert sim.iep.cmp_status & 1
+    before = r32(sim, INTC + 0x200) & (1 << 7)
+    sim.raise_intc_event(16)
+    w32(sim, INTC + 0x24, 16)                       # STATUS_CLR_INDEX
+    assert r32(sim, INTC + 0x200) == before
+
+
+def test_event7_hold_follows_the_copied_simulator(sim):
+    twin = copy.deepcopy(sim)
+    twin.iep.cmp_status = 1
+    for s in (sim, twin):
+        s.raise_intc_event(7)
+        w32(s, INTC + 0x24, 7)
+    assert r32(sim, INTC + 0x200) == 0              # the original has no compare hit
+    assert r32(twin, INTC + 0x200) == 1 << 7
+
+
+def test_step_back_snapshot_keeps_slp0_unwakeable(sim):
+    from ui import server as ui_server
+    core = sim.cores["pru0"]
+    arm(sim, 16, 0)
+    w32(sim, PRU0_WAKEUP_EN, 1 << 30)
+    sim.load("pru0", "slp 0\nadd r1, r1, 1\nhalt")
+    sim.step("pru0")
+    snap = ui_server._snapshot_core(core)
+    core.reset()
+    assert not core.sleep_no_wake
+    ui_server._restore_core(core, snap)
+    sim.raise_intc_event(16)
+    sim.step("pru0")
+    assert core.sleeping and core.asleep_for_good

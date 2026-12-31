@@ -699,6 +699,10 @@ class IepTimer:
         if self.event_sink is not None:
             self.event_sink(EVENT_CAP_CMP)
 
+    def compare_pending(self) -> bool:
+        """Event 7 stays asserted while any CMP_STATUS bit is set."""
+        return bool(self.cmp_status)
+
     # -- capture ---------------------------------------------------------
     def capture_event(self, n: int) -> bool:
         """Latch the current counter into capture slot *n*.

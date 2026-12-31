@@ -176,6 +176,7 @@ def _snapshot_core(c) -> dict:
         "pc": c.pc,
         "halted": c.halted,
         "sleeping": c.sleeping,
+        "sleep_no_wake": c.sleep_no_wake,
         "wakeup_en": c.wakeup_en,
         "fault": dict(c.fault) if c.fault is not None else None,
         "loop_state": {"count": ls.count, "start_address": ls.start_address,
@@ -225,6 +226,7 @@ def _restore_core(c, snap: dict) -> None:
     c.pc = snap["pc"]
     c.halted = snap["halted"]
     c.sleeping = snap.get("sleeping", False)
+    c.sleep_no_wake = snap.get("sleep_no_wake", False)
     c.wakeup_en = snap.get("wakeup_en", 0)
     c.fault = dict(snap["fault"]) if snap["fault"] is not None else None
     c.loop_state = LoopState(**snap["loop_state"]) if snap["loop_state"] else None

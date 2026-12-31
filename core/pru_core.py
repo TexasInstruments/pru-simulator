@@ -138,6 +138,7 @@ class PRUCore:
         # enabled in PRU_WAKEUP_EN asserts (SPRUIM2J Table 14-10066, offset
         # 0x8 of the core's CTRL block). Unlike HALT this is not permanent.
         self.sleeping: bool = False
+        self.sleep_no_wake: bool = False   # SLP 0: no R31 wake
         self.wakeup_en: int = 0
         self.fault: dict | None = None
         self.instructions: list[Instruction] = []
@@ -292,6 +293,7 @@ class PRUCore:
         self.pc = 0
         self.halted = False
         self.sleeping = False
+        self.sleep_no_wake = False
         self.wakeup_en = 0
         self.fault = None
         self.loop_state = None
@@ -332,7 +334,7 @@ class PRUCore:
             # asserted (SPRUIM2J Table 14-10066: WAKEUP_EN is ANDed with the
             # R31 status inputs).  Otherwise one idle cycle passes and no
             # instruction issues or retires.
-            if self.io_port.read_r31() & self.wakeup_en:
+            if not self.sleep_no_wake and self.io_port.read_r31() & self.wakeup_en:
                 self.sleeping = False
             else:
                 self._advance_idle_cycle()
@@ -739,10 +741,10 @@ class PRUCore:
         elif op == "SLP":
             # Sleep, then resume at the next instruction on a wake event
             # (upstream #132).  SLP itself retires; the sleep cycles do not.
-            # The SLP immediate (0/1) selects whether the PRU is also disabled
-            # on wake in silicon; the TRM text gives no further detail, so both
-            # forms sleep until woken.
+            # SPRUIJ2: SLP 0 has no wake events, SLP 1 wakes through
+            # PRU_WAKEUP_EN.
             self.sleeping = True
+            self.sleep_no_wake = self._read_operand(instr.operands[0]) == 0
 
         elif op == "ZERO":
             # ZERO &reg, length  (length in bytes)
@@ -872,12 +874,13 @@ class PRUCore:
     def asleep_for_good(self) -> bool:
         """Asleep after SLP, unable to resume by itself, no ring copy pending.
 
-        Either no R31 input is enabled in PRU_WAKEUP_EN, or the SLP was the
+        It was SLP 0, no R31 input is enabled in PRU_WAKEUP_EN, or the SLP was the
         last instruction.  Another core can still write PRU_WAKEUP_EN, so
         multicore run loops also check ``can_execute`` on the cores they step.
         """
         return (self.sleeping and not self.halted
-                and (not self.wakeup_en or self.pc >= len(self.instructions))
+                and (self.sleep_no_wake or not self.wakeup_en
+                     or self.pc >= len(self.instructions))
                 and not (self.task_ring is not None and self.task_ring.busy))
 
     @property

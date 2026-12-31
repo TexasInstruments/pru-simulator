@@ -115,6 +115,8 @@ class Intc:
         # core name prefix -> (host for R31 bit 30, host for R31 bit 31)
         self.r31_hosts = dict(r31_hosts or {})
         self._words = (events + 31) // 32
+        # event -> callable: while it returns true, clearing the event has no effect
+        self.level_sources: dict = {}
         self.reset()
 
     # ------------------------------------------------------------------
@@ -143,7 +145,14 @@ class Intc:
     def clear_event(self, event: int) -> None:
         """Clear the raw status bit of system event *event*."""
         self._check_event(event)
-        self.raw &= ~(1 << event)
+        self._clear_raw(1 << event)
+
+    def _clear_raw(self, mask: int) -> None:
+        """Clear raw status bits, except events whose level source still holds them."""
+        for event, pending in self.level_sources.items():
+            if mask >> event & 1 and pending():
+                mask &= ~(1 << event)
+        self.raw &= ~mask
 
     # ---- derived state --------------------------------------------------
     @property
@@ -266,7 +275,7 @@ class Intc:
                 self.raw |= 1 << idx
         elif offset == STATUS_CLR_INDEX:
             if idx < self.events:
-                self.raw &= ~(1 << idx)
+                self._clear_raw(1 << idx)
         elif offset == ENABLE_SET_INDEX:
             if idx < self.events:
                 self.enable |= 1 << idx
@@ -284,7 +293,7 @@ class Intc:
         elif (i := self._reg_span(offset, RAW_STATUS_BASE, self._words)) is not None:
             self._set_bits("raw", i, value, True)            # W1S
         elif (i := self._reg_span(offset, ENA_STATUS_BASE, self._words)) is not None:
-            self._set_bits("raw", i, value, False)           # write 1 clears
+            self._clear_raw(value << (32 * i))               # write 1 clears
         elif (i := self._reg_span(offset, ENABLE_BASE, self._words)) is not None:
             self._set_bits("enable", i, value, True)         # W1S
         elif (i := self._reg_span(offset, ENABLE_CLR_BASE, self._words)) is not None:

@@ -19,6 +19,7 @@ _MASK_20 = 0x000FFFFF
 _I2C_SCL_BIT = 0
 _I2C_SDA_BIT = 1
 _R31_VEC_VALID = 1 << 5
+_R31_BIT4 = 1 << 4            # measured on AM243x: set, no event is raised
 _EVENT_PRU_MST_INTR_BASE = 16
 
 
@@ -244,7 +245,7 @@ class IOPort:
         (pru<n>_r31_vec) pulses INTC system event 16 + vec, the
         pr<k>_pru_mst_intr[vec] event (SPRUIM2J 6.4.5.2.2.2 Table 6-67;
         SPRUJB6B 7.3.5.2.2.2; events 16..31 per Table 6-113 / 7-67)."""
-        if value & _R31_VEC_VALID and self.event_sink is not None:
+        if value & (_R31_VEC_VALID | _R31_BIT4) == _R31_VEC_VALID and self.event_sink is not None:
             self.event_sink(_EVENT_PRU_MST_INTR_BASE + (value & 0xF))
         if self.perif is not None and self.perif.enabled:
             self.perif.process_r31_command(value)

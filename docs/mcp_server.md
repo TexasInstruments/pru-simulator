@@ -62,7 +62,7 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 |------|-----------|---------|-------------|
 | `pru_load` | `source: str`, `core="pru0"` | `{success, errors, line_count}` | Assemble and load source. Loading a different program clears that core's breakpoints (including any set before the first load); reloading the same program keeps them |
 | `pru_step` | `core="pru0"`, `count=1` | `{pc, cycles, halted, instruction_text}` | Execute N instructions |
-| `pru_run_until` | `core="pru0"`, `condition="halt"`, `max_steps=10000` | `{pc, cycles, reason}` | Run to HALT or limit; with `halt`, reason `sleeping` means the core executed an SLP it cannot resume from by itself (WAKEUP_EN is 0, or SLP was the last instruction) |
+| `pru_run_until` | `core="pru0"`, `condition="halt"`, `max_steps=10000` | `{pc, cycles, reason}` | Run to HALT or limit; with `halt`, reason `sleeping` means the core executed an SLP it cannot resume from by itself (it was `SLP 0`, WAKEUP_EN is 0, or SLP was the last instruction) |
 | `pru_registers` | `core="pru0"` | `{r0..r31: hex, carry: bool}` | Read all 32 GPRs + carry |
 | `pru_memory` | `addr: int`, `length: int` | `{hex_dump, ascii}` | Read memory (hex + ASCII) |
 | `pru_io` | `core="pru0"` | `{gpo_pins: [int×20], gpi_pins: [int×20]}` | I/O pin state |
