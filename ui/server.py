@@ -133,12 +133,17 @@ def _device_api_for_current_sim() -> PRUSimulatorMCP:
 _MAX_HISTORY = 500
 _history: dict[str, list] = {"pru0": [], "rtu0": [], "pru1": [], "rtu1": []}
 _history_order: list[tuple[str, dict]] = []
+# Memory bytes from the last snapshot; unchanged regions are reused as
+# immutable bytes instead of copied again.
+_last_memory: list[bytes] | None = None
 
 
 def _clear_history() -> None:
+    global _last_memory
     for history in _history.values():
         history.clear()
     _history_order.clear()
+    _last_memory = None
 
 
 def _record_step(core: str) -> None:
@@ -203,6 +208,22 @@ def _snapshot_core(c) -> dict:
     }
 
 
+def _snapshot_memory() -> list[bytes]:
+    """Capture immutable region bytes, sharing unchanged regions with the last snapshot."""
+    global _last_memory
+    previous = _last_memory if _last_memory is not None else ()
+    saved = []
+    for index, region in enumerate(sim.memory.regions):
+        live = region._data
+        if (index < len(previous) and isinstance(previous[index], bytes)
+                and len(previous[index]) == len(live) and previous[index] == live):
+            saved.append(previous[index])
+        else:
+            saved.append(bytes(live))
+    _last_memory = saved
+    return saved
+
+
 def _snapshot(core: str) -> dict:
     """Capture every core plus shared memory and devices before a step."""
     return {
@@ -211,7 +232,7 @@ def _snapshot(core: str) -> dict:
         "xfr": sim.xfr.snapshot(),
         "gpcfg": sim._gpcfg.snapshot(),
         "loopback": sim._loopback.snapshot(),
-        "mem": [bytes(r._data) for r in sim.memory.regions],
+        "mem": _snapshot_memory(),
         "iep": sim.iep.snapshot(),
         "pwm": sim.pwm.snapshot() if hasattr(sim, "pwm") else None,
         "paced_pending": copy.deepcopy(sim._paced_pending),
@@ -252,12 +273,14 @@ def _restore_core(c, snap: dict) -> None:
 
 def _restore(core: str, snap: dict) -> None:
     """Restore every core and shared device to the same saved point in time."""
+    global _last_memory
     for core_name, core_snap in snap.get("cores", {core: snap}).items():
         if core_name in sim.cores:
             _restore_core(sim.cores[core_name], core_snap)
     for i, region_data in enumerate(snap["mem"]):
         if i < len(sim.memory.regions):
             sim.memory.regions[i]._data[:] = region_data
+    _last_memory = snap["mem"]
     sim._paced_pending = copy.deepcopy(snap.get("paced_pending", {}))
     if snap.get("iep") is not None:
         sim.iep.restore(snap["iep"])

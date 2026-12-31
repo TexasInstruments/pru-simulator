@@ -205,6 +205,59 @@ def test_manual_multicore_steps_each_have_one_shared_undo(dashboard, cores):
         assert srv.sim.cores["pru1"].counters.instruction_count == 1
 
 
+def test_websocket_step_and_step_back_restore_msram_writes(dashboard):
+    source = (
+        "ldi32 r1, 0x70000000\n"
+        "ldi r0, 1\n"
+        "loop:\n"
+        "sbbo &r0, r1, 0, 4\n"
+        "add r0, r0, 1\n"
+        "add r1, r1, 4\n"
+        "jmp loop\n"
+    )
+    regions = srv.sim.memory.regions
+    with dashboard.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "load", "core": "pru0", "source": source})
+        state(ws)
+        full_copies = []
+        snapshots = []
+        for _ in range(8):
+            full = [bytes(region._data) for region in regions]
+            ws.send_json({"action": "step", "core": "pru0"})
+            state(ws)
+            snapshot = srv._history_order[-1][1]
+            assert snapshot["mem"] == full
+            full_copies.append(full)
+            snapshots.append(snapshot)
+        full_copies.append([bytes(region._data) for region in regions])
+
+        assert all(
+            type(region_data) is bytes
+            for snapshot in snapshots for region_data in snapshot["mem"]
+        )
+        for previous, current, before, after in zip(
+            snapshots, snapshots[1:], full_copies, full_copies[1:]
+        ):
+            for index in range(len(regions)):
+                if before[index] == after[index]:
+                    assert current["mem"][index] is previous["mem"][index]
+                else:
+                    assert current["mem"][index] is not previous["mem"][index]
+
+        for _ in range(3):
+            expected_index = len(srv._history_order) - 1
+            ws.send_json({"action": "step_back", "core": "pru0"})
+            for core in srv.sim.cores:
+                state(ws, core)
+            assert [bytes(region._data) for region in regions] == full_copies[expected_index]
+
+        for expected_index in range(len(srv._history_order), 8):
+            ws.send_json({"action": "step", "core": "pru0"})
+            state(ws)
+            assert srv._history_order[-1][1]["mem"] == full_copies[expected_index]
+            assert [bytes(region._data) for region in regions] == full_copies[expected_index + 1]
+
+
 def test_manual_multicore_step_captures_once_for_a_recording_observer(dashboard):
     for core in ("pru0", "pru1"):
         assert srv.sim.load(core, "xor r30, r30, 1\nqba 0") == []
