@@ -234,6 +234,7 @@ class IcssUart0:
         self._msr_deltas = 0
         self._rts_seen = 0                              # RTS as the CTS path sees it
         self._rts_pending: tuple[int, Fraction] | None = None
+        self._brk_at_ns: Fraction | None = None         # loopback break due (LCR.BC set)
 
         self.tx_history: list[dict] = []
         self._last_irq_state: tuple[bool, int] = (False, _INTID_NONE)
@@ -280,6 +281,7 @@ class IcssUart0:
             or self._tx_rx_early_ns is not None
             or self._thre_int_at_ns is not None
             or self._rts_pending is not None
+            or self._brk_at_ns is not None
         )
 
     def _bit_time_ns(self) -> Fraction:
@@ -342,6 +344,11 @@ class IcssUart0:
                 next_kind = "cts"
                 next_t = self._rts_pending[1]
 
+            if (self._brk_at_ns is not None and self._brk_at_ns <= now
+                    and (next_t is None or self._brk_at_ns < next_t)):
+                next_kind = "brk"
+                next_t = self._brk_at_ns
+
             if self._rx_wire_queue and self._rx_wire_queue[0].end_ns <= now:
                 t_rx = self._rx_wire_queue[0].end_ns
                 if next_t is None or t_rx < next_t:
@@ -360,6 +367,12 @@ class IcssUart0:
                 self._complete_tx(next_t)
             elif next_kind == "cts":
                 self._update_msr_inputs(next_t)
+            elif next_kind == "brk":
+                self._brk_at_ns = None
+                if self.urrst and self.divisor > 0 and self.loopback_en and self.lcr & _LCR_BC:
+                    # One zero character with BI, FE and DR; PE stays clear (measured with
+                    # even parity only). A longer break does not add characters.
+                    self._deliver_rx_entry(_RxEntry(0, fe=True, bi=True), next_t)
             elif next_kind == "thre":
                 self._thre_int_at_ns = None
                 self._thre_int_pending = True
@@ -735,7 +748,15 @@ class IcssUart0:
                     self._thre_int_pending = True
 
         elif offset == REG_LCR:
+            old_lcr = self.lcr
             self.lcr = byte0
+            if not byte0 & _LCR_BC:
+                self._brk_at_ns = None
+            elif (not old_lcr & _LCR_BC and self.loopback_en and self.urrst
+                    and self.divisor > 0):
+                # In loopback the break holds TX low; the receiver reports it after one
+                # character time (start, data, parity and stop bit all low).
+                self._brk_at_ns = now + self._rx_frame_duration_ns()
 
         elif offset == REG_MCR:
             self.mcr = byte0 & _MCR_MASK
@@ -855,6 +876,7 @@ class IcssUart0:
             "msr_deltas": self._msr_deltas,
             "rts_seen": self._rts_seen,
             "rts_pending": self._rts_pending,
+            "brk_at_ns": self._brk_at_ns,
             "tx_history": [dict(e) for e in self.tx_history],
             "last_irq_state": self._last_irq_state,
             "standalone_ns": self._standalone_ns,
@@ -892,6 +914,7 @@ class IcssUart0:
         self._msr_deltas = snap["msr_deltas"]
         self._rts_seen = snap.get("rts_seen", 0)
         self._rts_pending = snap.get("rts_pending")
+        self._brk_at_ns = snap.get("brk_at_ns")
         self.tx_history = [dict(e) for e in snap["tx_history"]]
         self._last_irq_state = snap["last_irq_state"]
         self._standalone_ns = snap["standalone_ns"]

@@ -1272,3 +1272,90 @@ def test_cts_lag_survives_snapshot_restore():
     uart.restore(snap)
     now[0] = t0
     assert uart.read32(MSR) & 0x10 == 0
+
+
+# ---------------------------------------------------------------------------
+# AM261x (ICSSM) LCR.BC break in loopback, measured on one board
+# ---------------------------------------------------------------------------
+# Loopback (MCR 0x10), LCR.BC set, then LSR, RBR, LSR read in this order, then
+# LSR reads until DR is clear. One word per sample = LSR | RBR << 8 | second LSR
+# << 16 | further bytes read << 24. Four runs, three passes each, all six
+# samples gave 0x6000F9 in every pass:
+#   divisor 2, 8N1, FIFO on, break 1500 cycles; the same with FIFO off;
+#   divisor 4, 8N1, FIFO on, 3000 cycles; 8E1; 5N1; 8N1 with an 8000-cycle break
+#   (about ten frames). Control without a break (0x55 sent): 0x605561.
+# Not measured: odd or stick parity, a break without loopback, a break shorter
+# than one character, clearing BC before the character time has passed.
+BREAK_WORD = 0x6000F9
+
+
+def _board_break_word(divisor, lcr, fcr, spin_cycles):
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0])
+    _init_uart(uart, divisor=divisor, lcr=lcr, fcr=fcr)
+    uart.write32(MCR, 0x10)                      # loopback
+    uart.write32(LCR, lcr | LCR_BC)
+    now[0] += _cyc_ns(spin_cycles)
+    word = uart.read32(LSR)
+    word |= uart.read32(RBR) << 8
+    word |= uart.read32(LSR) << 16
+    extra = 0
+    while uart.read32(LSR) & LSR_DR and extra < 15:
+        uart.read32(RBR)
+        extra += 1
+    return word | extra << 24
+
+
+@pytest.mark.parametrize("divisor,lcr,fcr,spin", [
+    (2, 0x03, 0x07, 1500),        # 8N1, FIFO on
+    (2, 0x03, 0x00, 1500),        # FIFO off
+    (4, 0x03, 0x07, 3000),        # divisor 4
+    (2, 0x1B, 0x07, 1500),        # 8E1: PE stays clear
+    (2, 0x00, 0x07, 1500),        # 5N1
+    (2, 0x03, 0x07, 8000),        # long break: still one zero character
+])
+def test_loopback_break_sets_bi_fe_dr_with_a_zero_byte(divisor, lcr, fcr, spin):
+    assert _board_break_word(divisor, lcr, fcr, spin) == BREAK_WORD
+
+
+def test_loopback_break_reports_after_one_character_time_not_at_the_write():
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0])
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    assert uart.read32(LSR) == 0x60              # break still being sent
+    now[0] += _cyc_ns(1500)
+    assert uart.read32(LSR) == 0xF9
+
+
+def test_loopback_break_is_not_reported_without_loopback_or_when_cleared_early():
+    # Not measured: only that the model does not invent a break there.
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0])
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)        # no loopback
+    now[0] += _cyc_ns(8000)
+    assert uart.read32(LSR) == 0x60
+    uart.write32(MCR, 0x10)
+    uart.write32(LCR, LCR_WLS_8)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    uart.write32(LCR, LCR_WLS_8)                 # BC cleared inside one character
+    now[0] += _cyc_ns(8000)
+    assert uart.read32(LSR) == 0x60
+
+
+def test_loopback_break_survives_snapshot_restore():
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0])
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    snap = copy.deepcopy(uart.snapshot())
+    now[0] += _cyc_ns(1500)
+    assert uart.read32(LSR) == 0xF9
+    uart.restore(snap)
+    now[0] = Fraction(0)
+    assert uart.read32(LSR) == 0x60
+    now[0] += _cyc_ns(1500)
+    assert uart.read32(LSR) == 0xF9

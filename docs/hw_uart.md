@@ -158,6 +158,25 @@ divisor, line format, and `PWREMU_MGMT.URRST = 1`:
 * **`MSR.TERI` edge polarity:** TRM Table 14-10874 defines `TERI` as the `RI`
   input changing low-to-high while `MSR.RI` is the complement of the `RI` input,
   so `TERI` sets on a `1 -> 0` transition of `MSR.RI` (`MCR.OUT1` in loopback).
+* **Loopback break (`LCR.BC`):** with `MCR.LOOP = 1`, setting `LCR.BC` makes the
+  receiver report one break after one character time (start, data, parity and
+  stop bit; the 1-stop-bit receive frame): one entry with data `0`, `LSR.BI`,
+  `LSR.FE` and `LSR.DR` set, `LSR.PE` clear. A longer break adds no further
+  characters. The entry goes through the normal receive path, so FIFO on or off
+  behaves as for any received character, and reading `RBR` removes it (the next
+  `LSR` read gives `0x60` again). Setting `BC` outside loopback, or clearing it
+  before the character time has passed, reports nothing. The rule applies to
+  every target and has no `[device]` key. It was measured on one AM261x (ICSSM)
+  board only: divisor 2 and 4, FIFO on and off, 8N1, 8E1 and 5N1, breaks of
+  1500, 3000 and 8000 PRU cycles, `LSR` `0xF9`, `RBR` `0x00`, second `LSR`
+  `0x60` every time. **Not measured:** odd or stick parity (the model leaves
+  `PE` clear; a real receiver may set it), a break without loopback (nothing
+  appears on the model's external TX history), a break shorter than a character,
+  and whether the `LSR` read alone, without the `RBR` read, clears `BI` and `FE`
+  (the measured order was `LSR`, `RBR`, `LSR`; the model clears them with the
+  `RBR` read as before). The timing of the report (one character time after the
+  write) is the physical assumption, not a measured value; the board samples were
+  read at least three character times after the write.
 * **Parity error injection:** `parity_error=True` sets `LSR.PE` only when
   `LCR.PEN = 1` (parity checking enabled).
 * **Deliberately not modelled:** bit-level `UART0_TXD` / `UART0_RXD` pin
