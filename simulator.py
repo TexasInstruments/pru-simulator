@@ -368,7 +368,9 @@ class Simulator:
             self.pwm = IcssgPwm(self.iep)
             self.memory.add_region(PwmRegisterRegion(self.pwm))
         if self.capabilities.mdio:
-            self.mdio = MdioController(self.iep)
+            self.mdio = MdioController(
+                self.iep, am64x_measured=self.target.lower() in ("am243x", "am64x")
+            )
             self.memory.add_region(MdioRegisterRegion(self.mdio))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         mdio = self.mdio if self.capabilities.mdio else None

@@ -40,7 +40,7 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
 | `0x24` | `MDIO_USER_INT_MASKED_REG` | `0x00000000` | Bits `[1:0]` R/W1C; drives `MDIO_USERINT[1:0]` |
 | `0x28` | `MDIO_USER_INT_MASK_SET_REG` | `0x00000000` | Bits `[1:0]` R/W1S |
 | `0x2C` | `MDIO_USER_INT_MASK_CLEAR_REG` | `0x00000000` | Bits `[1:0]` R/W1C |
-| `0x30` | `MDIO_MANUAL_IF_REG` | `0x00000000` | `MDIO_MDCLK_O` [2], `MDIO_OE` [1], `MDIO_PIN` [0] |
+| `0x30` | `MDIO_MANUAL_IF_REG` | `0x00000000` (reads `0x1` on AM64x / AM243x, see below) | `MDIO_MDCLK_O` [2], `MDIO_OE` [1], `MDIO_PIN` [0] |
 | `0x34` | `MDIO_POLL_REG` | `0x00000000` | `MANUALMODE` [31], `STATECHANGEMODE` [30], `IPG` [7:0] |
 | `0x38` | `MDIO_POLL_EN_REG` | `0xFFFFFFFF` | Per-PHY poll enable bits `[31:0]` |
 | `0x3C` | `MDIO_CLAUS45_REG` | `0x00000000` | Per-PHY Clause 45 enable bits `[31:0]` |
@@ -66,7 +66,11 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   are evaluated against the restarted timeline (time resets to `0`).
 * **Frame durations**:
   * Clause 22 (`CLAUS45[phy] == 0`): `64` MDCLK cycles with `PREAMBLE = 0`, or
-    `32` MDCLK cycles with `PREAMBLE = 1`.
+    `32` MDCLK cycles with `PREAMBLE = 1`. On AM64x / AM243x a user-access
+    *read* with `PREAMBLE = 1` also takes `64` cycles, because the controller
+    still sends the 32 preamble ones (measured on an AM2434, see
+    [Known differences](#known-differences-from-lp-am243)); writes and poll frames
+    keep `32`, which has not been measured.
   * Clause 45 (`CLAUS45[phy] == 1`): `128` MDCLK cycles (`64`-cycle address
     frame using `MDIO_USER_ADDRj_REG` followed by `64`-cycle data frame);
     `PREAMBLE` has no effect in Clause 45 mode.
@@ -102,7 +106,13 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   returns to `1` once `ENABLE` is cleared and any active frame finishes.
 * **Preamble suppression NACK**: when `PREAMBLE` disables the preamble, a PHY
   with `preamble_suppression=False` does not answer (`ACK = 0`, `DATA = 0xFFFF`,
-  and writes do not alter its registers).
+  and writes do not alter its registers). On AM64x / AM243x this applies to
+  writes and polls only: a user-access read still carries the preamble and is
+  answered.
+* **`MANUAL_IF` bit 0**: on AM64x / AM243x it follows the pad in every mode. In
+  automatic mode the line idles high, so the register reads `0x1` after reset
+  (measured on an AM2434). On the other targets, in automatic mode, it reads
+  back the written `MDIO_PIN` value (`0x0` after reset) until measured.
 * **Clock source**: `MDCLK` is derived from the PRU clock.
 
 ## PHY Model (`MdioPhy`)
@@ -119,3 +129,31 @@ Attach a PHY at any address `0..31` via `sim.attach_phy(addr, MdioPhy(...))`:
 * Unpopulated addresses return no ACK (`ACK = 0`, `DATA = 0xFFFF`, `ALIVE` bit
   cleared).
 * Optional Clause 45 MMD register file (`clause45=True`, `clause45_regs={...}`).
+
+## Known differences from LP-AM243
+
+Measured on an LP-AM243 (AM2434, ICSSG1, two DP83869 PHYs, reads only) against this
+model and reported on PR #158. Not repeated on any other board; do not read these as
+AM261x / AM263x behaviour.
+
+- **Read time.** A read takes about `65 x (CLKDIV + 1)` core cycles from `GO` to done
+  on the board (200, 250 and 333 MHz, `CLKDIV` 159 to 799); the model takes `64 x
+  (CLKDIV + 1)`. The extra cycle is not modelled.
+- **First `CONTROL` read after `ENABLE`.** 13 cycles after the `ENABLE` write, `IDLE`
+  still reads `1` on the board; the model reads `0` at once. The delay in cycles (and
+  whether it depends on `CLKDIV`) is not known, so it is not modelled.
+- **First read after `ENABLE`.** It is late on the board every time (up to 258 MDC);
+  the model starts it at once.
+- **Repeated reads.** Some user-access reads put the same read frame on the line twice
+  and clear `GO` after the second one (131 to 163 MDC instead of 65). The PHY acts
+  on the repeat, so a post-increment read of a DP83869 extended address register
+  moved the address one extra step. The rate changes from run to run and does not
+  follow the core clock (for example 216, 281 and 0 slow reads in 10,500 at 200, 250
+  and 333 MHz with `POLL_EN = 0`, `CLKDIV` 255). The SDK's `MDIO_phyRegRead` shows it
+  too; no slow writes, and none for an empty address or a PHY with no link, were seen. Manual mode did
+  not repeat in 50,000 reads. The cause is not known and the model does not repeat
+  frames. TI erratum i2329 (SPRZ457J) lists this state machine as unreliable on
+  AM64x / AM243x and recommends manual mode, without describing a repeated frame.
+- **Not measured:** whether a repeated read returns the first or the second frame's
+  data, whether writes repeat, a PHY without preamble suppression, polls with
+  `PREAMBLE = 1`, Clause 45, manual-mode timing, AM64x and the AM26x family.

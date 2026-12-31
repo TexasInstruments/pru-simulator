@@ -426,8 +426,11 @@ class MdioController:
     accesses in round-robin order and polling enabled PHY addresses.
     """
 
-    def __init__(self, iep):
+    def __init__(self, iep, *, am64x_measured: bool = False):
         self.iep = iep
+        # True for the AM64x / AM243x (ICSSG) targets, where the controller was
+        # measured on a board; other targets keep the TRM-based behaviour.
+        self._am64x_measured = bool(am64x_measured)
         self._phys: dict[int, MdioPhy] = {}
         # True when elapsed time can change MDIO state or a scheduled PHY event
         # is pending.  A plain attribute: it is read after every instruction.
@@ -674,8 +677,12 @@ class MdioController:
                 if is_c45:
                     # Clause 45 always sends 64-cycle address frame + 64-cycle data frame
                     rem_mdc = _C45_FRAME_MDC * 2
+                elif self._preamble_dis and (is_write or not self._am64x_measured):
+                    rem_mdc = _C22_NOPRE_FRAME_MDC
                 else:
-                    rem_mdc = _C22_NOPRE_FRAME_MDC if self._preamble_dis else _C22_FRAME_MDC
+                    # Measured on an AM2434: a user-access read with PREAMBLE = 1
+                    # still sends the 32-bit preamble and takes as long as with 0.
+                    rem_mdc = _C22_FRAME_MDC
                 self._active_op = {
                     "kind": "user",
                     "ch": ch,
@@ -734,7 +741,13 @@ class MdioController:
                 ack = phy is not None and phy.clause45
                 data = phy.read_c45(reg_addr, op["c45_addr"]) if ack else 0xFFFF
             else:
-                ack = phy is not None and (phy.preamble_suppression or not self._preamble_dis)
+                # The preamble is on the line for reads even with PREAMBLE = 1,
+                # so a PHY without preamble suppression answers as well.
+                ack = phy is not None and (
+                    phy.preamble_suppression
+                    or not self._preamble_dis
+                    or self._am64x_measured
+                )
                 data = phy.read_c22(reg_addr) if ack else 0xFFFF
             self._update_alive(phy_addr, ack)
             ua = (ua & ~_UA_DATA_MASK) | (data & _UA_DATA_MASK)
@@ -857,11 +870,12 @@ class MdioController:
         if off in (MDIO_USER_INT_MASK_SET_REG, MDIO_USER_INT_MASK_CLEAR_REG):
             return self._user_int_mask
         if off == MDIO_MANUAL_IF_REG:
-            pin = (
-                self._manual_bus_level()
-                if self._manual_mode
-                else int(self._manual_pin_out)
-            )
+            if self._manual_mode or self._am64x_measured:
+                # Bit 0 follows the pad. In automatic mode MDIO is pinmuxed and
+                # the line idles high (measured on an AM2434: 1 after reset).
+                pin = self._manual_bus_level()
+            else:
+                pin = int(self._manual_pin_out)
             return (
                 (_MAN_MDCLK_O if self._manual_clk else 0)
                 | (_MAN_OE if self._manual_oe else 0)

@@ -7,7 +7,7 @@ frame formats rather than imported from the model.
 Expected transaction times are hand-calculated from:
   MDCLK period = (CLKDIV + 1) / pru_clock_hz
   Clause 22 frame (PREAMBLE=0): 32 + 2 + 2 + 5 + 5 + 2 + 16 = 64 MDCLK cycles
-  Clause 22 frame (PREAMBLE=1):  0 + 2 + 2 + 5 + 5 + 2 + 16 = 32 MDCLK cycles
+  Clause 22 frame (PREAMBLE=1):  0 + 2 + 2 + 5 + 5 + 2 + 16 = 32 MDCLK cycles (AM243x user-access reads: 64, measured)
   Clause 45 operation (addr + data): 64 + 64 = 128 MDCLK cycles
 """
 import os
@@ -146,7 +146,9 @@ def test_reset_values_across_targets(cfg):
     assert _rd32(sim, OFF_USER_INT_MASKED) == 0
     assert _rd32(sim, OFF_USER_INT_MASK_SET) == 0
     assert _rd32(sim, OFF_USER_INT_MASK_CLR) == 0
-    assert _rd32(sim, OFF_MANUAL_IF) == 0
+    # In automatic mode the AM243x reads the idle-high pad in bit 0 (measured);
+    # the AM261x / AM263x keep the TRM reset value until measured.
+    assert _rd32(sim, OFF_MANUAL_IF) == (1 if cfg == CFG_AM243X else 0)
     assert _rd32(sim, OFF_POLL) == 0
     assert _rd32(sim, OFF_POLL_EN) == 0xFFFFFFFF
     assert _rd32(sim, OFF_CLAUS45) == 0
@@ -345,24 +347,60 @@ def test_clause22_frame_time_hand_calculation_and_preamble_disable():
     assert (regs2[2] & UA_ACK) != 0
     assert (regs2[2] & 0xFFFF) == 0xABCD
 
-    # PREAMBLE=1 (bit 20): 32 MDC cycles * 4 = 128 PRU cycles.
-    # 125 NOPs end at C=128 (elapsed=127 < 128 -> GO=1); next lbco at C=131 (elapsed=130 -> GO=0).
-    sim3 = Simulator(CFG_AM243X)
-    sim3.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
-    _wr32(sim3, OFF_POLL_EN, 0)
-    _wr32(sim3, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 3)
-    asm_nopre = (
-        "ldi32 r0, 0x80420000\n"
-        "sbco &r0, c21, 0x80, 4\n"
-        + "nop\n" * 125
-        + "lbco &r1, c21, 0x80, 4\n"
-        + "lbco &r2, c21, 0x80, 4\n"
-        + "halt\n"
-    )
-    regs3 = _run_asm(sim3, asm_nopre)
-    assert (regs3[1] & UA_GO) != 0, "At 127 PRU cycles (< 32*4=128), GO must still be 1"
-    assert (regs3[2] & UA_GO) == 0
-    assert (regs3[2] & 0xFFFF) == 0xABCD
+
+def _preamble_read_done(cfg, cycles):
+    """Start a PHYIDR1 read with PREAMBLE=1 (CLKDIV=3, 4 PRU cycles per MDC); return
+    USER_ACCESS0 after `cycles` PRU cycles."""
+    sim = Simulator(cfg)
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 3)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    _advance_cycles(sim, cycles)
+    return _rd32(sim, OFF_USER_ACCESS0)
+
+
+def test_read_with_preamble_set_takes_the_full_frame_on_am243x():
+    # Measured on an AM2434: with PREAMBLE=1 a read still sends the 32 preamble
+    # ones and takes as long as with PREAMBLE=0 (64 MDC = 256 PRU cycles here).
+    assert _preamble_read_done(CFG_AM243X, 200) & UA_GO
+    ua = _preamble_read_done(CFG_AM243X, 262)
+    assert (ua & UA_GO) == 0 and ua & UA_ACK
+
+
+def test_read_with_preamble_set_stays_short_on_am261x():
+    # No board measurement for the AM261x ICSSM controller: TRM-based 32 MDC.
+    assert _preamble_read_done(CFG_AM261X, 100) & UA_GO
+    ua = _preamble_read_done(CFG_AM261X, 140)
+    assert (ua & UA_GO) == 0 and ua & UA_ACK
+
+
+def test_read_with_preamble_set_is_answered_by_phy_without_suppression_on_am243x():
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(1, MdioPhy(phy_id=0x12345678, preamble_suppression=False))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
+    _advance_cycles(sim, 140)
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua & UA_GO) == 0 and ua & UA_ACK
+    assert ua & 0xFFFF == 0x1234
+
+
+def test_manual_if_bit0_reads_idle_high_in_automatic_mode_on_am243x():
+    # Measured on an AM2434: after reset, automatic mode, MANUAL_IF reads 0x1.
+    sim = Simulator(CFG_AM243X)
+    assert _rd32(sim, OFF_MANUAL_IF) == 1
+    sim.hard_reset()
+    assert _rd32(sim, OFF_MANUAL_IF) == 1
+    # Driving the line low with OE still shows on the pad.
+    _wr32(sim, OFF_MANUAL_IF, MAN_OE)
+    assert _rd32(sim, OFF_MANUAL_IF) == MAN_OE
+
+
+def test_manual_if_bit0_reset_value_unchanged_on_am261x():
+    sim = Simulator(CFG_AM261X)
+    assert _rd32(sim, OFF_MANUAL_IF) == 0
 
 
 def test_transaction_advances_by_simulated_time_not_instruction_count():
