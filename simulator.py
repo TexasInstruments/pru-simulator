@@ -374,7 +374,9 @@ class Simulator:
         )
         self._ecap = Ecap(dev.get("ecap_clock_mhz", self.capabilities.ecap_clock_mhz),
                           swsync_needs_running=_device_flag(
-                              dev, "ecap_swsync_needs_running", target.lower() == "am261x"))
+                              dev, "ecap_swsync_needs_running", target.lower() == "am261x"),
+                          force_sets_no_flag=_device_flag(
+                              dev, "ecap_force_sets_no_flag", target.lower() == "am261x"))
         self._ecap_gpi = None
         self.memory.add_region(EcapRegisterRegion(self._ecap, self._sync_ecap))
         self.memory.add_region(IepRegisterRegion(self.iep))

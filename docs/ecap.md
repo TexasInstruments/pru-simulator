@@ -26,7 +26,7 @@ addressed lanes.
 | `0x28` | ECCTL1/ECCTL2 | `0x00060000` | Tables 14-10455..10457 |
 | `0x2c` | ECEINT/ECFLG | Enable bits 7:1, flags 23:16, zero | Tables 14-10458..10460 |
 | `0x30` | ECCLR | Write-one-to-clear flags 7:0, reads zero | Tables 14-10461..10463 |
-| `0x34` | ECFRC | Write-one-to-force events 7:1, reads zero | Tables 14-10464..10466 |
+| `0x34` | ECFRC | Write-one-to-force events 7:1, reads zero (am261x: sets nothing, see [Forced events](#forced-events-ecfrc-on-the-am261x)) | Tables 14-10464..10466 |
 | `0x5c` | PID / REVID | Read-only `0x44d22100` | Tables 14-10467..10469 |
 
 ECCTL1 has CAPnPOL at bits 0/2/4/6 (0 rising, 1 falling), CTRRSTn at
@@ -117,6 +117,27 @@ The rule was measured on one device family (AM261x ICSSM) only; no other device
 has been measured. That the `RUN` bit counts when it is set in the same write as
 `SWSYNC` is inferred: the measurement only covers `RUN` set one write earlier or
 not set at all.
+
+## Forced events (ECFRC) on the am261x
+
+By default a write to `ECFRC` sets the written event flags (bits 7:1) in any
+mode, as the TRM describes (Tables 14-10464..10466). For `target = am261x` the
+model instead sets nothing: a write to `ECFRC` leaves `ECFLG` unchanged, so no
+interrupt follows from it. Real events (counter overflow, period and compare
+match, captures) still set their flags. `[device] ecap_force_sets_no_flag`
+(boolean) overrides the default on any target: `true` turns the rule on,
+`false` turns it off.
+
+**This contradicts the TRM, and it was measured on one board of one device
+family (AM261x ICSSM) only.** Nothing is known about other devices or other
+boards of this family. On that board, in four runs of three passes each with the
+same result every time, forcing CEVT1, CNTOVF, PRDEQ and CMPEQ one at a time set
+no flag in capture mode and in APWM mode, with the counter stopped and running,
+and a CEVT1 force written as a byte, a halfword, a word and as `0xFF` in a word
+set nothing either; the flag byte before each force was clear, and real events
+on the same board set their flags. Why the force has no effect (for example a
+missing or gated path to the flag logic, or a different `ECFRC` bit layout than
+the one in the SDK header used for the test) is not known.
 
 Like IEP, eCAP advances to the furthest shared core time. Exact rational
 arithmetic retains clock phase and prevents fractional-frequency drift. While

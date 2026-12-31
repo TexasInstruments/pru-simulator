@@ -782,3 +782,115 @@ def test_swsync_rule_device_override(tmp_path, target, value, expected):
                    "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
                    encoding="utf-8")
     assert Simulator(str(cfg)).ecap.swsync_needs_running is expected
+
+
+# ECFRC on AM261x (ICSSM) silicon. One board, four runs of three passes, the same
+# words every time: a write to ECFRC sets no flag. CEVT1 (0x02), CNTOVF (0x20),
+# PRDEQ (0x40) and CMPEQ (0x80) were forced one at a time with only that source
+# enabled and ECCLR 0xFF before each force, in capture mode and in APWM mode
+# (period and compare 0xFFFFFFFF), each with the counter stopped and running,
+# TSCNT preset 0x10000000: every ECFLG low byte read 0x00, and the byte read
+# before each force was 0x00. CEVT1 in capture mode, stopped, written as byte,
+# halfword and word, and 0xFF as a word: 0x00 each. Real events on the same board
+# do set their flags (capture-mode CNTOVF 0x20, APWM PRDEQ 0xC0 with CMPEQ).
+FORCE_BITS = (0x02, 0x20, 0x40, 0x80)
+CAP_STOP, CAP_RUN, APWM_STOP, APWM_RUN = 0x00060000, 0x00160000, 0x02060000, 0x02160000
+
+
+def force_groups(e):
+    """Flag bytes after each single force: four groups of four, as the board ran them."""
+    words = []
+    for apwm, running in ((False, False), (False, True), (True, False), (True, True)):
+        wr(e, 0x28, CAP_STOP)
+        wr(e, 0x28, APWM_STOP if apwm else CAP_STOP)
+        if apwm:
+            wr(e, 0x08, 0xFFFFFFFF)
+            wr(e, 0x0C, 0xFFFFFFFF)
+        wr(e, 0x00, 0x10000000)
+        if running:
+            wr(e, 0x28, APWM_RUN if apwm else CAP_RUN)
+        for bit in FORCE_BITS:
+            wr(e, 0x30, 0xFF)
+            wr(e, 0x2C, bit)
+            assert rd(e, 0x2C) >> 16 == 0
+            wr(e, 0x34, bit)
+            words.append(rd(e, 0x2C) >> 16 & 0xFF)
+        wr(e, 0x28, CAP_STOP)
+        wr(e, 0x2C, 0)
+        wr(e, 0x30, 0xFF)
+    return words
+
+
+def force_widths(e):
+    words = []
+    wr(e, 0x28, CAP_STOP)
+    wr(e, 0x00, 0x10000000)
+    for size, value in ((1, 0x02), (2, 0x02), (4, 0x02), (4, 0xFF)):
+        wr(e, 0x30, 0xFF)
+        wr(e, 0x2C, 0x02)
+        wr(e, 0x34, value, size)
+        words.append(rd(e, 0x2C) >> 16 & 0xFF)
+    return words
+
+
+def test_am261x_force_register_sets_no_flag_in_any_mode_state_or_width():
+    e = Ecap(clock_mhz=225, force_sets_no_flag=True)
+    assert force_groups(e) == [0] * 16
+    assert force_widths(e) == [0] * 4
+
+
+def test_am261x_force_rule_still_lets_real_events_set_their_flags():
+    e = Ecap(clock_mhz=225, force_sets_no_flag=True)
+    wr(e, 0x28, CAP_STOP)
+    wr(e, 0x00, 0xFFFFFFF0)
+    wr(e, 0x30, 0xFF)
+    wr(e, 0x2C, 0x20)
+    wr(e, 0x28, CAP_RUN)
+    advance(e, 50)
+    assert rd(e, 0x2C) >> 16 & 0xFF == 0x21     # CNTOVF and INT
+    wr(e, 0x30, 0xFF)
+    wr(e, 0x28, CAP_STOP)
+    wr(e, 0x28, APWM_STOP)
+    wr(e, 0x08, 9)
+    wr(e, 0x0C, 4)
+    wr(e, 0x00, 0)
+    wr(e, 0x2C, 0xC0)
+    wr(e, 0x28, APWM_RUN)
+    advance(e, 20)
+    assert rd(e, 0x2C) >> 16 & 0xC0 == 0xC0     # PRDEQ and CMPEQ
+
+
+def test_force_register_sets_flags_when_the_am261x_rule_is_off():
+    # Present behaviour for other targets (TRM: ECFRC forces the event).
+    e = Ecap(clock_mhz=225)
+    assert force_groups(e)[:4] == [0x03, 0x21, 0x41, 0x81]
+    assert force_widths(e) == [0x03, 0x03, 0x03, 0xFF]     # 0xFF forces every source
+
+
+@pytest.mark.parametrize("target,expected", [("am261x", True), ("am243x", False)])
+def test_force_rule_follows_target(tmp_path, target, expected):
+    (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    sim = clocked_sim(tmp_path, target=target)
+    assert sim.ecap.force_sets_no_flag is expected
+
+
+@pytest.mark.parametrize("target,value,expected", [
+    ("am261x", "false", False), ("am261x", "true", True),
+    ("am243x", "true", True), ("am243x", "false", False),
+])
+def test_force_rule_device_override(tmp_path, target, value, expected):
+    (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    (tmp_path / "constants_am243x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    cfg = tmp_path / "ecap.cfg"
+    cfg.write_text(f"[device]\ntarget = {target}\npru_clock_mhz = 200\necap_force_sets_no_flag = {value}\n"
+                   "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
+                   encoding="utf-8")
+    assert Simulator(str(cfg)).ecap.force_sets_no_flag is expected
+
+
+def test_am261x_target_gives_the_measured_force_words(tmp_path):
+    # Through the simulator with the target preset: no [device] key needed.
+    (tmp_path / "constants_am261x.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    sim = clocked_sim(tmp_path, target="am261x")
+    assert force_groups(sim.ecap) == [0] * 16
+    assert force_widths(sim.ecap) == [0] * 4
