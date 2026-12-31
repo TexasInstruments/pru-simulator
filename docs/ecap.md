@@ -104,6 +104,28 @@ board. The L and P grades are not measured. Set `[device] ecap_clock_mhz` for
 another clock configuration. This does not change `pru_clock_mhz` or
 `iep_clock_mhz`.
 
+Like IEP, eCAP advances to the furthest shared core time. Exact rational
+arithmetic retains clock phase and prevents fractional-frequency drift. While
+the counter is stopped or running in capture mode without a GPI tie or
+interrupt hook, eCAP catches up lazily on register or simulator access with no
+per-instruction overhead. Memory stalls and multi-cycle instructions count as
+elapsed time. A harness edge is applied at the current instruction boundary.
+GPI ties sample the resolved pin at step boundaries; an edge within a
+multi-cycle instruction is stamped at its end at worst. Multiple transitions
+entirely within one step can be missed. Because the cycle observer runs at the
+end of `step()`, firmware reads of TSCNT, CAP1-4 or ECFLG also observe the
+value as of the previous instruction boundary (matching IEP), and a lagging
+paced core reads the furthest shared time. No analog delay, metastability or
+synchronizer latency is inferred from the TRM. Clock phase continues while
+TSCNT is stopped.
+
+`hard_reset` clears registers, flags, sequencing and elapsed time; it keeps any
+`tie_ecap_input` wiring while resetting `input_level` to 0, so a tied pin left
+high produces an edge on the next sync. A core-only reset preserves shared eCAP
+state and rebases that core through the existing IEP timeline. Server snapshots
+include eCAP registers, exact time, prescaler, input state, pending APWM reset
+and the optional GPI tie; restoring generates no interrupt hook calls.
+
 ## Software sync and a stopped counter
 
 By default a software sync (`SWSYNC` with `SYNCI_EN` set) loads `TSCNT` from
@@ -138,28 +160,6 @@ set nothing either; the flag byte before each force was clear, and real events
 on the same board set their flags. Why the force has no effect (for example a
 missing or gated path to the flag logic, or a different `ECFRC` bit layout than
 the one in the SDK header used for the test) is not known.
-
-Like IEP, eCAP advances to the furthest shared core time. Exact rational
-arithmetic retains clock phase and prevents fractional-frequency drift. While
-the counter is stopped or running in capture mode without a GPI tie or
-interrupt hook, eCAP catches up lazily on register or simulator access with no
-per-instruction overhead. Memory stalls and multi-cycle instructions count as
-elapsed time. A harness edge is applied at the current instruction boundary.
-GPI ties sample the resolved pin at step boundaries; an edge within a
-multi-cycle instruction is stamped at its end at worst. Multiple transitions
-entirely within one step can be missed. Because the cycle observer runs at the
-end of `step()`, firmware reads of TSCNT, CAP1-4 or ECFLG also observe the
-value as of the previous instruction boundary (matching IEP), and a lagging
-paced core reads the furthest shared time. No analog delay, metastability or
-synchronizer latency is inferred from the TRM. Clock phase continues while
-TSCNT is stopped.
-
-`hard_reset` clears registers, flags, sequencing and elapsed time; it keeps any
-`tie_ecap_input` wiring while resetting `input_level` to 0, so a tied pin left
-high produces an edge on the next sync. A core-only reset preserves shared eCAP
-state and rebases that core through the existing IEP timeline. Server snapshots
-include eCAP registers, exact time, prescaler, input state, pending APWM reset
-and the optional GPI tie; restoring generates no interrupt hook calls.
 
 ## Assumptions and limits
 
