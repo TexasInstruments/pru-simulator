@@ -151,11 +151,16 @@ class IcssUart0:
         uart_clock_mhz: float | str = UART_DEFAULT_CLOCK_MHZ,
         time_provider: Callable[[], Fraction] | None = None,
         iep=None,
+        rx_at_first_stop_bit: bool = False,
     ):
         clock_hz = Fraction(str(uart_clock_mhz)) * 1_000_000
         if clock_hz <= 0:
             raise ValueError(f"UART clock must be positive, got {uart_clock_mhz}")
         self._uart_clock_hz = clock_hz
+        # Loopback receiver sets DR at the first stop bit; further stop bits of
+        # the transmitted frame are not detected (TRM, UART0 stop-bit text).
+        # Measured on one AM261x board, so off unless the target turns it on.
+        self.rx_at_first_stop_bit = bool(rx_at_first_stop_bit)
         self._iep = iep
         self._time_provider = time_provider
         self._standalone_ns = Fraction(0)
@@ -197,6 +202,8 @@ class IcssUart0:
         self._tx_start_ns: Fraction | None = None
         self._tx_done_ns: Fraction | None = None
         self._tx_loopback = False
+        self._tx_rx_early_ns: Fraction | None = None
+        self._tx_rx_delivered = False
 
         self._rx_fifo: list[_RxEntry] = []
         self._rx_wire_queue: list[_RxWireFrame] = []
@@ -252,6 +259,7 @@ class IcssUart0:
             self._tx_active
             or bool(self._rx_wire_queue)
             or self._rto_deadline_ns is not None
+            or self._tx_rx_early_ns is not None
         )
 
     def _bit_time_ns(self) -> Fraction:
@@ -298,6 +306,12 @@ class IcssUart0:
                 next_kind = "tx"
                 next_t = self._tx_done_ns
 
+            if (self._tx_active and self._tx_rx_early_ns is not None
+                    and self._tx_rx_early_ns <= now
+                    and (next_t is None or self._tx_rx_early_ns < next_t)):
+                next_kind = "txrx"
+                next_t = self._tx_rx_early_ns
+
             if self._rx_wire_queue and self._rx_wire_queue[0].end_ns <= now:
                 t_rx = self._rx_wire_queue[0].end_ns
                 if next_t is None or t_rx < next_t:
@@ -314,6 +328,11 @@ class IcssUart0:
 
             if next_kind == "tx":
                 self._complete_tx(next_t)
+            elif next_kind == "txrx":
+                self._tx_rx_early_ns = None
+                if self.urrst and self.divisor > 0 and self._tx_byte is not None:
+                    self._deliver_rx_entry(_RxEntry(self._tx_byte & self.data_mask), next_t)
+                    self._tx_rx_delivered = True
             elif next_kind == "rx":
                 frame = self._rx_wire_queue.pop(0)
                 if self.urrst and self.divisor > 0 and not self.loopback_en:
@@ -333,6 +352,12 @@ class IcssUart0:
         self._tx_start_ns = now
         self._tx_done_ns = now + self._tx_frame_duration_ns()
         self._tx_loopback = self.loopback_en
+        self._tx_rx_delivered = False
+        self._tx_rx_early_ns = None
+        if self._tx_loopback and self.rx_at_first_stop_bit:
+            early = now + self._rx_frame_duration_ns()
+            if early < self._tx_done_ns:
+                self._tx_rx_early_ns = early
         if not self._tx_fifo:
             self._thre_int_pending = True
 
@@ -340,6 +365,9 @@ class IcssUart0:
         tx_byte = self._tx_byte
         tx_start = self._tx_start_ns
         loopback = self._tx_loopback
+        delivered = self._tx_rx_delivered
+        self._tx_rx_delivered = False
+        self._tx_rx_early_ns = None
         self._tx_active = False
         self._tx_byte = None
         self._tx_start_ns = None
@@ -348,7 +376,7 @@ class IcssUart0:
 
         if tx_byte is not None:
             if loopback:
-                if self.urrst and self.divisor > 0:
+                if self.urrst and self.divisor > 0 and not delivered:
                     self._deliver_rx_entry(_RxEntry(tx_byte & self.data_mask), t_done)
             else:
                 self.tx_history.append({
@@ -674,6 +702,7 @@ class IcssUart0:
                 self._tx_start_ns = None
                 self._tx_done_ns = None
                 self._tx_loopback = False
+                self._tx_rx_early_ns = None
                 self._thre_int_pending = True
             elif not old_utrst and self.utrst:
                 self._thre_int_pending = True
@@ -750,6 +779,8 @@ class IcssUart0:
             "tx_start_ns": self._tx_start_ns,
             "tx_done_ns": self._tx_done_ns,
             "tx_loopback": self._tx_loopback,
+            "tx_rx_early_ns": self._tx_rx_early_ns,
+            "tx_rx_delivered": self._tx_rx_delivered,
             "rx_fifo": list(self._rx_fifo),
             "rx_wire_queue": list(self._rx_wire_queue),
             "rx_wire_free_ns": self._rx_wire_free_ns,
@@ -782,6 +813,8 @@ class IcssUart0:
         self._tx_start_ns = snap["tx_start_ns"]
         self._tx_done_ns = snap["tx_done_ns"]
         self._tx_loopback = snap["tx_loopback"]
+        self._tx_rx_early_ns = snap.get("tx_rx_early_ns")
+        self._tx_rx_delivered = snap.get("tx_rx_delivered", False)
         self._rx_fifo = list(snap["rx_fifo"])
         self._rx_wire_queue = list(snap["rx_wire_queue"])
         self._rx_wire_free_ns = snap["rx_wire_free_ns"]

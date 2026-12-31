@@ -1022,3 +1022,65 @@ def test_upper_byte_read_still_processes_timed_events():
     assert uart.read(RBR + 1, 1) == b"\x00"
     assert events == [(True, 2)]  # RDAINT reported by the upper-byte read
     assert uart.read32(RBR) == 0x5A  # and the byte is still there
+
+
+# ---------------------------------------------------------------------------
+# AM261x (ICSSM) loopback frame timing, measured on one board
+# ---------------------------------------------------------------------------
+# Divisor 4, loopback, FIFO off, THR write to DR, PRU cycles at 225 MHz, three
+# passes (DR repeats to a few cycles; 8N2 = 8N1 in all three):
+#   8N1 914 (0x392), 8N2 914 (0x392), 5N1 638 (0x27e/0x27f).
+# DR to TEMT of the same frames: 8N1 24, 8N2 103, 5N1 24 cycles.
+# The UART clock of that board (about 166 MHz) is set with [device]
+# uart_clock_mhz; the preset is not changed for the rule.
+BOARD_UART_MHZ = 166.1667
+BOARD_PRU_MHZ = 225
+
+
+def _board_frame_times(lcr, rx_at_first_stop_bit):
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0],
+                     rx_at_first_stop_bit=rx_at_first_stop_bit)
+    _init_uart(uart, divisor=4, lcr=lcr, fcr=0)
+    uart.write32(MCR, 0x10)                      # loopback
+    uart.write32(THR, 0x55)
+    t_dr = t_temt = None
+    for _ in range(20000):
+        now[0] += 1
+        lsr = uart.read32(LSR)
+        if t_dr is None and lsr & LSR_DR:
+            t_dr = now[0]
+        if t_temt is None and lsr & LSR_TEMT:
+            t_temt = now[0]
+        if t_dr is not None and t_temt is not None:
+            break
+    cyc = lambda ns: float(ns) * BOARD_PRU_MHZ / 1000
+    return cyc(t_dr), cyc(t_temt - t_dr)
+
+
+def test_am261x_loopback_dr_at_first_stop_bit_for_two_stop_bits():
+    dr_8n1, gap_8n1 = _board_frame_times(LCR_WLS_8, True)
+    dr_8n2, gap_8n2 = _board_frame_times(LCR_WLS_8 | LCR_STB, True)
+    dr_5n1, _ = _board_frame_times(LCR_WLS_5, True)
+    assert abs(dr_8n2 - dr_8n1) <= 1             # board: 914 and 914
+    assert 240 <= dr_8n1 - dr_5n1 <= 300         # board: 914 - 638 = 276, three bits
+    # TEMT follows the second stop bit: one more bit time (board: 103 - 24 = 79 cycles)
+    assert 60 <= gap_8n2 - gap_8n1 <= 100
+
+
+def test_loopback_dr_at_end_of_frame_when_rule_is_off():
+    # Present behaviour, kept for other targets: DR comes with the last stop bit.
+    dr_8n1, _ = _board_frame_times(LCR_WLS_8, False)
+    dr_8n2, _ = _board_frame_times(LCR_WLS_8 | LCR_STB, False)
+    assert 80 <= dr_8n2 - dr_8n1 <= 92           # one bit at divisor 4: 64 UART clocks
+
+
+@pytest.mark.parametrize("target,expected", [("am261x", True), ("am243x", False)])
+def test_loopback_first_stop_bit_rule_follows_target(tmp_path, target, expected):
+    (tmp_path / f"constants_{target}.cfg").write_text("[constants]\nc3 = 0x30000\n", encoding="utf-8")
+    cfg = tmp_path / "u.cfg"
+    cfg.write_text(f"[device]\ntarget = {target}\npru_clock_mhz = 200\n"
+                   "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
+                   encoding="utf-8")
+    sim = Simulator(str(cfg))
+    assert sim.uart.rx_at_first_stop_bit is expected

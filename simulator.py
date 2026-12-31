@@ -219,6 +219,14 @@ class ConstantTableRegisterRegion(MemoryRegion):
                 reg, int.from_bytes(image[4 * reg : 4 * reg + 4], "little"))
 
 
+def _device_flag(dev, key, default):
+    """Boolean [device] key; ``default`` when the key is absent."""
+    raw = dev.get(key)
+    if raw is None:
+        return bool(default)
+    return str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower() in ("1", "true", "yes", "on")
+
+
 class Simulator:
     """Orchestrates ICSSG cores sharing memory, XFR, and one IEP timer."""
 
@@ -371,6 +379,8 @@ class Simulator:
             self.uart = IcssUart0(
                 uart_clock_mhz=uart_clock_mhz,
                 iep=self.iep,
+                rx_at_first_stop_bit=_device_flag(
+                    dev, "uart_rx_first_stop_bit", target.lower() == "am261x"),
             )
             self.memory.add_region(UartRegisterRegion(self.uart))
             self.iep.add_reset_listener(self.uart.reset)
