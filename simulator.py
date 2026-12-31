@@ -251,18 +251,17 @@ class Simulator:
         # SPRUIM2J Table 6-65 (and Table 6-62/6-63, §6.4.4 for TX_PRU0/1): these
         # fixed entries depend on the executing core. A shared sidecar cannot
         # provide all sets of addresses.
-        # Assumption: SPRUIM2J Table 6-65 omits TX_PRU0/1 annotations for C10/C11/C22,
-        # so TX_PRU0/1 follow Table 6-62/6-63/14-10057 (TM_CFG_TX_PRU0/1 at
-        # 0x2A400/0x2A500, TX_PRU0/1 Control at 0x25000/0x25800) and §6.4.4 (RAT
-        # SLICE0/1 at 0x8000/0x9000 shared per slice).
+        # SPRUIM2J Table 6-65 has no TX_PRU0/1 rows. Measured on LP-AM243 (ICSSG0):
+        # C10 and C11 point at the same slice's PRU0/1 TM_CFG and Control blocks,
+        # C22 at the slice's RAT (0x8000/0x9000).
         if target.lower() in ("am243x", "am64x"):
             core_constants = {
                 "pru0":    {10: 0x2A000, 11: 0x22000, 22: 0x8000},
                 "rtu0":    {10: 0x2A100, 11: 0x23000, 22: 0x8000},
                 "pru1":    {10: 0x2A200, 11: 0x24000, 22: 0x9000},
                 "rtu1":    {10: 0x2A300, 11: 0x23800, 22: 0x9000},
-                "tx_pru0": {10: 0x2A400, 11: 0x25000, 22: 0x8000},
-                "tx_pru1": {10: 0x2A500, 11: 0x25800, 22: 0x9000},
+                "tx_pru0": {10: 0x2A000, 11: 0x22000, 22: 0x8000},
+                "tx_pru1": {10: 0x2A200, 11: 0x24000, 22: 0x9000},
             }
         else:
             # C10 is RESERVED in SPRUJB6 Table 7-40, but silicon holds a

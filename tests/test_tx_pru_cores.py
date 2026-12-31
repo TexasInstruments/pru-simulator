@@ -138,18 +138,21 @@ def test_tx_pru_local_data_memory_swap(sim_config):
 
 @pytest.mark.parametrize("target", ["AM243x", "AM64x"])
 @pytest.mark.parametrize("core,c10,c11,c22", [
-    ("tx_pru0", 0x2A400, 0x25000, 0x8000),
-    ("tx_pru1", 0x2A500, 0x25800, 0x9000),
+    ("tx_pru0", 0x2A000, 0x22000, 0x8000),
+    ("tx_pru1", 0x2A200, 0x24000, 0x9000),
 ])
 def test_tx_pru_constant_table_and_ctrl_registers(sim_config, target, core, c10, c11, c22):
     sim = Simulator(sim_config(target=target))
     ct = sim.cores[core].constant_table
     assert [ct.resolve(10), ct.resolve(11), ct.resolve(22)] == [c10, c11, c22]
 
-    # Program CTPPR0 via C11+0x28 so C28 points to Shared RAM 0x10000
+    # C11 is the PRU core's control block, so TX_PRU reaches its own CTPPR0
+    # (which drives its C28) by address
+    own = {"tx_pru0": 0x25000, "tx_pru1": 0x25800}[core]
     src = (
         "ldi32 r4, 0x00000100\n"
-        "sbco &r4, c11, 0x28, 4\n"
+        f"ldi32 r3, 0x{own + 0x28:x}\n"
+        "sbbo &r4, r3, 0, 4\n"
         "ldi32 r5, 0xCAFE1234\n"
         "sbco &r5, c28, 0x20, 4\n"
         "lbco &r6, c28, 0x20, 4\n"
@@ -167,7 +170,7 @@ def test_tx_pru_constant_table_and_ctrl_registers(sim_config, target, core, c10,
 
     sim.hard_reset()
     assert ct.resolve(28) == 0
-    assert sim.memory_read(c11 + 0x20, 16) == b"\x00" * 16
+    assert sim.memory_read(own + 0x20, 16) == b"\x00" * 16
 
 
 # ---------------------------------------------------------------------------

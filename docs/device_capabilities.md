@@ -77,10 +77,9 @@ Per SPRUIM2J (§6.4.4.4.1.1, Table 6-60, Table 6-62, Table 6-63, §6.4.6.2.3.1,
   IRAM limit on assembly and binary loads. `tx_pru0` maps DRAM0 at `0x0000`
   and DRAM1 at `0x2000`; `tx_pru1` swaps them (`dram_swap=True`). Control
   blocks sit at `0x25000` (`tx_pru0`) and `0x25800` (`tx_pru1`).
-  **Assumed:** Table 6-65 omits TX_PRU0/1 rows, so C10/C11/C22 follow the pattern
-  of the other cores using Tables 6-62, 6-63, and 14-10057 (`TM_CFG_TX_PRU0/1` at
-  `0x2A400`/`0x2A500`, TX_PRU control at `0x25000`/`0x25800`, and RAT `SLICE0/1`
-  at `0x8000`/`0x9000`).
+  Table 6-65 omits TX_PRU0/1 rows. **Measured** on LP-AM243 (ICSSG0): C10 and C11
+  point at the same slice's PRU0/1 blocks (C10 `0x2A000`/`0x2A200`, C11
+  `0x22000`/`0x24000`), and C22 at RAT `SLICE0/1` (`0x8000`/`0x9000`).
 - **Scratchpads and accelerators:** Each TX_PRU has one private 30-register
   SPAD Bank0 (`10`) separate from PRU/RTU and from the other TX_PRU; Bank1
   (`11`), Bank2 (`12`), and IPC SPAD (`15`) are unsupported on TX_PRU.
