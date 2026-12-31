@@ -93,9 +93,10 @@ and 250 MHz (MODE2, 500 MHz R5 devices). In the AM261x datasheet Operating
 Performance Points (Section 6.6), speed grades L (400 MHz R5) and P (200 MHz
 R5) run ICSS at 200 MHz, while speed grade O (500 MHz R5) lists 225 MHz for
 ICSS. The ICSSM 200 MHz default stands for the L and P speed grades (MODE1);
-set `[device] ecap_clock_mhz` (for example `225` or `250`) to cover the O speed
-grade or another system-clock configuration. This does not change
-`pru_clock_mhz` or `iep_clock_mhz`.
+the eCAP rate at the O speed grade has not been measured yet, so
+`config/memory_am261x.cfg` keeps this default too. Set `[device] ecap_clock_mhz`
+for another system-clock configuration. This does not change `pru_clock_mhz` or
+`iep_clock_mhz`.
 
 Like IEP, eCAP advances to the furthest shared core time. Exact rational
 arithmetic retains clock phase and prevents fractional-frequency drift. While
