@@ -47,6 +47,7 @@ from xfr.xfr2vbus_accelerator import (
     WR_ID1,
     XFR2VBUSReadAccelerator,
     XFR2VBUSWriteAccelerator,
+    read_latency_cycles,
 )
 
 
@@ -119,6 +120,9 @@ class PRUCore:
         self.cycle_observer = cycle_observer
         self.reset_observer = reset_observer
         self.clock_mhz: float = 200.0   # set by Simulator from the config
+        #: ICSSG CORE_SYNC_REG[0] as configured (``[device] core_sync``); None =
+        #: not configured.  Only the XFR2VBUS read latency looks at it.
+        self.core_sync: int | None = None
         self.memory = memory
         self.xfr = xfr
         self.io_port = io_port
@@ -154,7 +158,8 @@ class PRUCore:
                for device_id in (XFRDMA_STATUS_ID, *XFRDMA_THREAD_IDS)},
             **{device_id: (lambda xid=device_id: BSwapAccelerator(self.registers, xid))
                for device_id in (BSWAP_BYTE_ORDER, BSWAP_4_8, BSWAP_4_16)},
-            **{device_id: (lambda xid=device_id: XFR2VBUSReadAccelerator(self.vbus_memory, xid))
+            **{device_id: (lambda xid=device_id: XFR2VBUSReadAccelerator(
+                   self.vbus_memory, xid, latency=self._xfr2vbus_read_latency))
                for device_id in (RD_ID0, RD_ID1)},
             **{device_id: (lambda xid=device_id: XFR2VBUSWriteAccelerator(self.vbus_memory, xid))
                for device_id in (WR_ID0, WR_ID1)},
@@ -175,6 +180,18 @@ class PRUCore:
         self._timed_accelerators = tuple(
             acc for acc in self.accelerators.values() if hasattr(acc, "advance")
         )
+
+    def _xfr2vbus_read_latency(self, size: int) -> int:
+        """XFR2VBUS read latency for the core's present clock setting.
+
+        Read when a read is issued, so a clock change at run time applies to
+        the next read.  The AM261x keeps the 250 MHz synchronous numbers (no
+        other setting is measured there).
+        """
+        if self.target in ("am243x", "am64x"):
+            return read_latency_cycles(size, clock_mhz=self.clock_mhz,
+                                       core_sync=self.core_sync)
+        return read_latency_cycles(size)
 
     # ------------------------------------------------------------------
     # Public API

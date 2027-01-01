@@ -52,6 +52,14 @@ open.  Each is pinned by ``TestSiliconBehaviour`` in
    errors: no second read is issued and the address is not latched (in
    RD_AUTO mode the next re-issue still follows the first address).  Counted
    in ``dropped_addr_writes``.
+7. **The read latency depends on the core clock setting.**  Measured at two
+   settings: 250 MHz synchronous (the default table) and 200 MHz asynchronous
+   (CORE_SYNC_REG[0] = 0, longer).  Other settings are not measured and keep
+   the default table.  See ``docs/xfr2vbus-read-latency-clock.md``.
+8. **32- and 64-byte reads work at 8-byte aligned addresses.**  Measured for
+   32 B at +8, +16 and +24 and for 64 B at +8, +16, +24, +32 and +48; that
+   every other multiple of 8 works too is an INFERENCE.  At 4 modulo 8 the
+   hardware returns wrong words, and the model refuses the read.
 """
 
 from __future__ import annotations
@@ -78,8 +86,22 @@ RD_STATUS_IN_FLIGHT = RD_BUSY | RD_CMD_FL | RD_MST_REQ
 RD_STATUS_DATA_READY = RD_BUSY | RD_DATA_FL
 
 #: SILICON (module docstring point 1): core cycles from the submitting XOUT
-#: to RD_DATA_FL, per read size, for AM243x MSRAM.  Fitted on LP-AM243.
+#: to RD_DATA_FL, per read size, for AM243x MSRAM, with the ICSSG core clock at
+#: 250 MHz and CORE_SYNC_REG[0] = 1 (synchronous).  Fitted on LP-AM243.  This
+#: is the default for every other clock setting too (see
+#: :func:`read_latency_cycles`).
 AM243X_MSRAM_READ_LATENCY = {4: 18, 32: 20, 64: 24}
+
+#: SILICON (module docstring point 7): the same, with the ICSSG core clock at
+#: 200 MHz and CORE_SYNC_REG[0] = 0 (asynchronous to the SoC bus).  Measured
+#: on an AM243x LaunchPad; the status sweep completes 4 / 9 / 17 NOPs later
+#: than at 250 MHz synchronous (docs/xfr2vbus-read-latency-clock.md).
+AM243X_MSRAM_READ_LATENCY_200_ASYNC = {4: 22, 32: 29, 64: 41}
+
+#: The one measured asynchronous point: core clock, and how far a configured
+#: clock may be from it (measured 199.97 MHz; a simulator config says "200").
+ASYNC_MEASURED_CLOCK_MHZ = 200.0
+ASYNC_CLOCK_TOLERANCE_MHZ = 2.0
 
 #: SILICON (module docstring point 4): core cycles WR_BUSY stays set after a
 #: write XOUT.  Fitted on LP-AM243 against MSRAM.
@@ -91,8 +113,21 @@ WR_BUSY_CYCLES = 2
 AUTO_REISSUE_EXTRA_CYCLES = 1
 
 
-def read_latency_cycles(size: int) -> int:
-    """AM243x MSRAM read latency for a *size*-byte XFR2VBUS read."""
+def read_latency_cycles(size: int, *, clock_mhz: float | None = None,
+                        core_sync: int | None = None) -> int:
+    """AM243x MSRAM read latency for a *size*-byte XFR2VBUS read.
+
+    Two settings are measured.  ``core_sync == 0`` with *clock_mhz* within
+    :data:`ASYNC_CLOCK_TOLERANCE_MHZ` of 200 MHz gives the asynchronous
+    200 MHz values; every other input -- including no clock or no sync
+    information at all (the default), 200 MHz synchronous, 225, 300 and 333 MHz
+    -- gives the 250 MHz synchronous values.  Those other settings were NOT
+    measured: the 250 MHz numbers there are the model's present behaviour, not
+    a claim about the chip.
+    """
+    if (core_sync == 0 and clock_mhz is not None
+            and abs(clock_mhz - ASYNC_MEASURED_CLOCK_MHZ) <= ASYNC_CLOCK_TOLERANCE_MHZ):
+        return AM243X_MSRAM_READ_LATENCY_200_ASYNC[size]
     return AM243X_MSRAM_READ_LATENCY[size]
 
 
@@ -296,6 +331,10 @@ class XFR2VBUSReadAccelerator(Accelerator):
     #: The channel's RD_DATA register is the 64-byte R2..R17 window.
     _DATA_REG_BYTES = 64
 
+    #: SILICON (module docstring point 8): smallest address alignment at
+    #: which the words come back right, for reads of 8 bytes or more.
+    _SILICON_MIN_ALIGN = 8
+
     def __init__(self, memory: MemoryBus, device_id: int,
                  latency=read_latency_cycles) -> None:
         self._memory = memory
@@ -468,10 +507,14 @@ class XFR2VBUSReadAccelerator(Accelerator):
             )
         size = self._SIZE_BYTES[self._size_code]
         addr = _split_addr48(self._addr_lo, self._addr_hi)
-        if addr % size != 0:
+        # SILICON (module docstring point 8): 32/64 B reads work at any
+        # 8-byte-aligned address; the TRM asks for size alignment.
+        align = min(size, self._SILICON_MIN_ALIGN)
+        if addr % align != 0:
             raise ValueError(
                 f"XFR2VBUS read device 0x{self.DEVICE_ID:02X}: address 0x{addr:X} is not "
-                f"{size}-byte aligned (TRM section 6.4.6.3.1.2)"
+                f"{align}-byte aligned (TRM section 6.4.6.3.1.2 asks for {size}-byte "
+                "alignment; silicon returns wrong data below 8-byte alignment)"
             )
         data, _stalls = self._memory.read(addr, size)
         # SILICON (module docstring point 1): the data lands after the read
