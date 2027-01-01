@@ -164,8 +164,8 @@ match, captures) still set their flags. `[device] ecap_force_sets_no_flag`
 `false` turns it off.
 
 **This contradicts the TRM, and it was measured on one board of one device
-family (AM261x ICSSM) only.** Nothing is known about other devices or other
-boards of this family. On that board, in four runs of three passes each with the
+family (AM261x ICSSM) only.** Other boards of this family were not measured; for
+the AM243x see the end of this section. On that board, in four runs of three passes each with the
 same result every time, forcing CEVT1, CNTOVF, PRDEQ and CMPEQ one at a time set
 no flag in capture mode and in APWM mode, with the counter stopped and running,
 and a CEVT1 force written as a byte, a halfword, a word and as `0xFF` in a word
