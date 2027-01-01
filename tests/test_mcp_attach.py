@@ -158,9 +158,21 @@ def test_build_server_in_attach_mode_registers_all_tools(live_client, monkeypatc
     assert env_args.attach == "http://127.0.0.1:9000"
 
 
-def test_attach_rejects_server_side_elf_path_and_vcd_traversal(live_client):
+def test_attach_rejects_server_side_elf_path_and_vcd_traversal(live_client, tmp_path):
     client, _ = live_client
-    # Direct HTTP request with server-side ELF path is rejected.
+    # Remote proxy rejects local ELF paths before reading any file or calling the transport.
+    calls = []
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("do-not-upload", encoding="utf-8")
+    remote = RemotePRUSimulatorMCP(
+        "http://127.0.0.1:8000",
+        transport=lambda *args: calls.append(args) or (200, {"ok": True, "result": {}}),
+    )
+    with pytest.raises(ValueError, match="b64"):
+        remote.pru_elf_load(core="pru0", path=str(secret_file))
+    assert calls == []
+
+    # Direct HTTP request with server-side ELF path is also rejected.
     resp = client.post("/mcp/call", json={"tool": "pru_elf_load", "arguments": {"path": "/etc/passwd"}})
     assert resp.status_code == 400
     assert resp.json()["error_type"] == "ValueError"

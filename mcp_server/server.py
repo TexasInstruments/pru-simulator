@@ -856,10 +856,10 @@ class RemotePRUSimulatorMCP:
             ) from exc
 
     def _call_remote(self, tool: str, arguments: dict):
-        if tool == "pru_elf_load" and arguments.get("path") and not arguments.get("b64"):
-            with open(arguments["path"], "rb") as fh:
-                raw = fh.read()
-            arguments = {**arguments, "path": "", "b64": base64.b64encode(raw).decode("ascii")}
+        if tool == "pru_elf_load" and arguments.get("path"):
+            raise ValueError(
+                "Attach mode requires base64 'b64' ELF data rather than a file 'path'"
+            )
         status, payload = self._post_json("/mcp/call", {"tool": tool, "arguments": arguments})
         if status == 200 and payload.get("ok"):
             return payload["result"]
