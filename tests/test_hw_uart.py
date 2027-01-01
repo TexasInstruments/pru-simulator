@@ -1359,3 +1359,104 @@ def test_loopback_break_survives_snapshot_restore():
     assert uart.read32(LSR) == 0x60
     now[0] += _cyc_ns(1500)
     assert uart.read32(LSR) == 0xF9
+
+
+# ---------------------------------------------------------------------------
+# AM243x (ICSSG) preset, measured on one LP-AM243
+# ---------------------------------------------------------------------------
+# A first run and six passes of a second run (PRU 250 MHz, UART 192 MHz), divisor 2
+# and 4, loopback, reads one PRU instruction apart:
+#   IIR after a THR write: 0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1 (every pass)
+#   MSR after MCR = 0x1F:  0x00, 0xEA, 0xF1, 0xF0, 0xF0, 0xF0, IIR 0xC0 (every pass)
+#   DR, 8N1 and 8N2, divisor 4: 841 to 857 and 8N2 minus 8N1 between -4 and +9 cycles;
+#   8N1 minus 5N1 239 to 258 cycles.
+# The uart under test takes its clocks and its three rules from the shipped preset.
+PRESET_AM243X = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "config", "memory_am243x.cfg")
+
+
+def _am243x_preset_uart(now):
+    sim = Simulator(PRESET_AM243X)
+    pru_mhz = float(sim._pru_clock_mhz)
+    uart = IcssUart0(uart_clock_mhz=float(sim.uart._uart_clock_hz) / 1e6, time_provider=lambda: now[0],
+                     rx_at_first_stop_bit=sim.uart.rx_at_first_stop_bit,
+                     thre_delay_clocks=sim.uart.thre_delay_clocks,
+                     cts_lag_clocks=sim.uart.cts_lag_clocks)
+    return uart, pru_mhz
+
+
+def test_am243x_preset_carries_the_measured_clocks_and_loopback_rules():
+    sim = Simulator(PRESET_AM243X)
+    assert float(sim._pru_clock_mhz) == 250.0
+    assert float(sim.uart._uart_clock_hz) == 192e6           # TRM value kept: the divisor slope is not modelled
+    assert sim.uart.rx_at_first_stop_bit is True
+    assert sim.uart.thre_delay_clocks == 4
+    assert sim.uart.cts_lag_clocks == 4
+
+
+def test_am243x_preset_thre_interrupt_returns_one_read_late():
+    now = [Fraction(0)]
+    uart, pru_mhz = _am243x_preset_uart(now)
+    ns = lambda cycles: Fraction(cycles * 1000) / Fraction(str(pru_mhz))
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    now[0] = ns(8434)
+    uart.write32(IER, 0x02)
+    words = []
+    for t in (8437, 8441):
+        now[0] = ns(t)
+        words.append(uart.read32(IIR))
+    now[0] = ns(8446)
+    uart.write32(THR, 0x77)
+    for t in (8449, 8453, 8457, 8461):
+        now[0] = ns(t)
+        words.append(uart.read32(IIR))
+    now[0] += 20000
+    words.append(uart.read32(IIR))
+    assert words == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
+
+
+def test_am243x_preset_cts_trails_the_other_modem_lines_by_one_read():
+    now = [Fraction(0)]
+    uart, pru_mhz = _am243x_preset_uart(now)
+    ns = lambda cycles: Fraction(cycles * 1000) / Fraction(str(pru_mhz))
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    now[0] = ns(1000)
+    words = [uart.read32(MSR)]
+    uart.write32(MCR, 0x1F)
+    t = 1000
+    for _ in range(4):
+        t += 4
+        now[0] = ns(t)
+        words.append(uart.read32(MSR))
+    now[0] = ns(t + 100)
+    words.append(uart.read32(MSR))
+    uart.read32(MSR)
+    uart.write32(IER, 0x08)
+    uart.write32(MCR, 0x10)
+    now[0] += ns(100)
+    words.append(uart.read32(IIR))
+    assert words == MSR_BOARD_WORDS
+
+
+def _am243x_frame_dr(lcr):
+    now = [Fraction(0)]
+    uart, pru_mhz = _am243x_preset_uart(now)
+    _init_uart(uart, divisor=4, lcr=lcr, fcr=0)
+    uart.write32(MCR, 0x10)
+    uart.write32(THR, 0x55)
+    for _ in range(20000):
+        now[0] += 1
+        if uart.read32(LSR) & LSR_DR:
+            return float(now[0]) * pru_mhz / 1000
+    raise AssertionError("no DR")
+
+
+def test_am243x_preset_loopback_dr_at_first_stop_bit():
+    dr_8n1 = _am243x_frame_dr(LCR_WLS_8)
+    dr_8n2 = _am243x_frame_dr(LCR_WLS_8 | LCR_STB)
+    dr_5n1 = _am243x_frame_dr(LCR_WLS_5)
+    assert abs(dr_8n2 - dr_8n1) <= 12            # board: -4 to +9 in seven runs
+    assert 240 <= dr_8n1 - dr_5n1 <= 300         # board: 239 to 258 (three bits at divisor 4, UART 192 MHz)
+    assert 826 <= dr_8n1 <= 840                  # ten bit times at 192 MHz; the board's 841 to 857 adds the firmware's store and first read

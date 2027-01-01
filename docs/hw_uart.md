@@ -92,9 +92,23 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
 ## Clocking and Timing
 
 * The UART functional clock defaults to `192 MHz` (`[device] uart_clock_mhz`,
-  shared with the Peripheral Interface).
-* Three loopback timing rules are on by default for `target = am261x` and off for
-  other targets. Each has a `[device]` override that applies on any target:
+  shared with the Peripheral Interface). On one LP-AM243 (PRU 250 MHz) the time
+  from the THR write to `DR` grew by 201.8 to 204.0 PRU cycles per divisor step
+  between divisors 2 and 8 (six passes, mean 202.4; the first run gave 202.0),
+  where 192 MHz gives 208.8 in the model, 3 % more. The per-pass value moves by
+  about one polling loop of the firmware that read it (the ends of the line move
+  by 7 to 13 cycles from pass to pass), which is enough to put the registered class
+  on either side of its 3 % border: the class was not stable. The three-bit
+  frame-length step at divisor 4 (8N1 minus 5N1) was 239 to 258 cycles, mean
+  250.7, and the model gives 252: that fits 192 MHz. The two readings do not give
+  one clock (the slope alone would give 197.6 MHz). The AM243x preset keeps
+  192 MHz and nothing is modelled from the slope. A fit of the same kind on one
+  LP-AM261 gave 166.2 MHz at a PRU clock of 225 MHz; that is an AM261x figure
+  and is not in the presets.
+* Three loopback timing rules are on by default in the code for `target = am261x`
+  and off for other targets; the AM243x preset `config/memory_am243x.cfg` switches
+  them on with `[device]` lines (see below). Each has a `[device]` override that
+  applies on any target:
   * `uart_rx_first_stop_bit` (boolean): the receiver sets `DR` at the first stop
     bit instead of the last.
   * `uart_thre_delay_clocks` (number, default `4` on am261x, `0` elsewhere): the
@@ -103,10 +117,22 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
   * `uart_cts_lag_clocks` (number, default `4` on am261x, `0` elsewhere): in
     loopback, `MSR.CTS` trails the other modem status lines by this many UART
     functional clocks.
-  All three were measured on one device family (AM261x ICSSM) only; no other
-  device has been measured, so the other targets keep the earlier behaviour. For
-  the 4-clock values the measurement brackets the delay: 3 to 5 clocks all fit,
-  and 4 is the midpoint, not a measured value.
+  All three were first measured on one LP-AM261 (AM261x ICSSM). For the 4-clock
+  values that measurement brackets the delay: 3 to 5 clocks all fit, and 4 is the
+  midpoint, not a measured value.
+  **AM243x (ICSSG), one LP-AM243 board:** the same three rules fit the words of
+  a first run and of all six passes of a second run (two runs, one power-up
+  each), with the same result in every pass. Loopback `DR` of an 8N2 frame came
+  within 9 PRU cycles of the 8N1 time in every pass (8N2 minus 8N1 between -4 and
+  +9 at divisor 4; the model without the rule is 84 cycles later). `IIR` after a
+  THR write read `0xC2, 0xC1, 0xC1, 0xC2, ...` (one read late, as on the AM261x).
+  `MSR` after `MCR = 0x1F` read `0xEA`, then `0xF1`. With the AM243x clocks (PRU
+  250 MHz, UART 192 MHz) 3 to 5 clocks fit again and 4 is not separated from
+  them. The AM243x preset therefore carries all three lines. The data come from
+  one board; other AM243x or AM64x boards are not measured.
+  **Not matched on either chip:** the time from the THR write to `TEMT` is later
+  than the model gives (AM243x: `TEMT` 24 to 25 cycles after `DR` at divisor 4,
+  model 13). No rule is modelled for it.
 * `bit_time = oversample * divisor / uart_clock_hz`, where `oversample` is `16`
   (`MDR.OSM_SEL = 0`) or `13` (`MDR.OSM_SEL = 1`) and `divisor = (DLH << 8) | DLL`.
   When `divisor = 0`, BCLK does not run (TRM §6.4.8.3.9.1).
