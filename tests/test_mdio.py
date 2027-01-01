@@ -203,7 +203,9 @@ def test_hard_reset_restores_mdio_state():
 # ---------------------------------------------------------------------------
 
 def test_register_write_guards_and_w1c_rules():
-    sim = Simulator(CFG_AM243X)
+    # TRM behaviour; the AM243x differs in one place (GO while ENABLE = 0), see
+    # test_go_written_while_disabled_stays_pending_on_am243x.
+    sim = Simulator(CFG_AM261X)
     # VERSION is read-only
     _wr32(sim, OFF_VERSION, 0x12345678)
     assert _rd32(sim, OFF_VERSION) == 0x00070107
@@ -245,8 +247,9 @@ def test_register_write_guards_and_w1c_rules():
     assert _rd32(sim, OFF_CONTROL) & CTRL_IDLE
 
 
-def test_clkdiv_zero_stalls_mdclk():
-    sim = Simulator(CFG_AM243X)
+@pytest.mark.parametrize("cfg,lead_in_cycles", [(CFG_AM261X, 0), (CFG_AM243X, 2)])
+def test_clkdiv_zero_stalls_mdclk(cfg, lead_in_cycles):
+    sim = Simulator(cfg)
     sim.attach_phy(0, MdioPhy(phy_id=0x11112222))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 0)  # CLKDIV = 0 disables MDCLK
@@ -254,9 +257,10 @@ def test_clkdiv_zero_stalls_mdclk():
     _advance_cycles(sim, 1000)
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
 
-    # Setting CLKDIV = 1 lets it complete in 64 * 2 = 128 cycles
+    # Setting CLKDIV = 1 lets it complete in 64 * 2 = 128 cycles (plus the
+    # one-MDC lead-in of an AM243x read)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
-    _advance_cycles(sim, 128)
+    _advance_cycles(sim, 128 + lead_in_cycles)
     ua = _rd32(sim, OFF_USER_ACCESS0)
     assert (ua & UA_GO) == 0
     assert ua & UA_ACK
@@ -300,12 +304,12 @@ def test_int_test_enable_and_w1c():
 # Hand-calculated transaction timing & elapsed-time advancement
 # ---------------------------------------------------------------------------
 
-def test_clause22_frame_time_hand_calculation_and_preamble_disable():
-    # AM243x default: pru_clock_mhz = 200 MHz -> 5 ns/cycle.
-    # CLKDIV = 3 -> MDCLK = 200 / (3 + 1) = 50 MHz (4 PRU cycles / MDC).
-    # Clause 22 with PREAMBLE=0: 64 MDC cycles = 256 PRU cycles.
-    # Clause 22 with PREAMBLE=1: 32 MDC cycles = 128 PRU cycles.
-    sim = Simulator(CFG_AM243X)
+@pytest.mark.parametrize("cfg,lead_in", [(CFG_AM261X, 0), (CFG_AM243X, 4)])
+def test_clause22_frame_time_hand_calculation_and_preamble_disable(cfg, lead_in):
+    # CLKDIV = 3 -> MDCLK = core clock / 4 (4 PRU cycles / MDC).
+    # Clause 22 read with PREAMBLE=0: 64 MDC cycles = 256 PRU cycles; on the
+    # AM243x one more MDC (4 cycles) in front of the frame, measured on an AM2434.
+    sim = Simulator(cfg)
     sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
 
     src_with_pre = """
@@ -329,14 +333,14 @@ def test_clause22_frame_time_hand_calculation_and_preamble_disable():
     # ldi32 (1) + sbco (2): USER_ACCESS write executes at C=1, ends at C=3.
     # 253 NOPs end at C=256 (elapsed from C=1 is 255 < 256 -> GO=1).
     # Next lbco reads at C=259 (elapsed is 258 >= 256 -> GO=0, ACK=1).
-    sim2 = Simulator(CFG_AM243X)
+    sim2 = Simulator(cfg)
     sim2.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
     _wr32(sim2, OFF_POLL_EN, 0)
     _wr32(sim2, OFF_CONTROL, CTRL_ENABLE | 3)  # CLKDIV=3 -> 4 cycles/MDC
     asm_boundary = (
         "ldi32 r0, 0x80420000\n"
         "sbco &r0, c21, 0x80, 4\n"
-        + "nop\n" * 253
+        + "nop\n" * (253 + lead_in)
         + "lbco &r1, c21, 0x80, 4\n"
         + "lbco &r2, c21, 0x80, 4\n"
         + "halt\n"
@@ -403,10 +407,12 @@ def test_manual_if_bit0_reset_value_unchanged_on_am261x():
     assert _rd32(sim, OFF_MANUAL_IF) == 0
 
 
-def test_transaction_advances_by_simulated_time_not_instruction_count():
+@pytest.mark.parametrize("cfg,lead_in_nops", [(CFG_AM261X, 0), (CFG_AM243X, 3)])
+def test_transaction_advances_by_simulated_time_not_instruction_count(cfg, lead_in_nops):
     # Compare executing NOPs (1 cycle/instr) vs LBCO from MS_RAM (many stall cycles/instr).
     # With MS_RAM stalls, far fewer instructions are needed to complete the same MDIO transaction!
-    sim = Simulator(CFG_AM243X)
+    # The AM243x read takes one MDC (4 cycles) longer, so 3 NOPs go in front of the last read.
+    sim = Simulator(cfg)
     sim.attach_phy(0, MdioPhy(phy_id=0x12345678))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 64 * 4 = 256 cycles
@@ -419,6 +425,7 @@ def test_transaction_advances_by_simulated_time_not_instruction_count():
         "sbco &r0, c21, 0x80, 4\n"    # writes at C=2, ends at C=4
         + "lbbo &r5, r10, 0, 4\n" * 12  # 12 * 21 = 252 cycles -> ends at C=256 (elapsed=254 < 256)
         + "lbco &r1, c21, 0x80, 4\n"  # reads at C=256 (elapsed=254 -> GO=1!), ends at C=259
+        + "nop\n" * lead_in_nops
         + "lbco &r2, c21, 0x80, 4\n"  # reads at C=259 (elapsed=257 >= 256 -> GO=0!)
         + "halt\n"
     )
@@ -866,15 +873,28 @@ def test_phy_soft_reset_and_speed_registers():
     assert phy100.read_c22(4) == 0x01E1
 
 
-def test_manual_bitbang_write_and_empty_address_nack():
-    sim = Simulator(CFG_AM243X)
+def _bb_clock_fn(sim, early: bool):
+    """One manual-mode clock bit: set OE/PIN with MDC low, rise MDC, return the line.
+
+    The AM243x PHY starts each read bit on the edge before the one it is sampled
+    on, so a station reads the line before raising MDC (IEEE 802.3 22.2.4.5).
+    The AM261x keeps the PHY starting the bit on its own edge and is read after it.
+    """
+    def clock(oe: int, pin: int) -> int:
+        _wr32(sim, OFF_MANUAL_IF, (oe << 1) | pin)
+        before = _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+        _wr32(sim, OFF_MANUAL_IF, MAN_MDCLK_O | (oe << 1) | pin)
+        after = _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+        return before if early else after
+    return clock
+
+
+@pytest.mark.parametrize("cfg,early", [(CFG_AM261X, False), (CFG_AM243X, True)])
+def test_manual_bitbang_write_and_empty_address_nack(cfg, early):
+    sim = Simulator(cfg)
     phy = sim.attach_phy(1, MdioPhy(phy_id=0x11223344))
     _wr32(sim, OFF_POLL, POLL_MANUALMODE)
-
-    def bb_clock_bit(oe: int, pin: int) -> int:
-        _wr32(sim, OFF_MANUAL_IF, (oe << 1) | pin)
-        _wr32(sim, OFF_MANUAL_IF, MAN_MDCLK_O | (oe << 1) | pin)
-        return _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+    bb_clock_bit = _bb_clock_fn(sim, early)
 
     def bb_write_c22(phy_addr: int, reg: int, data: int) -> None:
         for _ in range(32):
@@ -954,7 +974,9 @@ def test_user_bmsr_read_does_not_update_link():
 
 
 def test_idle_stays_zero_while_enabled_and_returns_one_when_cleared():
-    sim = Simulator(CFG_AM243X)
+    # TRM behaviour; the AM243x shows IDLE = 1 for a few cycles after ENABLE, see
+    # test_idle_reads_one_for_a_few_cycles_after_enable_on_am243x.
+    sim = Simulator(CFG_AM261X)
     sim.attach_phy(1, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
@@ -978,7 +1000,9 @@ def test_idle_stays_zero_while_enabled_and_returns_one_when_cleared():
 
 
 def test_user_write_does_not_set_ack():
-    sim = Simulator(CFG_AM243X)
+    # TRM behaviour; the AM243x reads back ACK = 1 after a write to a present PHY,
+    # see test_user_write_to_present_phy_sets_ack_on_am243x.
+    sim = Simulator(CFG_AM261X)
     phy = sim.attach_phy(1, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
@@ -1232,16 +1256,13 @@ def test_unanswering_phy_ignores_writes_clause22_and_clause45():
     assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
 
 
-def test_manual_short_preamble_rules_after_reset():
-    sim = Simulator(CFG_AM243X)
+@pytest.mark.parametrize("cfg,early", [(CFG_AM261X, False), (CFG_AM243X, True)])
+def test_manual_short_preamble_rules_after_reset(cfg, early):
+    sim = Simulator(cfg)
     phy_sup = sim.attach_phy(1, MdioPhy(phy_id=0x12345678, preamble_suppression=True, clause45=True))
     phy_nosup = sim.attach_phy(2, MdioPhy(phy_id=0x87654321, preamble_suppression=False))
     _wr32(sim, OFF_POLL, POLL_MANUALMODE)
-
-    def bb_clk(oe: int, pin: int) -> int:
-        _wr32(sim, OFF_MANUAL_IF, (oe << 1) | pin)
-        _wr32(sim, OFF_MANUAL_IF, MAN_MDCLK_O | (oe << 1) | pin)
-        return _rd32(sim, OFF_MANUAL_IF) & MAN_PIN
+    bb_clk = _bb_clock_fn(sim, early)
 
     def bb_read_c22(phy_addr: int, reg: int, preamble_ones: int, *, trailing_idle: bool = True) -> tuple[int, int]:
         for _ in range(preamble_ones):
@@ -1359,3 +1380,170 @@ def test_on_interrupt_reports_deassertion_and_mcp_max_cycles_fires_once():
     res = mcp.pru_run_until(max_cycles=500)
     assert res["reason"] == "halted"
     assert mcp_events == [("user", 0, True), ("user", 0, False)]
+
+
+# ---------------------------------------------------------------------------
+# AM64x / AM243x: differences measured on an AM2434 (LP-AM243, ICSSG1, DP83869)
+# ---------------------------------------------------------------------------
+
+def _start_read_at_clkdiv3(cfg):
+    sim = Simulator(cfg)
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 4 core cycles per MDC
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    return sim
+
+
+def test_user_read_takes_65_mdc_on_am243x_and_64_on_am261x():
+    # Measured on an AM2434: 64.9 MDC from GO to done (PREAMBLE 0 and 1), the line
+    # first goes low 32.9 MDC after GO, so one MDC sits in front of the 64-MDC frame.
+    sim = _start_read_at_clkdiv3(CFG_AM243X)
+    _advance_cycles(sim, 256)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    _advance_cycles(sim, 8)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+    sim = _start_read_at_clkdiv3(CFG_AM261X)
+    _advance_cycles(sim, 260)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+
+def test_user_write_frame_length_is_unchanged_on_am243x():
+    # No write timing was measured: the lead-in is only applied to reads.
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(2, MdioPhy())
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 4, 0x0141, write=True))
+    _advance_cycles(sim, 260)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+
+_ENABLE_THEN_READS_ASM = """
+    ldi32 r0, 0x40000003
+    sbco  &r0, c21, 0x04, 4     ; ENABLE = 1
+    lbco  &r10, c21, 0x04, 4
+    lbco  &r11, c21, 0x04, 4
+    lbco  &r12, c21, 0x04, 4
+    halt
+"""
+
+
+def test_idle_reads_one_for_a_few_cycles_after_enable_on_am243x():
+    # Measured on an AM2434: CONTROL read 2 cycles after the ENABLE write shows
+    # IDLE = 1, the next read (5 cycles after) shows IDLE = 0. Any delay in (2, 5]
+    # fits; the model uses 4 cycles.
+    sim = Simulator(CFG_AM243X)
+    _wr32(sim, OFF_POLL_EN, 0)
+    regs = _run_asm(sim, _ENABLE_THEN_READS_ASM)
+    assert regs[10] & CTRL_IDLE
+    assert (regs[11] & CTRL_IDLE) == 0
+    assert (regs[12] & CTRL_IDLE) == 0
+    assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
+
+
+def test_idle_is_zero_right_after_enable_on_am261x():
+    sim = Simulator(CFG_AM261X)
+    _wr32(sim, OFF_POLL_EN, 0)
+    regs = _run_asm(sim, _ENABLE_THEN_READS_ASM)
+    assert regs[10] & CTRL_ENABLE
+    assert (regs[10] & CTRL_IDLE) == 0
+
+
+def test_go_written_while_disabled_stays_pending_on_am243x():
+    # Measured on an AM2434: GO written with ENABLE = 0 reads back as 1. Assumption
+    # (not measured): the request runs once ENABLE is set.
+    sim = Simulator(CFG_AM243X)
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    _advance_cycles(sim, 2000)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO  # nothing runs while disabled
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _advance_cycles(sim, 264)
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua & UA_GO) == 0 and ua & UA_ACK
+    assert ua & 0xFFFF == 0xABCD
+
+
+def test_go_written_while_disabled_is_ignored_on_am261x():
+    sim = Simulator(CFG_AM261X)
+    sim.attach_phy(2, MdioPhy())
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
+
+
+def test_user_write_to_present_phy_sets_ack_on_am243x():
+    # Measured on an AM2434 (write to a linked DP83869): the word reads back with
+    # ACK = 1. A write to an address with no PHY was not measured; the model keeps
+    # ACK = 0 there.
+    sim = Simulator(CFG_AM243X)
+    phy = sim.attach_phy(1, MdioPhy())
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 4, 0x0141, write=True))
+    _advance_cycles(sim, 130)
+    ua = _rd32(sim, OFF_USER_ACCESS0)
+    assert (ua & UA_GO) == 0
+    assert ua & UA_ACK
+    assert phy.read_c22(4) == 0x0141
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(9, 4, 0x0141, write=True))
+    _advance_cycles(sim, 130)
+    assert (_rd32(sim, OFF_USER_ACCESS0) & UA_ACK) == 0
+
+
+_BITBANG_SAMPLE_AFTER_EDGE_ASM = """
+    ldi32 r0, 0x80000000
+    sbco  &r0, c21, 0x34, 4     ; MANUALMODE
+    ldi   r20, 0                ; data
+    ; 32 preamble ones, MAC drives (OE=1, PIN=1)
+    ldi   r26, 32
+pre:
+    ldi   r2, 3
+    jal   r3.w2, bit
+    sub   r26, r26, 1
+    qbne  pre, r26, 0
+    ldi32 r27, 0x0000{HDR:04x}  ; ST=01 OP=10 PHY=1 REG=2, 14 bits
+    ldi   r26, 14
+hdr:
+    sub   r26, r26, 1
+    lsr   r2, r27, r26
+    and   r2, r2, 1
+    or    r2, r2, 2
+    jal   r3.w2, bit
+    qbne  hdr, r26, 0
+    ldi   r2, 0                 ; TA0
+    jal   r3.w2, bit
+    ldi   r2, 0                 ; TA1
+    jal   r3.w2, bit
+    mov   r21, r2
+    ldi   r26, 16
+dat:
+    ldi   r2, 0
+    jal   r3.w2, bit
+    lsl   r20, r20, 1
+    or    r20, r20, r2
+    sub   r26, r26, 1
+    qbne  dat, r26, 0
+    halt
+bit:                            ; r2 = (oe << 1) | pin, returns the pad read after the rising edge in r2
+    sbco  &r2, c21, 0x30, 4
+    or    r2, r2, 4
+    sbco  &r2, c21, 0x30, 4
+    lbco  &r2, c21, 0x30, 4
+    and   r2, r2, 1
+    jmp   r3.w2
+"""
+
+
+@pytest.mark.parametrize("cfg,expected", [(CFG_AM243X, 0x4001), (CFG_AM261X, 0x2000)])
+def test_manual_read_sampled_after_rising_edge(cfg, expected):
+    # Measured on an AM2434 with a DP83869 (PHYIDR1 = 0x2000): a station that reads
+    # the pad right after each rising edge gets the value one bit early
+    # (0x4001 = 0x2000 << 1 with the idle 1 shifted in). The AM261x is unchanged.
+    sim = Simulator(cfg)
+    sim.attach_phy(1, MdioPhy(phy_id=0x2000A0F1))
+    hdr = (0b01 << 12) | (0b10 << 10) | (1 << 5) | 2
+    regs = _run_asm(sim, _BITBANG_SAMPLE_AFTER_EDGE_ASM.replace("{HDR:04x}", f"{hdr:04x}"), max_steps=200_000)
+    assert regs[20] & 0xFFFF == expected

@@ -48,6 +48,12 @@ MDIO_USER_PHY_SEL_REG_1 = 0x8C
 _VERSION_RESET = 0x00070107   # MODID=7, REVMAJ=1, REVMINOR=7
 _HIGHEST_USER_CHANNEL = 1
 _CLKDIV_RESET = 0xFF
+# AM64x / AM243x, measured on an AM2434: IDLE still reads 1 for a few PRU
+# cycles after ENABLE is set. Reads 2 and 5 core cycles after the ENABLE write
+# gave 1 and 0, so any delay in (2, 5] fits; 4 is the middle of that range.
+_IDLE_AFTER_ENABLE_CYCLES = 4
+# AM64x / AM243x: a user-access read takes one MDCLK cycle more than the frame.
+_READ_LEAD_IN_MDC = 1
 _POLL_EN_RESET = 0xFFFFFFFF
 
 # CONTROL_REG fields (Table 14-11236)
@@ -284,8 +290,15 @@ class MdioPhy:
             self._bb_state = "PREAMBLE"
             self._bb_ones = 0
 
-    def bitbang_rising_edge(self, bit_in: int, my_addr: int) -> None:
-        """Sample *bit_in* on MDCLK rising edge and update PHY serial state."""
+    def bitbang_rising_edge(self, bit_in: int, my_addr: int, *, early: bool = False) -> None:
+        """Sample *bit_in* on MDCLK rising edge and update PHY serial state.
+
+        With ``early`` the PHY starts each read bit on the rising edge that ends
+        the previous bit slot (IEEE 802.3 22.2.4.5: the PHY drives TA[1] and each
+        data bit from the edge before the one the station samples it on), so
+        the value seen right after edge *k* is bit *k + 1*. Measured on an AM2434
+        with a DP83869. Without it the bit is started on its own edge.
+        """
         bit_in &= 1
         st = self._bb_state
         if st == "PREAMBLE":
@@ -347,6 +360,18 @@ class MdioPhy:
             if self._bb_count == 0:
                 self._bb_drive = None
                 self._bb_count = 1
+                if early and addressed and is_read:
+                    self._bb_tx_data = (
+                        self.read_c45(self._bb_reg, self._bb_c45_addr)
+                        if self._bb_c45
+                        else self.read_c22(self._bb_reg)
+                    )
+                    self._bb_drive = 0  # PHY drives TA[1] = 0 (ACK) from this edge
+            elif early and addressed and is_read:
+                self._bb_drive = (self._bb_tx_data >> 15) & 1  # first data bit
+                self._bb_state = "DATA"
+                self._bb_count = 1
+                self._bb_shift = 0
             else:
                 if addressed and is_read:
                     self._bb_tx_data = (
@@ -444,6 +469,7 @@ class MdioController:
         """Reset MDIO controller registers and state machine; keep attached PHYs."""
         # CONTROL_REG fields
         self._idle = True
+        self._idle_hold_until = 0
         self._enable = False
         self._preamble_dis = False
         self._fault = False
@@ -683,6 +709,11 @@ class MdioController:
                     # Measured on an AM2434: a user-access read with PREAMBLE = 1
                     # still sends the 32-bit preamble and takes as long as with 0.
                     rem_mdc = _C22_FRAME_MDC
+                if self._am64x_measured and not is_write:
+                    # Measured on an AM2434: a user-access read takes about
+                    # 64.9 MDC, and the line first goes low about 33 MDC after GO,
+                    # so the extra time is in front of the frame.
+                    rem_mdc += _READ_LEAD_IN_MDC
                 self._active_op = {
                     "kind": "user",
                     "ch": ch,
@@ -736,6 +767,10 @@ class MdioController:
                         phy.write_c45(reg_addr, op["c45_addr"], op["data"])
                 elif phy.preamble_suppression or not self._preamble_dis:
                     phy.write_c22(reg_addr, op["data"])
+                    if self._am64x_measured:
+                        # Measured on an AM2434: a completed write to a present
+                        # PHY reads back with ACK = 1.
+                        ua |= _UA_ACK
         else:
             if op["c45"]:
                 ack = phy is not None and phy.clause45
@@ -834,7 +869,7 @@ class MdioController:
                 phy.bitbang_release_done()
             bit_in = self._manual_bus_level(ignore_done=True)
             for addr, phy in self._phys.items():
-                phy.bitbang_rising_edge(bit_in, addr)
+                phy.bitbang_rising_edge(bit_in, addr, early=self._am64x_measured)
 
     # -- Register read / write -------------------------------------------
 
@@ -843,8 +878,11 @@ class MdioController:
         if off == MDIO_VERSION_REG:
             return _VERSION_RESET
         if off == MDIO_CONTROL_REG:
+            idle = self._idle or (
+                self._enable and self.iep.global_time_units < self._idle_hold_until
+            )
             return (
-                (_CTRL_IDLE if self._idle else 0)
+                (_CTRL_IDLE if idle else 0)
                 | (_CTRL_ENABLE if self._enable else 0)
                 | (_HIGHEST_USER_CHANNEL << _CTRL_HIGHEST_SHIFT)
                 | (_CTRL_PREAMBLE if self._preamble_dis else 0)
@@ -925,6 +963,11 @@ class MdioController:
                 if new_enable and not self._enable:
                     self._enable = True
                     self._idle = False
+                    if self._am64x_measured:
+                        self._idle_hold_until = (
+                            self.iep.global_time_units
+                            + _IDLE_AFTER_ENABLE_CYCLES * self._bus_cycle_units
+                        )
                     self._mdc_phase_units = 0
                     if not self._manual_mode and self._active_op is None:
                         self._schedule_next()
@@ -1017,7 +1060,9 @@ class MdioController:
             cur = self._user_access[ch]
             updated = (cur & ~rw_mask) | (written & rw_mask)
             # GO is R/W1S and writeable only when MDIO state machine is enabled
-            if self._enable and (written & _UA_GO):
+            # (TRM). Measured on an AM2434: GO written with ENABLE = 0 reads
+            # back as 1 and stays pending.
+            if (self._enable or self._am64x_measured) and (written & _UA_GO):
                 updated |= _UA_GO
             self._user_access[ch] = updated
             if self._enable and not self._manual_mode and self._active_op is None:
@@ -1052,6 +1097,7 @@ class MdioController:
     def snapshot(self) -> dict:
         return {
             "idle": self._idle,
+            "idle_hold_until": self._idle_hold_until,
             "enable": self._enable,
             "preamble_dis": self._preamble_dis,
             "fault": self._fault,
@@ -1091,6 +1137,7 @@ class MdioController:
 
     def restore(self, snap: dict) -> None:
         self._idle = snap["idle"]
+        self._idle_hold_until = snap.get("idle_hold_until", 0)
         self._enable = snap["enable"]
         self._preamble_dis = snap["preamble_dis"]
         self._fault = snap["fault"]
