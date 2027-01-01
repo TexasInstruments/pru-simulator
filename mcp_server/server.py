@@ -856,6 +856,10 @@ class RemotePRUSimulatorMCP:
             ) from exc
 
     def _call_remote(self, tool: str, arguments: dict):
+        if tool == "pru_elf_load" and arguments.get("path") and not arguments.get("b64"):
+            with open(arguments["path"], "rb") as fh:
+                raw = fh.read()
+            arguments = {**arguments, "path": "", "b64": base64.b64encode(raw).decode("ascii")}
         status, payload = self._post_json("/mcp/call", {"tool": tool, "arguments": arguments})
         if status == 200 and payload.get("ok"):
             return payload["result"]
@@ -869,6 +873,8 @@ class RemotePRUSimulatorMCP:
             raise KeyError(message)
         if err_type == "FileNotFoundError":
             raise FileNotFoundError(message)
+        if err_type in {"OSError", "PermissionError"}:
+            raise OSError(message)
         raise RuntimeError(message)
 
 

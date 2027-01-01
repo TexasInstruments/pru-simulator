@@ -156,3 +156,126 @@ def test_build_server_in_attach_mode_registers_all_tools(live_client, monkeypatc
     monkeypatch.setenv("PRU_SIMULATOR_URL", "http://127.0.0.1:9000")
     env_args = _parse_cli_args([])
     assert env_args.attach == "http://127.0.0.1:9000"
+
+
+def test_attach_rejects_server_side_elf_path_and_vcd_traversal(live_client):
+    client, _ = live_client
+    # Direct HTTP request with server-side ELF path is rejected.
+    resp = client.post("/mcp/call", json={"tool": "pru_elf_load", "arguments": {"path": "/etc/passwd"}})
+    assert resp.status_code == 400
+    assert resp.json()["error_type"] == "ValueError"
+
+    # VCD export rejects absolute paths and parent traversal.
+    for bad_path in ("/tmp/escape.vcd", "../escape.vcd", "sub/../../escape.vcd"):
+        resp = client.post(
+            "/mcp/call",
+            json={"tool": "pru_vcd_export", "arguments": {"path": bad_path, "max_steps": 1}},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["error_type"] == "ValueError"
+
+
+def test_attach_elf_load_adopts_replacement_simulator_for_mcp_and_observers(live_client):
+    import base64
+    from pathlib import Path
+
+    elf_fixture = Path(__file__).parents[1] / "references" / "pru_encoding_test.out"
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+    b64 = base64.b64encode(elf_fixture.read_bytes()).decode("ascii")
+
+    with client.websocket_connect("/ws") as ws:
+        res = remote.pru_elf_load(core="pru0", b64=b64)
+        assert res["success"] is True
+
+        # Subsequent MCP calls and UI global sim see the loaded ELF program.
+        loaded_len = len(srv.sim.cores["pru0"].instructions)
+        assert loaded_len > 0
+        dis = remote.pru_disassemble(core="pru0")
+        assert dis["program_length"] == loaded_len
+
+        seen_pru0 = None
+        for _ in range(len(srv.sim.cores)):
+            msg = ws.receive_json()
+            if msg.get("type") == "state" and msg.get("core") == "pru0":
+                seen_pru0 = msg
+        assert seen_pru0 is not None
+        assert len(seen_pru0["instructions"]) == loaded_len
+
+
+def test_attach_gpio_drive_mask_respects_device_output_leases(live_client):
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+    remote.pru_device_attach(profile="ssi_encoder", core="pru0", config={"clock_pin": 2, "data_pin": 3})
+
+    # Changing an unleased pin (bit 5) succeeds.
+    before = remote.pru_gpio_drive_mask(core="pru0")["drive_mask"]
+    updated = remote.pru_gpio_drive_mask(core="pru0", mask=before | (1 << 5))
+    assert updated["drive_mask"] & (1 << 5)
+
+    # Flipping a device-leased output pin (data_pin=3 is driven by device, so core must not drive it) fails.
+    with pytest.raises(ValueError, match="owned"):
+        remote.pru_gpio_drive_mask(core="pru0", mask=before ^ (1 << 3))
+
+
+def test_attach_enforces_i2c_and_device_pin_overlap_in_both_orders(live_client):
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+
+    # Order 1: generic device on pins 0/1 blocks legacy I2C attach.
+    attached = remote.pru_device_attach(
+        profile="ssi_encoder", core="pru0", config={"clock_pin": 0, "data_pin": 1}
+    )
+    with pytest.raises(ValueError, match="legacy I2C"):
+        remote.pru_i2c_attach(core="pru0", enabled=True)
+    remote.pru_device_detach(device_name=attached["device"]["name"])
+
+    # Order 2: legacy I2C blocks generic device driving pin 0 or 1.
+    remote.pru_i2c_attach(core="pru0", enabled=True)
+    with pytest.raises(ValueError, match="legacy I2C"):
+        remote.pru_device_attach(
+            profile="ssi_encoder", core="pru0", config={"clock_pin": 0, "data_pin": 1}
+        )
+    # Disabling legacy I2C still works.
+    assert remote.pru_i2c_attach(core="pru0", enabled=False)["success"] is True
+
+
+def test_malformed_mutating_mcp_call_preserves_active_browser_run(live_client):
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+    assert remote.pru_load(source="add r0, r0, 1\nqba 0", core="pru0")["success"] is True
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "start_execution", "mode": "run"})
+        assert ws.receive_json()["running"] is True
+
+        # Missing required arg (pru_load without source) returns 400 and does NOT stop the run.
+        resp = client.post("/mcp/call", json={"tool": "pru_load", "arguments": {}})
+        assert resp.status_code == 400
+        assert resp.json()["error_type"] == "TypeError"
+        assert srv._execution_owner is not None
+
+
+def test_failed_vcd_export_after_stepping_syncs_observers(live_client, monkeypatch):
+    import pathlib
+
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+    assert remote.pru_load(source="add r0, r0, 1\nqba 0", core="pru0")["success"] is True
+
+    def fail_write_bytes(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", fail_write_bytes)
+    with client.websocket_connect("/ws") as ws:
+        with pytest.raises(OSError, match="disk full"):
+            remote.pru_vcd_export(path="trace.vcd", core="pru0", max_steps=5)
+        assert srv.sim.cores["pru0"].counters.cycles > 0
+
+        seen_pru0 = None
+        for _ in range(len(srv.sim.cores)):
+            msg = ws.receive_json()
+            if msg.get("type") == "state" and msg.get("core") == "pru0":
+                seen_pru0 = msg
+        assert seen_pru0 is not None
+        assert seen_pru0["cycles"] == srv.sim.cores["pru0"].counters.cycles
