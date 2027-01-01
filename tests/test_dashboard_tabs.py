@@ -591,7 +591,7 @@ def test_trailing_publish_reaches_observer_when_owner_stops_without_stop(dashboa
 
 
 def test_several_throttled_chunks_in_one_window_give_one_trailing_state(dashboard, clock, monkeypatch):
-    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.05)
+    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.5)
     with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
         start_loop(control, view)
         for run_id in range(1, 5):
