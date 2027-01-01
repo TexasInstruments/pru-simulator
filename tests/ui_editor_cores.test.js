@@ -131,3 +131,18 @@ test('#62: Unload targets only the selected editor core and leaves other cores i
   e.run("selectEditorCore('pru1');");
   assert.equal(e.get('asm-source').value,'nop');
 });
+
+test('#62: Unload during a pending autosave prevents the earlier Load from re-loading the core',async()=>{
+  const e=editor();let release;
+  e.context.fetch=()=>new Promise(resolve=>{release=()=>resolve({ok:true});});
+  e.run("openFileAsTab('first.asm','ldi r0, 1');");
+  e.get('asm-source').value='ldi r0, 11';
+  e.run("editor.tabs[0].dirty=true;");
+  const loading=e.get('btn-load').listeners.click();
+  // User clicks Unload while the earlier Load is still awaiting autosave.
+  e.get('btn-unload').listeners.click();
+  release();await loading;
+  assert.equal(e.sent.length,1,'stale Load must not send after a later Unload');
+  assert.equal(e.sent[0].action,'unload');
+  assert.equal(e.sent[0].core,'pru0');
+});

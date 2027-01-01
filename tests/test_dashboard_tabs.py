@@ -658,3 +658,24 @@ def test_device_discover_includes_processor(dashboard):
         assert "processor" in msg
         assert isinstance(msg["processor"], str)
         assert msg["processor"]  # non-empty
+
+
+def test_unload_broadcasts_cleared_target_core_while_preserving_other_cores(dashboard):
+    assert srv.sim.load("pru0", "p0:\n  ldi r0, 1\n  halt") == []
+    assert srv.sim.load("pru1", "p1:\n  ldi r1, 2\n  halt") == []
+    srv.sim.cores["pru0"].breakpoints.add(1)
+    srv.sim.cores["pru1"].breakpoints.add(1)
+
+    with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
+        control.send_json({"action": "unload", "core": "pru0"})
+        reply = state(control, "pru0")
+        assert reply["instructions"] == []
+        assert reply["labels"] == {}
+        assert reply["breakpoints"] == []
+
+        seen = {core: state(view, core) for core in srv.sim.cores}
+        assert seen["pru0"]["instructions"] == []
+        assert seen["pru0"]["breakpoints"] == []
+        assert len(seen["pru1"]["instructions"]) == 2
+        assert seen["pru1"]["labels"] == {"p1": 0}
+        assert seen["pru1"]["breakpoints"] == [1]

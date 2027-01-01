@@ -741,7 +741,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 await _send_state(websocket, core)
             elif action == "unload":
                 _clear_history()
-                sim._scenario = None
+                scenario = getattr(sim, "_scenario", None)
+                if scenario is not None and core in scenario.cores:
+                    sim._scenario = None
                 sim.unload(core)
                 await _send_state(websocket, core)
             elif action == "step":

@@ -259,10 +259,10 @@ test('#62: Unload clears only the selected core and preserves state when offline
   const d = dashboard();
   const sentRaw = [];
   let wsOpen = false;
-  let bpRendered = 0;
+  const bpRenderCalls = [];
   Object.assign(d.context, {
     mcBreakpoints: { pru0: new Set([1]), pru1: new Set([2]) },
-    renderBpBar() { bpRendered++; },
+    renderBpBar(prefix, core, bps) { bpRenderCalls.push({ prefix, core, bps: [...bps] }); },
     WebSocket: { OPEN: 1 },
     ws: { get readyState() { return wsOpen ? 1 : 3; }, send(payload) { sentRaw.push(JSON.parse(payload)); } },
     showErrors() {},
@@ -295,14 +295,14 @@ test('#62: Unload clears only the selected core and preserves state when offline
   assert.equal(d.context.sourceList.innerHTML, '<li>pru0</li>');
   assert.deepEqual([...d.context.clientBreakpoints], [1]);
   assert.ok(d.context.coreStates.pru0);
-  assert.equal(bpRendered, 0);
+  assert.equal(bpRenderCalls.length, 0);
 
-  // Online, unloading focused core pru0 clears its source and breakpoints.
+  // Online, unloading focused core pru0 clears its source and re-renders its empty breakpoint bar.
   d.context.selectEditorCore('pru0');
   d.get('btn-unload').listeners.click();
   assert.deepEqual(sentRaw.at(-1), { action: 'unload', core: 'pru0' });
   assert.equal(d.context.sourceList.innerHTML, '');
   assert.equal(d.context.clientBreakpoints.size, 0);
   assert.equal(d.context.coreStates.pru0, undefined);
-  assert.equal(bpRendered, 1);
+  assert.deepEqual(bpRenderCalls, [{ prefix: '', core: 'pru0', bps: [] }]);
 });
