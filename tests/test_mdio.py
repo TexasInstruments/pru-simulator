@@ -1788,6 +1788,31 @@ def test_enable_cleared_and_set_during_a_frame_does_not_move_its_end_on_am243x(g
     assert not sim.mdio._user_access[0] & UA_GO
 
 
+def test_frame_that_ends_inside_a_new_start_up_raises_its_interrupt_and_leaves_idle_right_on_am243x():
+    # ENABLE cleared and set during a frame, then cleared again: the frame ends
+    # inside the new start-up. Its interrupt comes at once and IDLE goes to 1.
+    for clear_again in (False, True):
+        sim = Simulator(CFG_AM243X)
+        _enable_clkdiv15(sim)
+        sim.mdio._startup_until_units = 0
+        _wr32(sim, OFF_USER_INT_MASK_SET, 0x1)
+        seen = []
+        sim.mdio.on_interrupt = lambda kind, ch, level: seen.append((kind, ch, level))
+        sim.iep.observe_core_cycles("pru0", 1000)
+        sim.mdio.write32(OFF_USER_ACCESS0, _ua_word(2, 2))
+        sim.iep.observe_core_cycles("pru0", 1900)
+        sim.mdio.write32(OFF_CONTROL, 15)
+        sim.mdio.write32(OFF_CONTROL, CTRL_ENABLE | 15)
+        if clear_again:
+            sim.iep.observe_core_cycles("pru0", 1950)
+            sim.mdio.write32(OFF_CONTROL, 15)
+        assert not seen and not sim.mdio.read32(OFF_CONTROL) >> 31
+        sim.iep.observe_core_cycles("pru0", 2045)  # the frame ends at 2040, the start-up at 2428
+        sim.mdio.advance_to(sim.iep.global_time_units)
+        assert seen == [("user", 0, True)]
+        assert sim.mdio.read32(OFF_CONTROL) >> 31 == int(clear_again)
+
+
 def test_start_up_survives_snapshot_and_restore_on_am243x():
     # Step-back restores the mdio state from a snapshot taken during the start-up.
     sim = Simulator(CFG_AM243X)
