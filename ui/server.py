@@ -625,6 +625,85 @@ async def put_processor(request: Request):
             return JSONResponse({"error": str(e)}, status_code=400)
 
 
+_MCP_READ_ONLY_TOOLS = frozenset({
+    "pru_registers",
+    "pru_memory",
+    "pru_io",
+    "pru_device_discover",
+    "pru_device_state",
+    "pru_device_events",
+    "pru_device_faults",
+    "pru_breakpoint_list",
+    "pru_disassemble",
+    "pru_config",
+    "pru_peripherals",
+    "pru_status",
+})
+
+
+def _mcp_tool_methods(api: PRUSimulatorMCP) -> dict:
+    return {
+        name: getattr(api, name)
+        for name in dir(api)
+        if not name.startswith("_") and callable(getattr(api, name))
+    }
+
+
+@app.get("/mcp/tools")
+async def mcp_list_tools():
+    """Report live simulator metadata and MCP tools available for attach mode."""
+    api = _device_api_for_current_sim()
+    return {
+        "ok": True,
+        "processor": sim.target,
+        "cores": list(sim.cores),
+        "tools": sorted(_mcp_tool_methods(api)),
+    }
+
+
+@app.post("/mcp/call")
+async def mcp_call_tool(request: Request):
+    """Execute one PRUSimulatorMCP tool against the live dashboard simulator."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Body must be a JSON object"}, status_code=422)
+    tool = payload.get("tool")
+    arguments = payload.get("arguments", {})
+    if not isinstance(tool, str) or not tool or tool.startswith("_"):
+        return JSONResponse({"error": "tool must be a non-empty public tool name"}, status_code=422)
+    if not isinstance(arguments, dict):
+        return JSONResponse({"error": "arguments must be a JSON object"}, status_code=422)
+
+    async with _config_lock:
+        api = _device_api_for_current_sim()
+        method = _mcp_tool_methods(api).get(tool)
+        if method is None:
+            return JSONResponse({"error": f"Unknown MCP tool: {tool!r}"}, status_code=404)
+
+        mutating = (
+            tool not in _MCP_READ_ONLY_TOOLS
+            and not (tool == "pru_gpio_drive_mask" and arguments.get("mask") is None)
+        )
+        if mutating and _execution_owner is not None:
+            _stop_execution()
+        try:
+            result = method(**arguments)
+        except (ValueError, TypeError, KeyError, RuntimeError, FileNotFoundError) as exc:
+            return JSONResponse(
+                {"error": str(exc), "error_type": type(exc).__name__},
+                status_code=400,
+            )
+        if mutating:
+            _clear_history()
+            if tool in {"pru_load", "pru_elf_load", "pru_reset"}:
+                sim._scenario = None
+            _publish_updates()
+        return {"ok": True, "result": result}
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     global _execution_owner, _execution_mode, _execution_cores, _last_observer_publish
