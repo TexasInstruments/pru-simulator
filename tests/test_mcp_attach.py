@@ -259,6 +259,12 @@ def test_attach_enforces_per_call_step_caps(live_client):
         res = remote.pru_run_until(core="pru0", max_cycles=10, max_steps=100)
         assert res["reason"] == "budget_exceeded"
 
+    # Default pru_run_until() (max_cycles=0, max_steps=10000) and explicit max_cycles=0 succeed.
+    assert remote.pru_load(source="ldi r0, 1\nhalt", core="pru0")["success"] is True
+    assert remote.pru_run_until(core="pru0")["reason"] == "halted"
+    remote.pru_reset(core="pru0")
+    assert remote.pru_run_until(core="pru0", max_cycles=0)["reason"] == "halted"
+
 
 def test_attach_gpio_drive_mask_respects_device_output_leases(live_client):
     client, _ = live_client

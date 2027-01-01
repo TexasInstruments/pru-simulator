@@ -666,13 +666,12 @@ def _attach_elf_load(core: str, b64: str) -> dict:
         entry_pc = None
         preceding_words = 0
         for section in text_sections:
-            if section["size"] % 4:
+            if section["address"] % 4 or section["size"] % 4:
                 raise ValueError(
-                    f"ELF text section {section['name']} size is not word-aligned"
+                    f"ELF text section {section['name']} is not word-aligned"
                 )
-            if section["address"] <= entry < section["address"] + section["size"]:
+            if entry_pc is None and section["address"] <= entry < section["address"] + section["size"]:
                 entry_pc = preceding_words + (entry - section["address"]) // 4
-                break
             preceding_words += section["size"] // 4
         if entry_pc is None:
             raise ValueError(
@@ -680,8 +679,8 @@ def _attach_elf_load(core: str, b64: str) -> dict:
             )
         errors = sim.load_elf(core, elf_data)
         if not errors:
+            sim.reset(core)
             sim.cores[core].pc = entry_pc
-            sim.cores[core].halted = False
     except (OSError, ValueError, binascii.Error) as exc:
         errors = [f"ELF load failed: {exc}"]
     if errors:
@@ -795,11 +794,14 @@ async def mcp_call_tool(request: Request):
                     )
             elif tool in {"pru_run_until", "pru_run_until_multicore", "pru_vcd_export", "pru_uart_inject"}:
                 max_steps = call_args.get("max_steps")
-                limit = (
-                    MCP_ATTACH_MAX_CYCLES_STEPS
-                    if tool == "pru_run_until" and call_args.get("max_cycles") is not None
-                    else MCP_ATTACH_MAX_STEPS
+                max_cycles = call_args.get("max_cycles")
+                has_cycle_budget = (
+                    tool == "pru_run_until"
+                    and not isinstance(max_cycles, bool)
+                    and isinstance(max_cycles, int)
+                    and max_cycles > 0
                 )
+                limit = MCP_ATTACH_MAX_CYCLES_STEPS if has_cycle_budget else MCP_ATTACH_MAX_STEPS
                 if not isinstance(max_steps, bool) and isinstance(max_steps, int) and max_steps > limit:
                     raise ValueError(
                         f"Attach mode caps {tool} to at most {limit} steps per call (got {max_steps})"
