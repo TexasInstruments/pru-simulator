@@ -49,9 +49,16 @@ _VERSION_RESET = 0x00070107   # MODID=7, REVMAJ=1, REVMINOR=7
 _HIGHEST_USER_CHANNEL = 1
 _CLKDIV_RESET = 0xFF
 # AM64x / AM243x, measured on an AM2434: IDLE still reads 1 for a few PRU
-# cycles after ENABLE is set. Reads 2 and 5 core cycles after the ENABLE write
-# gave 1 and 0, so any delay in (2, 5] fits; 4 is the middle of that range.
-_IDLE_AFTER_ENABLE_CYCLES = 4
+# cycles after ENABLE is set. The second board gave the same answer in 24 of 24
+# runs (CLKDIV 0, 1, 15 and 255, POLL_EN 0x80000000 and 0xFFFFFFFF, PREAMBLE 0
+# and 1): 1 in a read right after the ENABLE write, 0 in the read one NOP later.
+# Against the simulator's own access timing that puts the delay at 3 cycles
+# (the first board alone gave 2 < delay <= 5).
+_IDLE_AFTER_ENABLE_CYCLES = 3
+# AM64x / AM243x: after ENABLE goes 0 -> 1 the controller starts no frame for 33
+# MDCLK cycles (measured on an AM2434 at CLKDIV 15, 63 and 255: a first read
+# written right after ENABLE is done 98 MDC after ENABLE = 33 + 65).
+_START_UP_MDC = 33
 # AM64x / AM243x: a user-access read takes one MDCLK cycle more than the frame.
 _READ_LEAD_IN_MDC = 1
 _POLL_EN_RESET = 0xFFFFFFFF
@@ -470,6 +477,7 @@ class MdioController:
         # CONTROL_REG fields
         self._idle = True
         self._idle_hold_until = 0
+        self._startup_until_units = 0
         self._enable = False
         self._preamble_dis = False
         self._fault = False
@@ -648,6 +656,12 @@ class MdioController:
     def _advance_span(self, elapsed_units: int) -> None:
         if elapsed_units <= 0:
             return
+        if self._startup_until_units > self._last_time_units:
+            # No frame starts while the start-up after ENABLE runs (AM64x / AM243x).
+            elapsed_units -= min(elapsed_units, self._startup_until_units - self._last_time_units)
+            self._mdc_phase_units = 0
+            if elapsed_units <= 0:
+                return
         if (not self._enable and self._idle) or self._manual_mode or self._clkdiv == 0:
             self._mdc_phase_units = 0
             return
@@ -691,6 +705,8 @@ class MdioController:
 
     def _schedule_next(self) -> bool:
         """Start the next user access (round-robin) or poll frame if ready."""
+        if self._startup_until_units > self.iep.global_time_units:
+            return False
         for offset in (1, 2):
             ch = (self._last_user_ch + offset) % 2
             ua = self._user_access[ch]
@@ -968,6 +984,10 @@ class MdioController:
                             self.iep.global_time_units
                             + _IDLE_AFTER_ENABLE_CYCLES * self._bus_cycle_units
                         )
+                        self._startup_until_units = (
+                            self.iep.global_time_units
+                            + _START_UP_MDC * (self._clkdiv + 1) * self._bus_cycle_units
+                        )
                     self._mdc_phase_units = 0
                     if not self._manual_mode and self._active_op is None:
                         self._schedule_next()
@@ -1098,6 +1118,7 @@ class MdioController:
         return {
             "idle": self._idle,
             "idle_hold_until": self._idle_hold_until,
+            "startup_until": self._startup_until_units,
             "enable": self._enable,
             "preamble_dis": self._preamble_dis,
             "fault": self._fault,
@@ -1138,6 +1159,7 @@ class MdioController:
     def restore(self, snap: dict) -> None:
         self._idle = snap["idle"]
         self._idle_hold_until = snap.get("idle_hold_until", 0)
+        self._startup_until_units = snap.get("startup_until", 0)
         self._enable = snap["enable"]
         self._preamble_dis = snap["preamble_dis"]
         self._fault = snap["fault"]

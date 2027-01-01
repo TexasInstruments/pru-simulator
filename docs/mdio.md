@@ -69,12 +69,22 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
     `32` MDCLK cycles with `PREAMBLE = 1`. On AM64x / AM243x a user-access
     *read* with `PREAMBLE = 1` also takes `64` cycles, because the controller
     still sends the 32 preamble ones, and every user-access read takes one more
-    MDCLK cycle in front of the frame (`65` in total; measured on two AM2434
-    boards, see [Measured on AM64x / AM243x](#measured-on-am64x--am243x)). Writes
-    and poll frames keep `32` / `64`, which has not been measured.
+    MDCLK cycle in front of the frame (`65` in total; measured on an LP-AM243, see [Measured on AM64x / AM243x](#measured-on-am64x--am243x)). Writes
+    and poll frames keep `32` / `64`; one poll frame in front of a read was seen
+    to take about `65` (see below), which is not modelled.
   * Clause 45 (`CLAUS45[phy] == 1`): `128` MDCLK cycles (`64`-cycle address
     frame using `MDIO_USER_ADDRj_REG` followed by `64`-cycle data frame);
     `PREAMBLE` has no effect in Clause 45 mode.
+* **Start-up after `ENABLE`** (AM64x / AM243x): when `ENABLE` goes from 0 to 1 the
+  controller starts no frame for 33 MDCLK cycles (`CLKDIV + 1` core cycles each). A
+  request written during that time (user access or poll) starts when it is over, so
+  the first read after `ENABLE` is done 98 MDC after `ENABLE` (33 + 65), wherever in
+  the 33 MDC `GO` was written. Measured on an LP-AM243 at `CLKDIV` 255, 63 and 15. If
+  `ENABLE` is cleared before the frame has started, `GO` stays set and the request
+  runs after the next `ENABLE`, with a new start-up; a frame that has started
+  finishes. This shifts every first transaction after `ENABLE` on these two targets
+  by 33 MDC compared with earlier versions of this model. The AM261x / AM263x have no
+  start-up.
 * **Arbitration**: an in-flight frame finishes before the next starts (including
   when `ENABLE` is cleared to `0`). `USER_ACCESS_0` and `USER_ACCESS_1` are
   scheduled round-robin ahead of the next poll. Enabled PHYs in `POLL_EN` are
@@ -110,8 +120,10 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
 * **IDLE while enabled**: `IDLE` (`MDIO_CONTROL_REG[31]`) stays `0` for as long
   as `ENABLE = 1` (even with `POLL_EN = 0` and no transaction pending), and
   returns to `1` once `ENABLE` is cleared and any active frame finishes. On
-  AM64x / AM243x `IDLE` still reads `1` for the first 4 core cycles after `ENABLE`
-  is set (measured; only the range 2 to 5 cycles is known).
+  AM64x / AM243x `IDLE` still reads `1` for the first 3 core cycles after `ENABLE`
+  is set: a read right after the `ENABLE` write shows `1`, a read one `NOP` later `0`
+  (measured; the 3 comes from comparing with the model's own access timing, so it
+  can be off by one cycle).
 * **`GO` while disabled** (AM64x / AM243x): `GO` written with `ENABLE = 0` reads back
   as `1` and stays set; the model runs the request once `ENABLE` is set (the run is
   an assumption, only the read-back was measured). The other targets ignore the
@@ -127,7 +139,7 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   answered.
 * **`MANUAL_IF` bit 0**: on AM64x / AM243x it follows the pad in every mode. In
   automatic mode the line idles high, so the register reads `0x1` after reset
-  (measured on two AM2434 boards). On the other targets, in automatic mode, it reads
+  (measured on an LP-AM243). On the other targets, in automatic mode, it reads
   back the written `MDIO_PIN` value (`0x0` after reset) until measured.
 * **Clock source**: `MDCLK` is derived from the PRU clock.
 
@@ -148,63 +160,75 @@ Attach a PHY at any address `0..31` via `sim.attach_phy(addr, MdioPhy(...))`:
 
 ## Measured on AM64x / AM243x
 
-Two LP-AM243 boards were measured against this model (ICSSG1, DP83869 PHYs, reads
-only apart from one `ANNPTR` write that was restored): the board of an outside user
-(reported on PR #158, run at 200, 250 and 333 MHz core clock, `CLKDIV` 159 to 799 and
-255) and a board of ours (rev E3; PRU0 of ICSSG1 at 200 MHz, which the cycle counts
-match; MDIO pads on PRG1_MDIO0, PHY 3 linked at 1 Gbit/s, PHY 15 without link, `POLL_EN`
-as given below). Nothing was measured on AM64x itself or on the AM26x family; the
-AM261x / AM263x behaviour is unchanged. The simulator gives each statement for
-`AM243x` and `AM64x`; that AM64x behaves like AM243x is inferred.
+An LP-AM243 (ICSSG1 at 200 MHz, DP83869 PHYs, MDIO pads on PRG1_MDIO0, PHY 3 linked
+at 1 Gbit/s, PHY 15 without link, reads only apart from one `ANNPTR` write that was
+restored) and the board of an outside user (reported on PR #158, run at 200, 250 and
+333 MHz core clock, `CLKDIV` 159 to 799 and 255) were measured against this model.
+Nothing was measured on AM64x itself or on the AM26x family; the AM261x / AM263x
+behaviour is unchanged. The simulator gives each statement for `AM243x` and `AM64x`;
+that AM64x behaves like AM243x is inferred.
 
-| Statement | Outside board | Our board | Status in the model |
+| Statement | Outside board | LP-AM243 | Status in the model |
 |---|---|---|---|
-| A user-access read takes `65 x (CLKDIV + 1)` core cycles | "about 65" MDC (`CLKDIV` 159..799, three core clocks) | `64.9` MDC (`64.83` minimum) over 10000 reads at `CLKDIV` 255, `POLL_EN = 0`, `PREAMBLE = 0` (3 reads each with `PREAMBLE` 0 and 1 gave `64.9`) | modelled: 64 MDC frame + 1 MDC in front; 0.1 MDC left |
-| `PREAMBLE = 1` does not shorten a read | reported 65 MDC | `64.9` MDC with `PREAMBLE = 1` | modelled |
-| The line first goes low 33 MDC after `GO` | reported, both settings | `32.9` MDC, both settings | not modelled (the line is not driven in automatic mode); it places the extra MDC in front of the frame |
-| `MANUAL_IF` reads `0x1` after reset in automatic mode | reported | `0x1` in three reads, first access after the power-up of ICSSG1, pads muxed | modelled |
-| `IDLE = 1` in the first `CONTROL` read after `ENABLE` | reported, 13 cycles after the write | `IDLE` 1 then 0 in back-to-back reads 2 and 5 cycles after the write, with `POLL_EN` on and off; 0 after 3000 cycles; also 1 in a read 2 cycles after `ENABLE` with a request pending (`CLKDIV` 15) | modelled: 4 cycles |
-| Some reads take about twice as long | 216 / 10500, 281 / 10500, 0 (three clocks), 89 and 86 / 10240, 61 / 10000; 131 to 163 MDC | 490 / 10000 (4.9 %), longest 149 MDC, none above 3x, no `ACK` or data errors; one run only | not modelled, see below |
-| A write to a present PHY reads back with `ACK = 1` | not reported | `0x60e32003` and `0x60e32001` after the two writes to `ANNPTR` | modelled |
+| A user-access read takes `65 x (CLKDIV + 1)` core cycles | "about 65" MDC (`CLKDIV` 159..799, three core clocks) | `64.9` MDC (`64.83` minimum) over 10000 reads at `CLKDIV` 255, `POLL_EN = 0`, `PREAMBLE` 0 and 1 | modelled: 64 MDC frame + 1 MDC in front; 0.1 MDC left |
+| `PREAMBLE = 1` does not shorten a read | reported 65 MDC | `64.9` MDC | modelled |
+| The line first goes low 33 MDC after `GO` | reported, both settings | `32.9` MDC, both settings | not modelled (the line is not driven in automatic mode); it puts the extra MDC in front of the frame |
+| `MANUAL_IF` reads `0x1` after reset in automatic mode | reported | `0x1` | modelled |
+| `IDLE = 1` in a `CONTROL` read right after `ENABLE` | reported, 13 cycles after the write | `1` in a read right after the write, `0` one `NOP` later, in 24 of 24 runs (`CLKDIV` 255, 15, 1, 0; `POLL_EN` `0x80000000` and `0xFFFFFFFF`; `PREAMBLE` 0 and 1) | modelled: 3 cycles; the 13 is not reproduced |
+| First transaction after `ENABLE` (0 to 1) is late | late every time, up to 258 MDC | done 97.8 MDC after `ENABLE` at `CLKDIV` 255 (`POLL_EN = 0`, 3 of 3), 98 to 100 MDC at `CLKDIV` 63 and 15; with `POLL_EN = 0xFFFFFFFF` 162.7 MDC; a `GO` written 7.8 MDC after `ENABLE` is done at the same time; a read written long after `ENABLE` takes 65 MDC | modelled: 33 MDC start-up after `ENABLE` |
+| `ENABLE` cleared after `GO` | not reported | a request that had not started stays set and is done 98 MDC after the next `ENABLE`; a frame that had started finishes (`CLKDIV` 15, 16 delays, `POLL_EN` 0 and `0x80000000`) | modelled through the start-up; with `POLL_EN = 0x80000000` a poll frame can be in front of the request, not modelled |
+| With `POLL_EN` not 0 a read right after another read takes about twice as long | not reported | `129.8` MDC instead of `64.8`, for `POLL_EN` `0x80000000`, `0x80000008`, `0xC0000000`, `0xFFFFFFFF` at `CLKDIV` 255, and about `130` at `CLKDIV` 63 and 15 | not modelled: the outside board's reads took about 65 MDC and its `POLL_EN` is not known |
+| Some reads take longer | 216 / 10500, 281 / 10500, 0 (three clocks), 89 and 86 / 10240, 61 / 10000; 131 to 163 MDC | 1164, 1084 and 1131 of 10000 (10.8 to 11.6 %) at `CLKDIV` 255, `POLL_EN = 0`, all 768 traced ones with the read frame twice on the line (148.8 MDC in total), data and `ACK` right; see below | not modelled, see below |
+| A write to a present PHY reads back with `ACK = 1` | not reported | `0x60e32003` and `0x60e32001` after two writes to `ANNPTR` | modelled |
 | `GO` written with `ENABLE = 0` reads back as `1` | not reported | `0x80430000` | modelled (read-back only) |
 | Bit-banged read: the pad is one bit ahead | not reported | `PHYIDR1 = 0x2000` read as `0x4001` (also with a 2-bit preamble) when sampled right after each rising edge | modelled |
+| `LINK_INT` and `ALIVE` order (`CLKDIV` 15, `POLL_EN = 0x80000008`) | not reported | `ALIVE[3]` is set 82.9 MDC after `ENABLE`; in state-change mode `LINK_INT_RAW[0]` is set with it and `LINK[3]` still reads `0` in the next reads, `1` 1500 cycles later; in normal mode `LINK_INT_RAW[0]` is also still `0` then and `1` later (state-change mode twice, same words; normal mode once) | not modelled: `ALIVE`, `LINK` and `LINK_INT_RAW` change at the same time |
 
-The reads that take twice as long were seen on both boards (ours with `POLL_EN = 0`
-at `CLKDIV` 255); ours took up to 149 MDC, the outside board 131 to 163 MDC. Only the duration was seen, no
-frames were counted on the line, so a repeated frame is the outside user's reading,
-not ours. The rate differs between the runs of both boards and does not follow the
-core clock, so the model keeps one frame per read.
+### Slow reads: what is known
+
+All numbers are from the LP-AM243 at `CLKDIV` 255 unless stated.
+
+- A slow read has the read frame on the line twice. In 768 of 768 traced slow reads
+  the pad showed twelve falling edges, and the second frame starts 83.9 MDC after
+  the first one (148.8 MDC from `GO` to done). `ACK` and data are right.
+- It is not the debugger: a run in which the debugger read the board 400 times a second and two runs at 3 reads a second gave
+  10.8, 11.6 and 11.3 %. It does not depend on `POLL_EN` bit 31 (10.3 and 8.4 % with
+  and without it; other `POLL_EN` values 7.1 to 36.4 %).
+- The rate depends on `CLKDIV`: none in 20000 reads at 15, none in 8000 at 63, 7.4 %
+  at 127, about 11 % at 255. It depends on the spacing between reads (6.8 % to 24.4 %
+  for four spacings). It is not the same for every register or PHY: PHY 3 register 2
+  9 %, none in 2500 reads of PHY 3 register 1, none for the absent PHY 30, and 22 %
+  for PHY 15, which has no link (20 of those longer, up to 233 MDC). The outside
+  user saw none for a PHY with no link.
+- The slow reads are not a coin flip: the distance between two consecutive traced
+  slow reads, counted in reads, is always 3, 12, 21, 30 ... (3 plus a multiple of 9),
+  so they depend on where each `GO` falls against the MDC clock. The data does not
+  say which phase it is.
+- The model keeps one frame per read. A repeat would have to be tied to the phase
+  of `GO`, and the phase window is not known from these runs.
 
 ## Known differences from LP-AM243
 
 Not modelled, or not decided by the data:
 
-- **Read time.** 0.1 MDC of the measured `64.9` is left (`65` is modelled); the poll
-  loop that timed the reads adds tens of IEP ticks of its own, so no more is claimed.
-- **Delay of `IDLE` after `ENABLE`.** Reads 2 and 5 cycles after the write gave `1` and
-  `0`, so the delay is somewhere in that range (3 cycles wide); the outside user's
-  13 cycles used other access timing and is not reproduced here. Whether it depends
-  on `CLKDIV` is open (our board showed `1` in the first read at `CLKDIV` 255 and 15).
-- **First read after `ENABLE`.** It is late on the outside board every time (up to
-  258 MDC); the model starts it at once. Not checked on our board.
-- **Repeated reads.** The outside user saw some reads put the same read frame on
-  the line twice and clear `GO` after the second one. The PHY acts on the repeat, so a
+- **Read time.** 0.1 MDC of the measured `64.9` is left (`65` is modelled).
+- **Start-up.** The 33 MDC were measured after `ENABLE` from a quiet controller and
+  in a series with short `ENABLE` off and on times; the outside user's late first read
+  (up to 258 MDC) is longer and is not reproduced. Whether a `CLKDIV` change after
+  `ENABLE` changes the start-up is not known (the model takes `CLKDIV` at the time of
+  `ENABLE`).
+- **Reads with `POLL_EN` not 0.** Back-to-back reads took twice as long on the
+  LP-AM243; the model keeps 65 MDC. The cause is not shown (a poll frame in front
+  of the read is the obvious reading).
+- **Repeated reads.** See above. The outside user saw the PHY act on the repeat, so a
   post-increment read of a DP83869 extended address register moved the address one
-  extra step. The SDK's `MDIO_phyRegRead` shows it too; no slow writes, and none for an
-  empty address or a PHY with no link, were seen. Manual mode did not repeat in 50,000
-  reads. TI erratum i2329 (SPRZ457J) lists this state machine as unreliable on
-  AM64x / AM243x and recommends manual mode, without describing a repeated frame.
-- **`ENABLE` cleared with a request in flight.** On our board `GO` stayed `1` for
-  more than 3 ms (`CLKDIV` 15, so the frame would have taken about 5 microseconds) after `ENABLE`
-  was cleared within about 20 cycles of setting it, with a request pending from a `GO`
-  written earlier with `ENABLE = 0`. The TRM says the frame in progress completes. It
-  is not known whether the frame had already started (the first MDC is a lead-in)
-  or whether a started frame freezes; the model completes it.
-- **`LINK_INT` in state-change mode.** Our `mdio_interrupts` read `0` for both
-  `LINK_INT_RAW` and `LINK_INT_MASKED` after a state-change run. `LINK[3]` was
-  most likely already `1` from the polling of earlier cases (the model also gives `0`
-  when the cases are replayed in the board's order), so no link change was there to
-  see; the mechanism itself was not exercised on the board.
+  extra step. The SDK's `MDIO_phyRegRead` shows it too. Manual mode did not repeat in
+  50,000 reads.
+- **`LINK_INT` order.** `ALIVE` (and, in state-change mode, `LINK_INT_RAW`) come
+  before `LINK`; the delay is between about 20 and 1500 core cycles at `CLKDIV` 15
+  and is not known more closely.
+- **Delay of `IDLE` after `ENABLE`.** 3 cycles, one cycle either way; the outside
+  user's 13 cycles are not reproduced.
 - **Not measured:** writes and polls with `PREAMBLE = 1`, a write to an address with no
   PHY, a PHY without preamble suppression (a read is assumed to be answered), whether
   a repeated read returns the first or the second frame's data, Clause 45 timing apart

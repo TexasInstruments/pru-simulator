@@ -88,6 +88,16 @@ def _wr32(sim: Simulator, off: int, val: int) -> None:
     sim.memory.write(MDIO_BASE + off, (val & 0xFFFFFFFF).to_bytes(4, "little"))
 
 
+def _skip_startup(sim: Simulator) -> None:
+    """End the AM64x / AM243x start-up after ENABLE (33 MDC with no frame) at once.
+
+    Most tests here check frame lengths and register rules, not the start-up;
+    the tests near the end of this file cover the start-up itself. No effect on
+    AM261x / AM263x, which have none.
+    """
+    sim.mdio._startup_until_units = 0
+
+
 def _ua_word(phy: int, reg: int, data: int = 0, *, write: bool = False, go: bool = True) -> int:
     return (
         (UA_GO if go else 0)
@@ -178,6 +188,7 @@ def test_hard_reset_restores_mdio_state():
     _wr32(sim, OFF_USER_ADDR0, 0x1234)
     _wr32(sim, OFF_USER_INT_MASK_SET, 0x3)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
     # Advance enough cycles for poll (256) + access (256) = 512 cycles
     _advance_cycles(sim, 520)
@@ -222,6 +233,7 @@ def test_register_write_guards_and_w1c_rules():
     # Enable MDIO with POLL_EN=0 and start a transaction
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 7)
+    _skip_startup(sim)
     assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2, go=True))
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
@@ -253,6 +265,7 @@ def test_clkdiv_zero_stalls_mdclk(cfg, lead_in_cycles):
     sim.attach_phy(0, MdioPhy(phy_id=0x11112222))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 0)  # CLKDIV = 0 disables MDCLK
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(0, 2))
     _advance_cycles(sim, 1000)
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
@@ -260,6 +273,7 @@ def test_clkdiv_zero_stalls_mdclk(cfg, lead_in_cycles):
     # Setting CLKDIV = 1 lets it complete in 64 * 2 = 128 cycles (plus the
     # one-MDC lead-in of an AM243x read)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     _advance_cycles(sim, 128 + lead_in_cycles)
     ua = _rd32(sim, OFF_USER_ACCESS0)
     assert (ua & UA_GO) == 0
@@ -337,6 +351,7 @@ def test_clause22_frame_time_hand_calculation_and_preamble_disable(cfg, lead_in)
     sim2.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
     _wr32(sim2, OFF_POLL_EN, 0)
     _wr32(sim2, OFF_CONTROL, CTRL_ENABLE | 3)  # CLKDIV=3 -> 4 cycles/MDC
+    _skip_startup(sim2)
     asm_boundary = (
         "ldi32 r0, 0x80420000\n"
         "sbco &r0, c21, 0x80, 4\n"
@@ -359,6 +374,7 @@ def _preamble_read_done(cfg, cycles):
     sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 3)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
     _advance_cycles(sim, cycles)
     return _rd32(sim, OFF_USER_ACCESS0)
@@ -384,6 +400,7 @@ def test_read_with_preamble_set_is_answered_by_phy_without_suppression_on_am243x
     sim.attach_phy(1, MdioPhy(phy_id=0x12345678, preamble_suppression=False))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
     _advance_cycles(sim, 140)
     ua = _rd32(sim, OFF_USER_ACCESS0)
@@ -416,6 +433,7 @@ def test_transaction_advances_by_simulated_time_not_instruction_count(cfg, lead_
     sim.attach_phy(0, MdioPhy(phy_id=0x12345678))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 64 * 4 = 256 cycles
+    _skip_startup(sim)
 
     # MS_RAM read_latency=20 -> 4B LBBO takes 1 + 20 = 21 cycles per instruction!
     # 12 LBBOs = 252 cycles + SBCO(2) + LDI32(1) -> elapsed >= 256 in only 15 instructions!
@@ -446,6 +464,7 @@ def test_user_channel_round_robin_and_poll_order():
     sim.attach_phy(2, MdioPhy(phy_id=0x22220002))
     _wr32(sim, OFF_POLL_EN, (1 << 1) | (1 << 2))
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles/frame
+    _skip_startup(sim)
 
     # Step 10 cycles so poll of PHY 1 is in progress (started at t=0, needs 128 cycles)
     _run_asm(sim, "nop\n" * 9 + "halt")
@@ -516,6 +535,7 @@ def test_phy_scheduled_link_and_speed_change_with_state_change_mode():
     _wr32(sim, OFF_POLL, POLL_STATECHANGEMODE)
     _wr32(sim, OFF_LINK_INT_MASK_SET, 1)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 4 cycles/MDC -> 256 cycles/poll = 1280 ns
+    _skip_startup(sim)
 
     # Before 2000 ns: first poll at 1280 ns sees link UP
     _advance_cycles(sim, 260)
@@ -547,6 +567,7 @@ def test_clause45_address_and_data_phase_and_timing():
     _wr32(sim, OFF_CLAUS45, (1 << 4) | (1 << 5))
     # Even with PREAMBLE=1, Clause 45 MUST take 128 MDC cycles (64 addr + 64 data)!
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)  # 2 cycles/MDC -> 256 cycles
+    _skip_startup(sim)
 
     _wr32(sim, OFF_USER_ADDR0, 0x003C)
     asm_c45 = (
@@ -589,6 +610,7 @@ def test_normal_mode_mlink_pin_monitoring():
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_USER_PHY_SEL0, PHYSEL_LINKSEL | PHYSEL_LINKINT_EN | 7)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _skip_startup(sim)
 
     sim.mdio.set_mlink(0, True)
     assert (_rd32(sim, OFF_LINK) & (1 << 7)) != 0
@@ -620,7 +642,7 @@ def test_ui_step_back_restores_mdio_and_phy(monkeypatch):
             "sbco  &r0, c21, 0x04, 4\n"     # ENABLE=1, CLKDIV=1
             "ldi32 r0, 0xC0810141\n"        # GO=1, WRITE=1, REG=4 (ANAR), PHY=1, DATA=0x0141
             "sbco  &r0, c21, 0x80, 4\n"
-            "loop  end_loop, 140\n"
+            "loop  end_loop, 250\n"     # 33 MDC start-up + 64 MDC write, 2 cycles per MDC
             "nop\n"
             "end_loop:\n"
             "halt\n"
@@ -807,6 +829,7 @@ def test_byte_access_user_access_and_w1c_masking():
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_USER_INT_MASK_SET, 0x3)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles
+    _skip_startup(sim)
 
     # Write USER_ACCESS_0 byte-by-byte with GO (byte 3) written last
     asm = (
@@ -841,6 +864,7 @@ def test_poll_ipg_spacing():
     _wr32(sim, OFF_POLL_EN, 0x3)
     _wr32(sim, OFF_POLL, 16)  # IPG = 16 MDC cycles
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
 
     # _advance_cycles(128) runs 2 + 126 + 1 = 129 cycles (>= 128).
     _advance_cycles(sim, 128)
@@ -932,6 +956,7 @@ def test_alive_w1c_only_clears_written_bits():
     sim.attach_phy(3, MdioPhy())
     _wr32(sim, OFF_POLL_EN, (1 << 1) | (1 << 3))
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles/poll
+    _skip_startup(sim)
     _advance_cycles(sim, 260)
     assert _rd32(sim, OFF_ALIVE) == ((1 << 1) | (1 << 3))
 
@@ -947,6 +972,7 @@ def test_user_bmsr_read_does_not_update_link():
     phy = sim.attach_phy(1, MdioPhy(link_up=True))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles
+    _skip_startup(sim)
 
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 1))
     _advance_cycles(sim, 130)
@@ -980,6 +1006,7 @@ def test_idle_stays_zero_while_enabled_and_returns_one_when_cleared():
     sim.attach_phy(1, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
     _advance_cycles(sim, 200)
     assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
@@ -990,6 +1017,7 @@ def test_idle_stays_zero_while_enabled_and_returns_one_when_cleared():
 
     # Clearing ENABLE mid-frame keeps IDLE=0 until the active frame finishes
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 128 cycles/frame
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
     _wr32(sim, OFF_CONTROL, 1)
     assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
@@ -1006,6 +1034,7 @@ def test_user_write_does_not_set_ack():
     phy = sim.attach_phy(1, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 4, 0x0141, write=True))
     _advance_cycles(sim, 130)
     ua = _rd32(sim, OFF_USER_ACCESS0)
@@ -1019,6 +1048,7 @@ def test_alive_clears_on_nack():
     sim.attach_phy(2, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 1 << 2)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     _advance_cycles(sim, 130)
     assert (_rd32(sim, OFF_ALIVE) & (1 << 2)) != 0
 
@@ -1044,6 +1074,7 @@ def test_manual_mode_pauses_fsm():
     sim.attach_phy(1, MdioPhy(phy_id=0x13572468))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 128 cycles/frame
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 2))
     _wr32(sim, OFF_POLL, POLL_MANUALMODE)
     _advance_cycles(sim, 500)
@@ -1064,6 +1095,7 @@ def test_clause45_channel1_uses_user_addr1():
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CLAUS45, 1 << 4)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 256 cycles
+    _skip_startup(sim)
 
     _wr32(sim, OFF_USER_ADDR1, 0x003C)
     assert _rd32(sim, OFF_USER_ADDR1) == 0x003C
@@ -1089,6 +1121,7 @@ def test_normal_mode_linkint_enable_gating():
     # Monitor PHY 2 on channel 0 with LINKINT_ENABLE = 0
     _wr32(sim, OFF_USER_PHY_SEL0, 2)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     _advance_cycles(sim, 130)
 
     assert _rd32(sim, OFF_LINK) == (1 << 2)
@@ -1111,6 +1144,7 @@ def test_ui_step_back_mid_transaction_restores_active_op_and_time(monkeypatch):
         sim.attach_phy(1, MdioPhy(phy_id=0xCAFEBABE))
         _wr32(sim, OFF_POLL_EN, 0)
         _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 2 cycles/MDC -> 128 cycles
+        _skip_startup(sim)
         # sbco writes at C=1, ends at C=3.
         # 60 NOPs -> C=63; lbco r1 reads at C=63 (elapsed=62 < 128 -> GO=1).
         # 66 NOPs -> C=132; lbco r2 reads at C=132 (elapsed=131 >= 128 -> GO=0, ACK=1).
@@ -1163,6 +1197,7 @@ def test_ui_step_back_restores_phy_latch_and_scheduled_events(monkeypatch):
 
         _wr32(sim, OFF_POLL_EN, 0)
         _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)  # 128 cycles
+        _skip_startup(sim)
         assert sim.load("pru0", (
             "ldi32 r0, 0x80210000\n"        # GO=1, PHY=1, REG=1 (BMSR)
             "sbco  &r0, c21, 0x80, 4\n"
@@ -1200,6 +1235,7 @@ def test_interrupt_callback_fires_while_firmware_does_not_touch_mdio():
     _wr32(sim, OFF_POLL, POLL_STATECHANGEMODE)
     _wr32(sim, OFF_LINK_INT_MASK_SET, 1)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 4 cycles per MDC, 64 MDC per poll
+    _skip_startup(sim)
 
     _run_asm(sim, "nop\n" * 400 + "halt\n")
 
@@ -1231,6 +1267,7 @@ def test_unanswering_phy_ignores_writes_clause22_and_clause45():
     phy_sup = sim.attach_phy(2, MdioPhy(preamble_suppression=True, clause45=False))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | CTRL_PREAMBLE | 1)  # 32 * 2 = 64 cycles
+    _skip_startup(sim)
 
     # Clause 22 write with PREAMBLE=1 to a PHY without preamble suppression -> no register change
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 4, 0x0141, write=True))
@@ -1391,6 +1428,7 @@ def _start_read_at_clkdiv3(cfg):
     sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)  # 4 core cycles per MDC
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
     return sim
 
@@ -1414,6 +1452,7 @@ def test_user_write_frame_length_is_unchanged_on_am243x():
     sim.attach_phy(2, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 4, 0x0141, write=True))
     _advance_cycles(sim, 252)  # 63 MDC
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
@@ -1475,7 +1514,7 @@ def test_go_written_while_disabled_stays_pending_on_am243x():
     _advance_cycles(sim, 2000)
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO  # nothing runs while disabled
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
-    _advance_cycles(sim, 264)
+    _advance_cycles(sim, 400)  # 33 MDC start-up (132 cycles) + 65 MDC read (260)
     ua = _rd32(sim, OFF_USER_ACCESS0)
     assert (ua & UA_GO) == 0 and ua & UA_ACK
     assert ua & 0xFFFF == 0xABCD
@@ -1496,6 +1535,7 @@ def test_user_write_to_present_phy_sets_ack_on_am243x():
     phy = sim.attach_phy(1, MdioPhy())
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 1)
+    _skip_startup(sim)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(1, 4, 0x0141, write=True))
     _advance_cycles(sim, 130)
     ua = _rd32(sim, OFF_USER_ACCESS0)
@@ -1561,3 +1601,158 @@ def test_manual_read_sampled_after_rising_edge(cfg, expected):
     hdr = (0b01 << 12) | (0b10 << 10) | (1 << 5) | 2
     regs = _run_asm(sim, _BITBANG_SAMPLE_AFTER_EDGE_ASM.replace("{HDR:04x}", f"{hdr:04x}"), max_steps=200_000)
     assert regs[20] & 0xFFFF == expected
+
+
+# ---------------------------------------------------------------------------
+# AM64x / AM243x: start-up after ENABLE, IDLE window (second LP-AM243, 1 Jan 2027)
+# ---------------------------------------------------------------------------
+# Measured words of that run (ICSSG1 at 200 MHz, DP83869 on PHY 3):
+#   z4: IDLE read right after the ENABLE write = 1, one NOP later = 0, in all
+#       six settings (CLKDIV 255, 15, 1, 0; POLL_EN 0x80000000 / 0xFFFFFFFF;
+#       PREAMBLE 0 / 1), 4 runs each: mask word 0x0001 every time.
+#   z3: first read written right after ENABLE, done 97.81 MDC after ENABLE at
+#       CLKDIV 255 (POLL_EN 0; 125240 IEP ticks), second read 64.9 MDC; with
+#       POLL_EN 0xFFFFFFFF 162.7 MDC and 129.9; also 98.6 MDC at CLKDIV 63 and
+#       99.6 MDC at CLKDIV 15 (poll loop overhead included).
+#   z3 F: a GO written 2000 cycles after ENABLE (7.8 MDC) is done at the same
+#       time after ENABLE (97.8 MDC).
+_MEASURED_FIRST_READ_AFTER_ENABLE_MDC = 97.8
+_MEASURED_SECOND_READ_MDC = 64.9
+
+
+def _idle_mask_asm(ctrl_dis: int, ctrl_en: int, k: int) -> str:
+    return (
+        f"    ldi32 r6, 0x{ctrl_dis:08x}\n"
+        f"    ldi32 r7, 0x{ctrl_en:08x}\n"
+        "    sbco  &r6, c21, 0x04, 4\n"
+        "    lbco  &r2, c21, 0x04, 4\n"       # a disabled controller reads IDLE = 1
+        "    sbco  &r7, c21, 0x04, 4\n"
+        + "    nop\n" * k
+        + "    lbco  &r10, c21, 0x04, 4\n"
+        "    sbco  &r6, c21, 0x04, 4\n"
+        "    halt\n"
+    )
+
+
+@pytest.mark.parametrize("clkdiv", [255, 15, 1, 0])
+@pytest.mark.parametrize("poll_en", [0x80000000, 0xFFFFFFFF])
+def test_idle_after_enable_is_one_for_read_0_and_zero_for_read_1_on_am243x(clkdiv, poll_en):
+    # Kit case z4: mask 0x0001 = IDLE 1 for k = 0 NOPs after the ENABLE write,
+    # 0 for k = 1 and every later k. The model used 4 cycles, which gave 0x0003.
+    dis = clkdiv if clkdiv else 15
+    for k, expected in ((0, 1), (1, 0), (2, 0), (5, 0)):
+        sim = Simulator(CFG_AM243X)
+        sim.attach_phy(3, MdioPhy())
+        _wr32(sim, OFF_POLL_EN, poll_en)
+        regs = _run_asm(sim, _idle_mask_asm(dis, 0x40000000 | clkdiv, k))
+        assert (regs[10] >> 31) == expected, f"k={k}"
+
+
+def test_idle_after_enable_on_am261x_has_no_window():
+    sim = Simulator(CFG_AM261X)
+    regs = _run_asm(sim, _idle_mask_asm(15, 0x40000001, 0))
+    assert (regs[10] >> 31) == 0
+
+
+def _enable_clkdiv15(sim: Simulator, poll_en: int = 0) -> None:
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim, OFF_POLL_EN, poll_en)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 15)  # 16 core cycles per MDC
+
+
+def _mdc_until_go_clear(sim: Simulator, t_enable: int, limit_mdc: int = 400) -> float:
+    """MDC (CLKDIV 15) from `t_enable` (time units of the ENABLE write) until GO of channel 0 reads 0."""
+    while _rd32(sim, OFF_USER_ACCESS0) & UA_GO:
+        assert (sim.iep.global_time_units - t_enable) / 16 < limit_mdc, "GO never cleared"
+        _advance_cycles(sim, 2)
+    return (sim.iep.global_time_units - t_enable) / 16
+
+
+def test_first_read_after_enable_starts_33_mdc_late_on_am243x():
+    # Kit case z3 (B, POLL_EN 0): the read written right after ENABLE is done
+    # 97.8 MDC after ENABLE, the next one 64.9 MDC after its GO.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    t_enable = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    first = _mdc_until_go_clear(sim, t_enable)
+    assert first == pytest.approx(_MEASURED_FIRST_READ_AFTER_ENABLE_MDC, abs=2.0)
+    assert _rd32(sim, OFF_USER_ACCESS0) & 0xFFFF == 0xABCD
+    t_go = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    second = _mdc_until_go_clear(sim, t_go)
+    assert second == pytest.approx(_MEASURED_SECOND_READ_MDC, abs=2.0)
+
+
+def test_read_written_during_start_up_is_done_at_the_same_time_on_am243x():
+    # Kit case z3 (F): GO 7.8 MDC after ENABLE does not move the end.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    t_enable = sim.iep.global_time_units
+    _advance_cycles(sim, 124)  # 7.8 MDC
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    done = _mdc_until_go_clear(sim, t_enable)
+    assert done == pytest.approx(_MEASURED_FIRST_READ_AFTER_ENABLE_MDC, abs=2.0)
+
+
+def test_read_written_after_the_start_up_takes_65_mdc_on_am243x():
+    # Kit case z11, 40000-cycle spacing: the first read of the block was normal.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    _advance_cycles(sim, 700)  # 43 MDC, past the start-up
+    t_go = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    assert _mdc_until_go_clear(sim, t_go) == pytest.approx(_MEASURED_SECOND_READ_MDC, abs=2.0)
+
+
+def test_request_pending_in_start_up_survives_enable_clear_and_reruns_on_am243x():
+    # Kit case z5, cold ENABLE, ENABLE cleared before the frame started: GO stays
+    # set and the read completes 98 MDC after the next ENABLE. A frame that had
+    # started (ENABLE cleared 33 MDC or more after the ENABLE) completes.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    _advance_cycles(sim, 60)
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    _advance_cycles(sim, 60)  # ~7 MDC after ENABLE: still in the start-up
+    _wr32(sim, OFF_CONTROL, 15)
+    _advance_cycles(sim, 3000)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    t_enable = sim.iep.global_time_units
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 15)
+    done = _mdc_until_go_clear(sim, t_enable)
+    assert done == pytest.approx(_MEASURED_FIRST_READ_AFTER_ENABLE_MDC, abs=2.0)
+
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    _advance_cycles(sim, 560)  # 35 MDC: the start-up is over
+    t_go = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    _advance_cycles(sim, 40)
+    _wr32(sim, OFF_CONTROL, 15)  # a started frame finishes
+    assert _mdc_until_go_clear(sim, t_go) == pytest.approx(_MEASURED_SECOND_READ_MDC, abs=2.0)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_ACK
+
+
+def test_start_up_survives_snapshot_and_restore_on_am243x():
+    # Step-back restores the mdio state from a snapshot taken during the start-up.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    t_enable = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    _advance_cycles(sim, 100)
+    snap = sim.mdio.snapshot()
+    assert snap["startup_until"] > sim.iep.global_time_units
+    sim.mdio.reset()
+    sim.mdio.restore(snap)
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    assert _mdc_until_go_clear(sim, t_enable) == pytest.approx(_MEASURED_FIRST_READ_AFTER_ENABLE_MDC, abs=2.5)
+
+
+def test_no_start_up_after_enable_on_am261x():
+    sim = Simulator(CFG_AM261X)
+    sim.attach_phy(2, MdioPhy(phy_id=0xABCD1234))
+    _wr32(sim, OFF_POLL_EN, 0)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 15)
+    t_enable = sim.iep.global_time_units
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    assert _mdc_until_go_clear(sim, t_enable) == pytest.approx(64.0, abs=2.0)
