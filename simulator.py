@@ -224,7 +224,12 @@ def _device_flag(dev, key, default):
     raw = dev.get(key)
     if raw is None:
         return bool(default)
-    return str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower() in ("1", "true", "yes", "on")
+    text = str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"[device] {key} must be true or false, got {text!r}")
 
 
 def _device_number(dev, key, default):

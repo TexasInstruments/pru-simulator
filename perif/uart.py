@@ -218,7 +218,9 @@ class IcssUart0:
         self._tx_done_ns: Fraction | None = None
         self._tx_loopback = False
         self._tx_rx_early_ns: Fraction | None = None
-        self._tx_rx_delivered = False
+        self._tx_rx_delivered = False   # the receive side of this frame has been decided
+        self._tx_rx_end_ns: Fraction | None = None      # end of the frame as the receiver sees it
+        self._tx_masked = False         # a loopback break covered part of this frame
 
         self._rx_fifo: list[_RxEntry] = []
         self._rx_wire_queue: list[_RxWireFrame] = []
@@ -233,7 +235,7 @@ class IcssUart0:
         self._msr_prev_inputs = 0
         self._msr_deltas = 0
         self._rts_seen = 0                              # RTS as the CTS path sees it
-        self._rts_pending: tuple[int, Fraction] | None = None
+        self._rts_edges: list[tuple[int, Fraction]] = []    # RTS edges on their way to CTS
         self._brk_at_ns: Fraction | None = None         # loopback break due (LCR.BC set)
 
         self.tx_history: list[dict] = []
@@ -280,7 +282,7 @@ class IcssUart0:
             or self._rto_deadline_ns is not None
             or self._tx_rx_early_ns is not None
             or self._thre_int_at_ns is not None
-            or self._rts_pending is not None
+            or bool(self._rts_edges)
             or self._brk_at_ns is not None
         )
 
@@ -339,10 +341,10 @@ class IcssUart0:
                 next_kind = "thre"
                 next_t = self._thre_int_at_ns
 
-            if (self._rts_pending is not None and self._rts_pending[1] <= now
-                    and (next_t is None or self._rts_pending[1] < next_t)):
+            if (self._rts_edges and self._rts_edges[0][1] <= now
+                    and (next_t is None or self._rts_edges[0][1] < next_t)):
                 next_kind = "cts"
-                next_t = self._rts_pending[1]
+                next_t = self._rts_edges[0][1]
 
             if (self._brk_at_ns is not None and self._brk_at_ns <= now
                     and (next_t is None or self._brk_at_ns < next_t)):
@@ -378,9 +380,11 @@ class IcssUart0:
                 self._thre_int_pending = True
             elif next_kind == "txrx":
                 self._tx_rx_early_ns = None
-                if self.urrst and self.divisor > 0 and self._tx_byte is not None:
+                # Decided here, also when nothing is received: no second try at the last stop bit.
+                self._tx_rx_delivered = True
+                if (self.urrst and self.divisor > 0 and self._tx_byte is not None
+                        and not self._tx_masked):
                     self._deliver_rx_entry(_RxEntry(self._tx_byte & self.data_mask), next_t)
-                    self._tx_rx_delivered = True
             elif next_kind == "rx":
                 frame = self._rx_wire_queue.pop(0)
                 if self.urrst and self.divisor > 0 and not self.loopback_en:
@@ -402,10 +406,11 @@ class IcssUart0:
         self._tx_loopback = self.loopback_en
         self._tx_rx_delivered = False
         self._tx_rx_early_ns = None
+        self._tx_rx_end_ns = now + self._rx_frame_duration_ns()
+        self._tx_masked = self._tx_loopback and bool(self.lcr & _LCR_BC)
         if self._tx_loopback and self.rx_at_first_stop_bit:
-            early = now + self._rx_frame_duration_ns()
-            if early < self._tx_done_ns:
-                self._tx_rx_early_ns = early
+            if self._tx_rx_end_ns < self._tx_done_ns:
+                self._tx_rx_early_ns = self._tx_rx_end_ns
         if not self._tx_fifo:
             if self._thre_delay_ns:
                 self._thre_int_pending = False
@@ -417,8 +422,10 @@ class IcssUart0:
         tx_byte = self._tx_byte
         tx_start = self._tx_start_ns
         loopback = self._tx_loopback
-        delivered = self._tx_rx_delivered
+        delivered = self._tx_rx_delivered or self._tx_masked
         self._tx_rx_delivered = False
+        self._tx_rx_end_ns = None
+        self._tx_masked = False
         self._tx_rx_early_ns = None
         self._tx_active = False
         self._tx_byte = None
@@ -576,9 +583,11 @@ class IcssUart0:
         return lsr
 
     def _rts_for_cts(self, now: Fraction) -> int:
-        """RTS level at the CTS input: the MCR bit, trailing by the CTS lag."""
-        if self._rts_pending is not None and self._rts_pending[1] <= now:
-            self._rts_seen, self._rts_pending = self._rts_pending[0], None
+        """RTS level at the CTS input: the MCR bit, trailing by the CTS lag.
+
+        One edge per call: sync() steps through the edges in time order."""
+        if self._rts_edges and self._rts_edges[0][1] <= now:
+            self._rts_seen = self._rts_edges.pop(0)[0]
         return self._rts_seen
 
     def _update_msr_inputs(self, at: Fraction | None = None) -> None:
@@ -587,13 +596,9 @@ class IcssUart0:
             # Table 14-10874: MSR[7]=OUT2(bit3), [6]=OUT1(bit2), [5]=DTR(bit0), [4]=RTS(bit1)
             rts = 1 if self.mcr & _MCR_RTS else 0
             if self._cts_lag_ns:
-                target = self._rts_pending[0] if self._rts_pending is not None else self._rts_seen
+                target = self._rts_edges[-1][0] if self._rts_edges else self._rts_seen
                 if rts != target:
-                    self._rts_for_cts(now)
-                    if rts == self._rts_seen:
-                        self._rts_pending = None
-                    else:
-                        self._rts_pending = (rts, now + self._cts_lag_ns)
+                    self._rts_edges.append((rts, now + self._cts_lag_ns))
                 rts = self._rts_for_cts(now)
             cur = (
                 ((1 if self.mcr & _MCR_OUT2 else 0) << 3)
@@ -603,7 +608,8 @@ class IcssUart0:
             )
         else:
             cur = 0
-            self._rts_seen, self._rts_pending = 0, None
+            self._rts_seen = 0
+            self._rts_edges.clear()
         changed = cur ^ self._msr_prev_inputs
         # DCTS (0), DDSR (1), DCD (3) track any edge; TERI (2) sets on RI input
         # low->high, which is a 1->0 edge of MSR.RI (complement of input, Table 14-10874).
@@ -721,8 +727,9 @@ class IcssUart0:
             else:
                 old_etbei = bool(self.ier & _IER_ETBEI)
                 self.ier = byte0 & _IER_MASK
-                if not old_etbei and (self.ier & _IER_ETBEI) and not self._tx_fifo:
-                    self._thre_int_at_ns = None
+                if (not old_etbei and (self.ier & _IER_ETBEI) and not self._tx_fifo
+                        and self._thre_int_at_ns is None):
+                    # With a THR write still on its way the interrupt comes at its own time.
                     self._thre_int_pending = True
 
         elif offset == REG_IIR_FCR:
@@ -750,6 +757,9 @@ class IcssUart0:
         elif offset == REG_LCR:
             old_lcr = self.lcr
             self.lcr = byte0
+            if (byte0 & _LCR_BC and self._tx_loopback and self._tx_rx_end_ns is not None
+                    and now < self._tx_rx_end_ns):
+                self._tx_masked = True
             if not byte0 & _LCR_BC:
                 self._brk_at_ns = None
             elif (not old_lcr & _LCR_BC and self.loopback_en and self.urrst
@@ -760,6 +770,8 @@ class IcssUart0:
 
         elif offset == REG_MCR:
             self.mcr = byte0 & _MCR_MASK
+            if not self.loopback_en:
+                self._brk_at_ns = None
             self._update_msr_inputs()
 
         elif offset == REG_SCR:
@@ -785,6 +797,8 @@ class IcssUart0:
                 self._tx_done_ns = None
                 self._tx_loopback = False
                 self._tx_rx_early_ns = None
+                self._tx_rx_end_ns = None
+                self._tx_masked = False
                 self._thre_int_at_ns = None
                 self._thre_int_pending = True
             elif not old_utrst and self.utrst:
@@ -792,6 +806,7 @@ class IcssUart0:
             if not self.urrst:
                 self._rx_fifo.clear()
                 self._rx_wire_queue.clear()
+                self._brk_at_ns = None      # the receiver starts over; a held break has no new edge
                 self._rto_pending = False
                 self._rto_deadline_ns = None
                 self._lsr_oe = False
@@ -864,6 +879,8 @@ class IcssUart0:
             "tx_loopback": self._tx_loopback,
             "tx_rx_early_ns": self._tx_rx_early_ns,
             "tx_rx_delivered": self._tx_rx_delivered,
+            "tx_rx_end_ns": self._tx_rx_end_ns,
+            "tx_masked": self._tx_masked,
             "rx_fifo": list(self._rx_fifo),
             "rx_wire_queue": list(self._rx_wire_queue),
             "rx_wire_free_ns": self._rx_wire_free_ns,
@@ -875,7 +892,7 @@ class IcssUart0:
             "msr_prev_inputs": self._msr_prev_inputs,
             "msr_deltas": self._msr_deltas,
             "rts_seen": self._rts_seen,
-            "rts_pending": self._rts_pending,
+            "rts_edges": list(self._rts_edges),
             "brk_at_ns": self._brk_at_ns,
             "tx_history": [dict(e) for e in self.tx_history],
             "last_irq_state": self._last_irq_state,
@@ -902,6 +919,8 @@ class IcssUart0:
         self._tx_loopback = snap["tx_loopback"]
         self._tx_rx_early_ns = snap.get("tx_rx_early_ns")
         self._tx_rx_delivered = snap.get("tx_rx_delivered", False)
+        self._tx_rx_end_ns = snap.get("tx_rx_end_ns")
+        self._tx_masked = snap.get("tx_masked", False)
         self._rx_fifo = list(snap["rx_fifo"])
         self._rx_wire_queue = list(snap["rx_wire_queue"])
         self._rx_wire_free_ns = snap["rx_wire_free_ns"]
@@ -913,7 +932,7 @@ class IcssUart0:
         self._msr_prev_inputs = snap["msr_prev_inputs"]
         self._msr_deltas = snap["msr_deltas"]
         self._rts_seen = snap.get("rts_seen", 0)
-        self._rts_pending = snap.get("rts_pending")
+        self._rts_edges = list(snap.get("rts_edges", []))
         self._brk_at_ns = snap.get("brk_at_ns")
         self.tx_history = [dict(e) for e in snap["tx_history"]]
         self._last_irq_state = snap["last_irq_state"]

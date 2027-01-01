@@ -1460,3 +1460,104 @@ def test_am243x_preset_loopback_dr_at_first_stop_bit():
     assert abs(dr_8n2 - dr_8n1) <= 12            # board: -4 to +9 in seven runs
     assert 240 <= dr_8n1 - dr_5n1 <= 300         # board: 239 to 258 (three bits at divisor 4, UART 192 MHz)
     assert 826 <= dr_8n1 <= 840                  # ten bit times at 192 MHz; the board's 841 to 857 adds the firmware's store and first read
+
+
+# Model rules around the measured loopback behaviour. Not measured on a board.
+
+def _loopback_uart(**rules):
+    now = [Fraction(0)]
+    uart = IcssUart0(uart_clock_mhz=192, time_provider=lambda: now[0], **rules)
+    _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
+    uart.write32(MCR, 0x10)
+    return uart, now
+
+
+@pytest.mark.parametrize("first_stop", [False, True])
+@pytest.mark.parametrize("break_first", [False, True])
+def test_loopback_byte_under_a_break_is_not_received_as_data(first_stop, break_first):
+    uart, now = _loopback_uart(rx_at_first_stop_bit=first_stop)
+    lcr = LCR_WLS_8 | LCR_STB
+    uart.write32(LCR, lcr)
+    if break_first:
+        uart.write32(LCR, lcr | LCR_BC)
+        uart.write32(THR, 0x55)
+    else:
+        uart.write32(THR, 0x55)
+        now[0] += 500                           # inside the frame (one bit is 167 ns)
+        uart.write32(LCR, lcr | LCR_BC)
+    now[0] += 20000
+    assert uart.read32(LSR) == 0xF9
+    assert uart.read32(RBR) == 0x00
+    assert uart.read32(LSR) == 0x60             # the break is the only entry
+
+
+def test_break_after_the_received_frame_keeps_the_byte():
+    uart, now = _loopback_uart()
+    uart.write32(LCR, LCR_WLS_8 | LCR_STB)
+    uart.write32(THR, 0x55)
+    now[0] += 1750                              # second stop bit: ten bits are 1667 ns
+    uart.write32(LCR, LCR_WLS_8 | LCR_STB | LCR_BC)
+    now[0] += 20000
+    assert uart.read32(RBR) == 0x55
+    assert uart.read32(LSR) == 0xF9
+
+
+def test_byte_after_the_break_is_received_again():
+    uart, now = _loopback_uart()
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    uart.write32(THR, 0x55)
+    now[0] += 20000
+    uart.write32(LCR, LCR_WLS_8)
+    assert uart.read32(RBR) == 0x00
+    uart.write32(THR, 0x66)
+    now[0] += 20000
+    assert uart.read32(RBR) == 0x66
+
+
+def test_receiver_reset_cancels_a_break_that_is_not_reported_yet():
+    uart, now = _loopback_uart()
+    running = uart.read32(PWREMU_MGMT)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    now[0] += 1000
+    uart.write32(PWREMU_MGMT, running & ~(1 << 13))      # URRST = 0
+    uart.write32(PWREMU_MGMT, running)
+    now[0] += 20000
+    assert uart.read32(LSR) == 0x60
+
+
+def test_receiver_released_between_the_stop_bits_does_not_get_the_byte():
+    uart, now = _loopback_uart(rx_at_first_stop_bit=True)
+    uart.write32(LCR, LCR_WLS_8 | LCR_STB)
+    running = uart.read32(PWREMU_MGMT)
+    uart.write32(PWREMU_MGMT, running & ~(1 << 13))
+    uart.write32(THR, 0x55)
+    now[0] += 1750                              # first stop bit over, second still running
+    uart.write32(PWREMU_MGMT, running)
+    now[0] += 20000
+    assert uart.read32(LSR) == 0x60
+
+
+def test_enabling_etbei_does_not_bring_the_thre_interrupt_forward():
+    uart, now = _loopback_uart(thre_delay_clocks=4)      # 20.8 ns
+    uart.write32(THR, 0x55)
+    now[0] += 5
+    uart.write32(IER, 0x02)
+    assert uart.read32(IIR) == 0xC1
+    now[0] += 20
+    assert uart.read32(IIR) == 0xC2
+
+
+def test_rts_pulse_shorter_than_the_lag_reaches_cts():
+    uart, now = _loopback_uart(cts_lag_clocks=4)         # 20.8 ns
+    uart.read32(MSR)
+    uart.write32(MCR, 0x12)
+    now[0] += 10
+    uart.write32(MCR, 0x10)
+    snap = copy.deepcopy(uart.snapshot())
+    t0 = now[0]
+    for _ in range(2):                          # the second time from the snapshot
+        now[0] = t0 + 12                        # first edge has arrived, second has not
+        assert uart.read32(MSR) == 0x11
+        now[0] = t0 + 30
+        assert uart.read32(MSR) == 0x01
+        uart.restore(snap)

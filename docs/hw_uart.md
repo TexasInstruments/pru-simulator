@@ -115,7 +115,8 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
     moves to the shifter, not at the write itself.
   * `uart_cts_lag_clocks` (number, default `4` on am261x, `0` elsewhere): in
     loopback, `MSR.CTS` trails the other modem status lines by this many UART
-    functional clocks.
+    functional clocks. Both edges are delayed, so a pulse shorter than the lag still
+    reaches `CTS` (model choice, not measured).
   All three were first measured on one LP-AM261 (AM261x ICSSM). For the 4-clock
   values that measurement brackets the delay: 3 to 5 clocks all fit, and 4 is the
   midpoint, not a measured value.
@@ -200,6 +201,9 @@ divisor, line format, and `PWREMU_MGMT.URRST = 1`:
   `0x60` every time. **Not measured:** odd or stick parity (the model leaves
   `PE` clear; a real receiver may set it), a break without loopback (nothing
   appears on the model's external TX history), a break shorter than a character,
+  data sent in loopback while the break is held (the model drops a byte whose received
+  frame overlaps the break, because the line is low), a receiver reset during a break
+  (the model cancels the report and starts no new one until `BC` is set again),
   and whether the `LSR` read alone, without the `RBR` read, clears `BI` and `FE`
   (the measured order was `LSR`, `RBR`, `LSR`; the model clears them with the
   `RBR` read as before). The timing of the report (one character time after the
