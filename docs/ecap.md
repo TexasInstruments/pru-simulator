@@ -104,6 +104,16 @@ board. The L and P grades are not measured. Set `[device] ecap_clock_mhz` for
 another clock configuration. This does not change `pru_clock_mhz` or
 `iep_clock_mhz`.
 
+**AM243x (ICSSG), one LP-AM243 board:** the counter also advanced at 1.0000 of the PRU
+CYCLE counter (2800 counts in 2800 cycles, in one pass of the first run),
+so here too it follows the core clock. On that board the core clock was read as 250.02 MHz
+against wall time in a separate run of the same host image, and the CYCLE counter ran
+1.25 times faster than the IEP counter in all six passes of another run (IEP at its 200 MHz
+default). The eCAP clock of 250 MHz in `config/memory_am243x.cfg` follows from these two
+readings together; the eCAP clock itself was not read against wall time, and the two readings
+come from different runs. The 225 MHz of the AM261x is an AM261x figure and does not apply to the
+AM243x: the ratio of 1.0000 is the same on both chips, the clock it is a ratio to is not.
+
 Like IEP, eCAP advances to the furthest shared core time. Exact rational
 arithmetic retains clock phase and prevents fractional-frequency drift. While
 the counter is stopped or running in capture mode without a GPI tie or
@@ -133,12 +143,15 @@ By default a software sync (`SWSYNC` with `SYNCI_EN` set) loads `TSCNT` from
 instead loads the counter only while it runs (`ECCTL.TSCNTSTP` = run, evaluated on
 the control value after the same write). `[device] ecap_swsync_needs_running`
 (boolean) overrides the default on any target: `true` turns the rule on,
-`false` turns it off.
+`false` turns it off. `config/memory_am243x.cfg` switches it on for the AM243x preset.
 
-The rule was measured on one device family (AM261x ICSSM) only; no other device
-has been measured. That the `RUN` bit counts when it is set in the same write as
-`SWSYNC` is inferred: the measurement only covers `RUN` set one write earlier or
-not set at all.
+The rule was measured on two devices: one LP-AM261 (AM261x ICSSM, three passes) and one
+LP-AM243 (AM243x ICSSG: the first run, and all six passes of a second run, with the same
+words every time: `TSCNT` 0x1000, 0x56, 0x56, 0x1000, 0x1006 for the five sequences of
+the AM261x measurement, so a stopped counter never loads). Other boards of either family are
+not measured. That the `RUN` bit counts when it is set in the same write as `SWSYNC` is
+inferred on the AM261x, whose measurement covers only `RUN` set one write earlier or not set
+at all; the AM243x second run also used one write with `RUN` (sequence 3) and it loaded.
 
 ## Forced events (ECFRC) on the am261x
 
@@ -160,6 +173,16 @@ set nothing either; the flag byte before each force was clear, and real events
 on the same board set their flags. Why the force has no effect (for example a
 missing or gated path to the flag logic, or a different `ECFRC` bit layout than
 the one in the SDK header used for the test) is not known.
+
+**AM243x:** the preset does not switch this rule on. One LP-AM243 showed the same
+effect in a single run and a single pass: in an interrupt-bookkeeping case, CEVT1
+was forced with `ECFRC` while only PRDEQ was enabled, and the flag byte read `0x80`
+afterwards (no CEVT1 flag, no INT), where the TRM would add CEVT1. That is not a
+clean force test: bit 7 (`CMPEQ`) was set in every word of that case, on both chips, for
+a reason that is not known. A clean force test (each event forced alone, counter
+stopped and running) was not run on the AM243x. Use `ecap_force_sets_no_flag = true` in
+`[device]` to reproduce what that run read; the AM243x default stays the TRM behaviour
+until that test has run.
 
 ## Assumptions and limits
 

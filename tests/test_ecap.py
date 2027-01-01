@@ -894,3 +894,27 @@ def test_am261x_target_gives_the_measured_force_words(tmp_path):
     sim = clocked_sim(tmp_path, target="am261x")
     assert force_groups(sim.ecap) == [0] * 16
     assert force_widths(sim.ecap) == [0] * 4
+
+
+# AM243x (ICSSG) preset, measured on one LP-AM243. A first run and six passes of a
+# second run, the same words in every pass:
+#   Software sync: TSCNT 0x1000, 0x56, 0x56, 0x1000, 0x1006 for the five SWSYNC sequences above
+#   (the same words as the AM261x), so a stopped counter never loads.
+#   Clock ratio: PRU CYCLE 2800 cycles against IEP 11200 at DEFAULT_INC 5 (2240 IEP clocks): 1.25
+#   PRU cycles per IEP clock. First run: eCAP counts 1.0000 of CYCLE (2800 in 2800).
+# The PRU clock read 250.02 MHz against wall time in a separate run.
+PRESET_AM243X = str(Path(__file__).resolve().parent.parent / "config" / "memory_am243x.cfg")
+
+
+def test_am243x_preset_runs_pru_and_ecap_at_the_measured_clocks():
+    sim = Simulator(PRESET_AM243X)
+    assert sim._pru_clock_mhz == 250
+    assert sim.ecap.clock_hz == 250_000_000          # eCAP counts at the PRU core clock: ratio 1.0000
+    assert sim.iep.external_clock_hz == 200_000_000  # IEP default: 250 / 200 = 1.25 PRU cycles per IEP clock
+    assert Fraction(sim._pru_clock_mhz) / (Fraction(sim.iep.external_clock_hz) / 1_000_000) == Fraction(5, 4)
+
+
+def test_am243x_preset_swsync_loads_only_while_counter_runs():
+    sim = Simulator(PRESET_AM243X)
+    assert sim.ecap.swsync_needs_running is True
+    assert swsync_sequences(sim.ecap) == AM261X_SWSYNC_WORDS
