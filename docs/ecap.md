@@ -82,8 +82,10 @@ CEVT flags are exclusive to capture mode. CNTOVF works in both modes
 
 ## Clock and simulation resolution
 
-The counter uses the system/VBUS clock, not the selectable IEP clock or the
-PRU instruction count (section 12.4.2.4.1.1.4, Figure 12-309).
+According to the TRM the counter uses the system/VBUS clock, not the selectable
+IEP clock or the PRU instruction count (section 12.4.2.4.1.1.4, Figure 12-309).
+On an AM261x of speed grade O it was measured at the ICSSM core clock instead,
+see below.
 SPRUIM2J Table 6-55 identifies ICSSG's interface clock as
 SYSCLK0_RSTISO/2; section 6.4.4.2.1 gives ICLK as 250 MHz. The ICSSG profile
 therefore defaults eCAP to 250 MHz. SPRUJB6B section 7.3.9.2.2.4 also says
@@ -93,9 +95,13 @@ and 250 MHz (MODE2, 500 MHz R5 devices). In the AM261x datasheet Operating
 Performance Points (Section 6.6), speed grades L (400 MHz R5) and P (200 MHz
 R5) run ICSS at 200 MHz, while speed grade O (500 MHz R5) lists 225 MHz for
 ICSS. The ICSSM 200 MHz default stands for the L and P speed grades (MODE1);
-the eCAP rate at the O speed grade has not been measured yet, so
-`config/memory_am261x.cfg` keeps this default too. Set `[device] ecap_clock_mhz`
-for another system-clock configuration. This does not change `pru_clock_mhz` or
+`config/memory_am261x.cfg` sets `ecap_clock_mhz = 225` for the O speed grade
+with the SDK ICSSM clock setup. Measured on one LP-AM261: the counter advances
+at 1.0000 of the PRU cycle counter (2800 eCAP counts in 2800 cycles), so it
+follows the ICSSM core clock rather than the 250 MHz SYS_CLK. That core clock
+was read as 225.000 MHz against the 25 MHz crystal in a separate run on the same
+board. The L and P grades are not measured. Set `[device] ecap_clock_mhz` for
+another clock configuration. This does not change `pru_clock_mhz` or
 `iep_clock_mhz`.
 
 Like IEP, eCAP advances to the furthest shared core time. Exact rational

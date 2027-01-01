@@ -1,5 +1,6 @@
 """ICSS eCAP register checks: SPRUIM2J 14.3.6.1.6, Tables 14-10436..10469."""
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
@@ -663,3 +664,36 @@ def test_new_period_after_zero_period_jump_starts_one_clock_later():
     assert e.count == 0
     advance(e, 1)
     assert e.count == 1
+
+
+# eCAP rate on AM261x (ICSSM) silicon, speed grade O, SDK clock setup, one board. eCAP and the
+# PRU CYCLE counter over a short and a long spin gave
+# [dT_S, dC_S, dT_L, dC_L, dT_L - dT_S, dC_L - dC_S] = [206, 214, 3006, 3014, 2800, 2800],
+# so eCAP counts at 1.0000 of the PRU cycle counter. That core clock is 225 MHz.
+AM261X_ECAP_RATE = (2800, 2800)
+_CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+
+
+def ecap_rate_over_two_spins(sim, spins=(200, 3000)):
+    assert sim.load("pru0", "nop\njmp 0") == []
+    wr(sim.ecap, 0x28, (1 << 20) | 0x100)
+    core = sim.cores["pru0"]
+    d_count, d_cycles = [], []
+    for n in spins:
+        t0, c0 = sim.ecap.count, core.counters.cycles
+        sim.step("pru0", n)
+        d_count.append(sim.ecap.count - t0)
+        d_cycles.append(core.counters.cycles - c0)
+    return d_count[1] - d_count[0], d_cycles[1] - d_cycles[0]
+
+
+def test_am261x_preset_ecap_counts_at_the_measured_ratio_to_the_pru_cycle_counter():
+    sim = Simulator(str(_CONFIG_DIR / "memory_am261x.cfg"))
+    assert sim.ecap.clock_hz == 225_000_000
+    d_count, d_cycles = ecap_rate_over_two_spins(sim)
+    assert Fraction(d_count, d_cycles) == Fraction(*AM261X_ECAP_RATE)
+
+
+@pytest.mark.parametrize("name", ["memory_am261x_200mhz.cfg", "memory_am263x.cfg"])
+def test_other_icssm_presets_keep_the_200_mhz_profile_rate(name):
+    assert Simulator(str(_CONFIG_DIR / name)).ecap.clock_hz == 200_000_000
