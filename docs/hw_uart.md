@@ -97,8 +97,7 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
   between divisors 2 and 8 (six passes, mean 202.4; the first run gave 202.0),
   where 192 MHz gives 208.8 in the model, 3 % more. The per-pass value moves by
   about one polling loop of the firmware that read it (the ends of the line move
-  by 7 to 13 cycles from pass to pass), which is enough to put the registered class
-  on either side of its 3 % border: the class was not stable. The three-bit
+  by 7 to 13 cycles from pass to pass). The three-bit
   frame-length step at divisor 4 (8N1 minus 5N1) was 239 to 258 cycles, mean
   250.7, and the model gives 252: that fits 192 MHz. The two readings do not give
   one clock (the slope alone would give 197.6 MHz). The AM243x preset keeps
