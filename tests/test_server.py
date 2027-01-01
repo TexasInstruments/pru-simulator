@@ -781,3 +781,55 @@ def test_remove_breakpoint_rejects_invalid_addr_and_keeps_socket_open(fresh_sim)
         assert ws.receive_json()["breakpoints"] == [0]
         ws.send_json({"action": "remove_breakpoint", "core": "pru0", "addr": 0})
         assert ws.receive_json()["breakpoints"] == []
+
+
+def test_unload_clears_only_targeted_core_and_notifies_observers(fresh_sim):
+    assert fresh_sim.load("pru0", "p0:\n  ldi r0, 1\n  halt") == []
+    assert fresh_sim.load("pru1", "p1:\n  ldi r1, 2\n  halt") == []
+    fresh_sim.cores["pru0"].breakpoints.add(1)
+    fresh_sim.cores["pru1"].breakpoints.add(1)
+
+    with client.websocket_connect("/ws") as control, client.websocket_connect("/ws") as view:
+        control.send_json({"action": "unload", "core": "pru0"})
+        reply = control.receive_json()
+        assert reply["type"] == "state"
+        assert reply["core"] == "pru0"
+        assert reply["instructions"] == []
+        assert reply["labels"] == {}
+        assert reply["breakpoints"] == []
+        assert reply["pc"] == 0
+        assert reply["halted"] is False
+
+        # Observer receives updated states showing pru0 unloaded and pru1 intact.
+        seen = {}
+        while len(seen) < len(fresh_sim.cores):
+            msg = view.receive_json()
+            if msg.get("type") == "state":
+                seen[msg["core"]] = msg
+        assert seen["pru0"]["instructions"] == []
+        assert seen["pru0"]["breakpoints"] == []
+        assert len(seen["pru1"]["instructions"]) == 2
+        assert seen["pru1"]["labels"] == {"p1": 0}
+        assert seen["pru1"]["breakpoints"] == [1]
+
+    assert fresh_sim.cores["pru0"].instructions == []
+    assert len(fresh_sim.cores["pru1"].instructions) == 2
+    assert fresh_sim.cores["pru1"].breakpoints == {1}
+
+
+def test_unload_rejects_invalid_core_and_keeps_socket_open(fresh_sim):
+    assert fresh_sim.load("pru0", "ldi r0, 1\nhalt") == []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "unload", "core": "invalid_core"})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+        assert err["tag"] == "core"
+        state_msg = ws.receive_json()
+        assert state_msg["type"] == "state"
+        assert len(fresh_sim.cores["pru0"].instructions) == 2
+
+        ws.send_json({"action": "unload", "core": "pru0"})
+        reply = ws.receive_json()
+        assert reply["type"] == "state"
+        assert reply["instructions"] == []

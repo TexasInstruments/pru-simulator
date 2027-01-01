@@ -2318,6 +2318,25 @@ btnLoad.addEventListener("click", async () => {
   sendAction({action: "load", core, source, filename});
 });
 
+const btnUnload = document.getElementById("btn-unload");
+if (btnUnload) {
+  btnUnload.addEventListener("click", () => {
+    const core = editorCore;
+    if (!availableCores.includes(core)) return;
+    stopRun(); stopSim(); clearErrors();
+    if (sendAction({action: "unload", core})) {
+      if (core === currentCore) {
+        sourceList.innerHTML = ""; _lastSourceKey = '';
+        clientBreakpoints.clear();
+        renderBpBar();
+      }
+      mcLastSourceKey[core] = '';
+      if (mcBreakpoints[core]) mcBreakpoints[core].clear();
+      delete coreStates[core];
+    }
+  });
+}
+
 // ---- Signal graph controls -------------------------------------------------
 
 function graphSetRecording(on) {

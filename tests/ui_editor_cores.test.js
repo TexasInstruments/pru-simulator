@@ -19,7 +19,9 @@ function editor() {
     document:{getElementById:get,createElement:()=>new Element()},
     PruCores:{ORDER:['pru0','pru1','rtu0','rtu1']},asmSource:get('asm-source'),btnLoad:get('btn-load'),btnSaveAsm:get('btn-save-asm'),
     confirm:()=>true,sendAction:action=>sent.push(action),stopRun(){},stopSim(){},clearErrors(){},
-    mcFreshRegs:()=>[],sourceList:get('source-list'),coreStates:{},mcLastSourceKey:{},console,
+    mcFreshRegs:()=>[],sourceList:get('source-list'),coreStates:{},mcLastSourceKey:{},
+    clientBreakpoints:new Set(),mcBreakpoints:{pru0:new Set(),pru1:new Set(),rtu0:new Set(),rtu1:new Set()},
+    renderBpBar(){},console,
     fetch:async()=>({ok:true,text:async()=>''}),
   });
   const run=code=>vm.runInContext(code,context);
@@ -101,4 +103,31 @@ test('each core loads its own project in manifest order after another core close
   assert.equal(e.sent.at(-1).core,'pru1');
   assert.equal(e.sent.at(-1).filename,'second/b.asm');
   assert.equal(e.sent.at(-1).source,'ldi r0, 2\nldi r0, 2');
+});
+
+test('#62: Unload targets only the selected editor core and leaves other cores intact',()=>{
+  const e=editor();
+  e.context.coreStates.pru0={core:'pru0',instructions:[{addr:0,text:'halt'}]};
+  e.context.coreStates.pru1={core:'pru1',instructions:[{addr:0,text:'nop'}]};
+  e.context.mcLastSourceKey.pru0='0:halt|';
+  e.context.mcLastSourceKey.pru1='0:nop|';
+  e.context.clientBreakpoints.add(0);
+  e.context.mcBreakpoints.pru0.add(0);
+  e.context.mcBreakpoints.pru1.add(0);
+  e.run("openFileAsTab('p0.asm','halt'); selectEditorCore('pru1'); openFileAsTab('p1.asm','nop'); selectEditorCore('pru0');");
+
+  e.get('btn-unload').listeners.click();
+
+  assert.equal(e.sent.length,1);
+  assert.equal(e.sent[0].action,'unload');
+  assert.equal(e.sent[0].core,'pru0');
+  assert.equal(e.context.coreStates.pru0,undefined);
+  assert.ok(e.context.coreStates.pru1,'other core cached state must stay intact');
+  assert.equal(e.context.mcLastSourceKey.pru0,'');
+  assert.equal(e.context.mcLastSourceKey.pru1,'0:nop|');
+  assert.equal(e.context.clientBreakpoints.size,0);
+  assert.equal(e.context.mcBreakpoints.pru0.size,0);
+  assert.deepEqual([...e.context.mcBreakpoints.pru1],[0]);
+  e.run("selectEditorCore('pru1');");
+  assert.equal(e.get('asm-source').value,'nop');
 });

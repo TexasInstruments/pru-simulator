@@ -254,3 +254,55 @@ test('#66: offline ELF load preserves current source, breakpoints, and cached st
   assert.equal(d.context.sourceList.innerHTML, '');
   assert.equal(d.context.coreStates.pru0, undefined);
 });
+
+test('#62: Unload clears only the selected core and preserves state when offline', () => {
+  const d = dashboard();
+  const sentRaw = [];
+  let wsOpen = false;
+  let bpRendered = 0;
+  Object.assign(d.context, {
+    mcBreakpoints: { pru0: new Set([1]), pru1: new Set([2]) },
+    renderBpBar() { bpRendered++; },
+    WebSocket: { OPEN: 1 },
+    ws: { get readyState() { return wsOpen ? 1 : 3; }, send(payload) { sentRaw.push(JSON.parse(payload)); } },
+    showErrors() {},
+  });
+  d.loadFunction('sendAction');
+  d.section('btnLoad.addEventListener', '// ---- Signal graph controls');
+
+  d.context.sourceList.innerHTML = '<li>pru0</li>';
+  d.context.clientBreakpoints = new Set([1]);
+  d.context.coreStates.pru0 = { core: 'pru0', instructions: [{ addr: 0, text: 'halt' }] };
+  d.context.coreStates.pru1 = { core: 'pru1', instructions: [{ addr: 0, text: 'nop' }] };
+  d.context.mcLastSourceKey.pru0 = '0:halt|';
+  d.context.mcLastSourceKey.pru1 = '0:nop|';
+
+  // Offline: unload is not sent and local UI/state stay intact.
+  d.get('btn-unload').listeners.click();
+  assert.equal(sentRaw.length, 0);
+  assert.equal(d.context.sourceList.innerHTML, '<li>pru0</li>');
+  assert.deepEqual([...d.context.clientBreakpoints], [1]);
+  assert.ok(d.context.coreStates.pru0);
+
+  // Online, unloading non-focused core pru1 leaves focused core pru0 intact.
+  wsOpen = true;
+  d.context.selectEditorCore('pru1');
+  d.get('btn-unload').listeners.click();
+  assert.deepEqual(sentRaw, [{ action: 'unload', core: 'pru1' }]);
+  assert.equal(d.context.coreStates.pru1, undefined);
+  assert.equal(d.context.mcLastSourceKey.pru1, '');
+  assert.equal(d.context.mcBreakpoints.pru1.size, 0);
+  assert.equal(d.context.sourceList.innerHTML, '<li>pru0</li>');
+  assert.deepEqual([...d.context.clientBreakpoints], [1]);
+  assert.ok(d.context.coreStates.pru0);
+  assert.equal(bpRendered, 0);
+
+  // Online, unloading focused core pru0 clears its source and breakpoints.
+  d.context.selectEditorCore('pru0');
+  d.get('btn-unload').listeners.click();
+  assert.deepEqual(sentRaw.at(-1), { action: 'unload', core: 'pru0' });
+  assert.equal(d.context.sourceList.innerHTML, '');
+  assert.equal(d.context.clientBreakpoints.size, 0);
+  assert.equal(d.context.coreStates.pru0, undefined);
+  assert.equal(bpRendered, 1);
+});
