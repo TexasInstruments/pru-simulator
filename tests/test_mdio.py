@@ -1415,7 +1415,9 @@ def test_user_write_frame_length_is_unchanged_on_am243x():
     _wr32(sim, OFF_POLL_EN, 0)
     _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
     _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 4, 0x0141, write=True))
-    _advance_cycles(sim, 260)
+    _advance_cycles(sim, 252)  # 63 MDC
+    assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
+    _advance_cycles(sim, 4)  # 64 MDC
     assert (_rd32(sim, OFF_USER_ACCESS0) & UA_GO) == 0
 
 
@@ -1439,6 +1441,18 @@ def test_idle_reads_one_for_a_few_cycles_after_enable_on_am243x():
     assert regs[10] & CTRL_IDLE
     assert (regs[11] & CTRL_IDLE) == 0
     assert (regs[12] & CTRL_IDLE) == 0
+    assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
+
+
+def test_snapshot_keeps_the_idle_window_after_enable_on_am243x():
+    sim = Simulator(CFG_AM243X)
+    _wr32(sim, OFF_CONTROL, CTRL_ENABLE | 3)
+    assert _rd32(sim, OFF_CONTROL) & CTRL_IDLE
+    snap = sim.mdio.snapshot()
+    sim.mdio.reset()
+    sim.mdio.restore(snap)
+    assert _rd32(sim, OFF_CONTROL) & CTRL_IDLE
+    _advance_cycles(sim, 8)
     assert (_rd32(sim, OFF_CONTROL) & CTRL_IDLE) == 0
 
 
