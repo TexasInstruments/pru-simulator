@@ -3,7 +3,7 @@
 Each case runs 16 back-to-back `mov rN, r31` after a trigger instruction and keeps R31 bits
 31..30 of every sample, two bits per sample (sample k at bits 2k+1..2k, bit 2k = R31 bit 30).
 The expected words below are the ones the board returned, not ones computed from the model.
-An outside user measured the same instruction counts at 200 MHz (6th instruction after an R31
+@foxredlabs measured the same instruction counts at 200 MHz (6th instruction after an R31
 event write, 3rd after an indexed set or clear), so the lag is counted in PRU cycles.
 
 Events 16..31 raised by an R31 write reach R31 on the 6th instruction after the write, events
@@ -219,3 +219,37 @@ def test_sleeping_core_wakes_after_the_lag(sim):
     sim.step("pru0")
     sim.step("pru0")
     assert not sim.cores["pru0"].sleeping
+
+
+def test_event_without_lag_does_not_wait_behind_a_lagged_one(sim):
+    # An R31 event write to host 0 is in flight when a harness event for host 1 arrives.
+    arm(sim, {16: (0, 0), 20: (1, 1)})
+    sim.load("pru0", r31_write(0x20) + "\n" + "nop\n" * 10 + "halt")
+    sim.step("pru0")
+    sim.raise_intc_event(20)
+    assert sim.cores["pru0"].io_port.read_r31() >> 30 == 2      # host 1 at once, host 0 not yet
+    for _ in range(5):
+        sim.step("pru0")
+    assert sim.cores["pru0"].io_port.read_r31() >> 30 == 3
+
+
+def test_clear_does_not_overtake_the_set_of_the_same_event(sim):
+    # Set with lag 6, then a clear with lag 4 one cycle later: R31 must end up low.
+    arm(sim, {16: (0, 0)})
+    sim.load("pru0", r31_write(0x20) + "\n" + "nop\n" * 20 + "halt")
+    sim.step("pru0")
+    w32(sim, INTC + 0x24, 16)
+    for _ in range(12):
+        sim.step("pru0")
+    assert r32(sim, INTC + 0x200) == 0
+    assert sim.cores["pru0"].io_port.read_r31() >> 30 == 0
+
+
+def test_core_that_is_ahead_does_not_hold_up_events_of_another_core(sim):
+    arm(sim, {16: (0, 0)})
+    sim.load("pru1", "nop\n" * 200 + "halt")
+    for _ in range(200):
+        sim.step("pru1")                            # pru1 is 200 cycles ahead and stops
+    sim.load("pru0", r31_write(0x20) + "\n" + "nop\n" * 10 + "halt")
+    sim.step("pru0")
+    assert _visible_after(sim, "pru0", 7) == [0, 0, 0, 0, 0, 1, 1]

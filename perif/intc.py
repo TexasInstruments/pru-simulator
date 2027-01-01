@@ -130,8 +130,8 @@ class Intc:
         self._words = (events + 31) // 32
         # event -> callable: while it returns true, clearing the event has no effect
         self.level_sources: dict = {}
-        # Returns the current PRU cycle; None turns the R31 lag off.  Set by the
-        # Simulator as a bound method, so that deepcopy rebinds it to the copy.
+        # Returns the cycle counter of every core; None turns the R31 lag off.  Set by
+        # the Simulator as a bound method, so that deepcopy rebinds it to the copy.
         self.clock = None
         self.reset()
 
@@ -147,10 +147,10 @@ class Intc:
         self.polarity = [_MASK32] * self._words        # POLARITY reset FFFFFFFFh
         self.type = [0] * self._words                  # TYPE reset 0h
         # What the R31 path sees of the raw status: `raw` delayed by the lag of
-        # each change.  _lagged holds [due_cycle, bits, is_set] in order.
+        # each change.  _lagged holds [core cycles at the change, lag, bits, is_set]
+        # in the order of the changes.
         self._r31_raw = 0
         self._lagged: list[list] = []
-        self._last_cycle = 0
 
     # ---- R31 lag ---------------------------------------------------------
     def _note_change(self, mask: int, is_set: bool, lag: int) -> None:
@@ -158,30 +158,44 @@ class Intc:
         if self.clock is None:
             return
         now = self.clock()
-        self._last_cycle = now
-        if lag <= LAG_NONE and not self._lagged:
-            self._r31_raw = (self._r31_raw | mask) if is_set else (self._r31_raw & ~mask)
-            return
-        self._lagged.append([now + lag, mask, is_set])
+        self._settle(now)
+        if lag <= LAG_NONE:
+            waiting = 0
+            for _stamp, _lag, bits, _set in self._lagged:
+                waiting |= bits
+            self._apply_r31(mask & ~waiting, is_set)
+            mask &= waiting              # only behind a change of the same event
+        if mask:
+            self._lagged.append([now, lag, mask, is_set])
 
-    def _settle(self, now: int) -> None:
-        """Apply the changes whose lag has passed at cycle *now*."""
-        if now < self._last_cycle:
-            # The cycle counter went back (core reset): nothing is in flight.
-            due = len(self._lagged)
-        else:
-            due = 0
-            while due < len(self._lagged) and self._lagged[due][0] <= now:
-                due += 1
-        for _d, mask, is_set in self._lagged[:due]:
-            self._r31_raw = (self._r31_raw | mask) if is_set else (self._r31_raw & ~mask)
-        del self._lagged[:due]
-        self._last_cycle = now
+    def _apply_r31(self, mask: int, is_set: bool) -> None:
+        self._r31_raw = (self._r31_raw | mask) if is_set else (self._r31_raw & ~mask)
+
+    def _settle(self, now: tuple) -> None:
+        """Apply the changes whose lag has passed at the core cycles *now*.
+
+        The lag has passed when any core has run that many cycles since the change,
+        so a core that is ahead and stopped does not hold up the others.  A counter
+        that went back (core reset) ends the lag.  Each change waits only for its
+        own lag, except that changes of one event keep their order.
+        """
+        held = 0
+        left = []
+        for stamp, lag, mask, is_set in self._lagged:
+            ran = [n - s for n, s in zip(now, stamp)]
+            ready = mask & ~held if max(ran) >= lag or min(ran) < 0 else 0
+            self._apply_r31(ready, is_set)
+            rest = mask & ~ready
+            if rest:
+                left.append([stamp, lag, rest, is_set])
+                held |= rest
+        self._lagged = left
 
     def _r31_status(self) -> int:
         if self.clock is None:
             return self.enabled_status
-        self._settle(self.clock())
+        if self._lagged:
+            self._settle(self.clock())
         return self._r31_raw & self.enable
 
     # ---- event interface ------------------------------------------------
@@ -410,8 +424,7 @@ class Intc:
                 "enable": self.enable, "ch_map": list(self.ch_map),
                 "hint_map": list(self.hint_map), "hint_enable": self.hint_enable,
                 "polarity": list(self.polarity), "type": list(self.type),
-                "r31_raw": self._r31_raw, "lagged": [list(c) for c in self._lagged],
-                "last_cycle": self._last_cycle}
+                "r31_raw": self._r31_raw, "lagged": [list(c) for c in self._lagged]}
 
     def restore(self, snap: dict) -> None:
         self.control = snap["control"]
@@ -425,7 +438,6 @@ class Intc:
         self.type = list(snap["type"])
         self._r31_raw = snap.get("r31_raw", self.raw)
         self._lagged = [list(c) for c in snap.get("lagged", [])]
-        self._last_cycle = snap.get("last_cycle", 0)
 
 
 class NullIntc:

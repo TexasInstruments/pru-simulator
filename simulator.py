@@ -575,9 +575,9 @@ class Simulator:
             errors.append(f"ELF load failed: {exc}")
         return errors
 
-    def _intc_clock(self) -> int:
-        """PRU cycle that times the INTC lag to R31: the furthest core."""
-        return max(core.counters.cycles for core in self.cores.values())
+    def _intc_clock(self) -> tuple[int, ...]:
+        """Cycle counters of all cores; they time the INTC lag to R31."""
+        return tuple(core.counters.cycles for core in self.cores.values())
 
     def step(self, core: str, count: int = 1) -> dict:
         """Execute *count* instructions on *core*.

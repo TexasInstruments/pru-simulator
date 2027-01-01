@@ -191,10 +191,11 @@ constant in nanoseconds would put the R31 event write at about the 5th instructi
 6th was seen there. The indexed case (3rd) does not separate the two. So the lag is constant in PRU
 cycles as far as these two clock rates show; no other clock was measured. Only the R31 view lags: `RAW_STATUS`, `ENA_STATUS`, `PRI_HINT` and
 `GLB_PRI_INTR` read the new state at once. Enable, host enable and `GER` writes have no lag (not
-measured). The lag is counted on the furthest core's cycle counter (`Simulator._intc_clock`),
-so another core sees a change after the same number of cycles, a copied simulator and a
-step-back snapshot keep the changes in flight, and a core reset that sets the cycle counter
-back ends the lag. `Intc` without a clock (unit use) has no lag. Events that a harness raises
+measured). The lag has passed when any core has run that many cycles since the change
+(`Simulator._intc_clock`), so it does not depend on how far apart the cores were stepped. Each
+change waits only for its own lag; changes of the same event keep their order. A copied
+simulator and a step-back snapshot keep the changes in flight, and a core reset that sets the
+cycle counter back ends the lag. `Intc` without a clock (unit use) has no lag. Events that a harness raises
 with `raise_intc_event` have no lag.
 
 An IEP compare enabled when COUNT is already at or above CMPn now also raises event 7, as the
