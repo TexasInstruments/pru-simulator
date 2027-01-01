@@ -82,9 +82,11 @@ Gated by `core.device_capabilities.get_device_capabilities(target).mdio`:
   the 33 MDC `GO` was written. Measured on an LP-AM243 at `CLKDIV` 255, 63 and 15. If
   `ENABLE` is cleared before the frame has started, `GO` stays set and the request
   runs after the next `ENABLE`, with a new start-up; a frame that has started
-  finishes. This shifts every first transaction after `ENABLE` on these two targets
-  by 33 MDC compared with earlier versions of this model. The AM261x / AM263x have no
-  start-up.
+  finishes. If `ENABLE` is set again while that frame is still running, the model
+  lets the frame finish on time, keeps `IDLE` at `0`, and holds back only the next
+  frame until the new start-up is over (not measured). The start-up shifts every
+  first transaction after `ENABLE` on these two targets by 33 MDC compared with
+  earlier versions of this model. The AM261x / AM263x have no start-up.
 * **Arbitration**: an in-flight frame finishes before the next starts (including
   when `ENABLE` is cleared to `0`). `USER_ACCESS_0` and `USER_ACCESS_1` are
   scheduled round-robin ahead of the next poll. Enabled PHYs in `POLL_EN` are

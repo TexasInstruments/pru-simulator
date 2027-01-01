@@ -1733,6 +1733,61 @@ def test_request_pending_in_start_up_survives_enable_clear_and_reruns_on_am243x(
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_ACK
 
 
+@pytest.mark.parametrize("step", [2, 16, 5000])
+@pytest.mark.parametrize("off_cycles", [0, 40])
+@pytest.mark.parametrize("go_to_clear", [44, 600, 980])
+def test_enable_cleared_and_set_during_a_frame_does_not_move_its_end_on_am243x(go_to_clear, off_cycles, step):
+    # Not measured on a board: it follows from "a frame that has started
+    # finishes". The start-up after the second ENABLE holds back the next frame,
+    # not the one on the line. 44, 600, 980 cycles: the frame (65 MDC = 1040
+    # cycles) ends after, during and early in the new start-up (528 cycles).
+    def run(toggle: bool) -> tuple[int, Simulator, int]:
+        sim = Simulator(CFG_AM243X)
+        _enable_clkdiv15(sim)
+        sim.mdio._startup_until_units = 0
+        sim.iep.observe_core_cycles("pru0", 1000)
+        sim.mdio.write32(OFF_USER_ACCESS0, _ua_word(2, 2))
+        t = 1000 + go_to_clear
+        sim.iep.observe_core_cycles("pru0", t)
+        if toggle:
+            sim.mdio.write32(OFF_CONTROL, 15)
+            t += off_cycles
+            sim.iep.observe_core_cycles("pru0", t)
+            sim.mdio.write32(OFF_CONTROL, CTRL_ENABLE | 15)
+            assert not sim.mdio.read32(OFF_CONTROL) >> 31  # a frame is running: not idle
+        t_enable = t
+        if step == 5000:  # one jump to the last cycle of the frame, one past it
+            sim.iep.observe_core_cycles("pru0", max(t, 1000 + 1039))
+            sim.mdio.advance_to(sim.iep.global_time_units)
+            assert sim.mdio._user_access[0] & UA_GO
+            sim.iep.observe_core_cycles("pru0", 1000 + 1040)
+            sim.mdio.advance_to(sim.iep.global_time_units)
+            assert not sim.mdio._user_access[0] & UA_GO
+            return 1040, sim, t_enable
+        while sim.mdio._user_access[0] & UA_GO:
+            t += step
+            assert t < 20000, "GO never cleared"
+            sim.iep.observe_core_cycles("pru0", t)
+            sim.mdio.advance_to(sim.iep.global_time_units)
+        return t - 1000, sim, t_enable
+
+    plain, _, _ = run(False)
+    toggled, sim, t_enable = run(True)
+    assert abs(toggled - plain) <= step if step != 5000 else toggled == plain
+    assert sim.mdio._user_access[0] & 0xFFFF == 0xABCD and sim.mdio._user_access[0] & UA_ACK
+
+    # The next read still waits for the end of the new start-up.
+    t_go = 1000 + toggled
+    sim.mdio.write32(OFF_USER_ACCESS0, _ua_word(2, 2))
+    end = max(t_go, t_enable + 33 * 16) + 65 * 16
+    sim.iep.observe_core_cycles("pru0", end - 20)
+    sim.mdio.advance_to(sim.iep.global_time_units)
+    assert sim.mdio._user_access[0] & UA_GO
+    sim.iep.observe_core_cycles("pru0", end + 20)
+    sim.mdio.advance_to(sim.iep.global_time_units)
+    assert not sim.mdio._user_access[0] & UA_GO
+
+
 def test_start_up_survives_snapshot_and_restore_on_am243x():
     # Step-back restores the mdio state from a snapshot taken during the start-up.
     sim = Simulator(CFG_AM243X)

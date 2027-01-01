@@ -658,8 +658,11 @@ class MdioController:
             return
         if self._startup_until_units > self._last_time_units:
             # No frame starts while the start-up after ENABLE runs (AM64x / AM243x).
-            elapsed_units -= min(elapsed_units, self._startup_until_units - self._last_time_units)
-            self._mdc_phase_units = 0
+            # A frame that is already on the line (ENABLE cleared and set again
+            # during the frame) goes on; the next one waits for the end of it.
+            start_up_units = min(elapsed_units, self._startup_until_units - self._last_time_units)
+            elapsed_units -= start_up_units
+            self._advance_active_op(start_up_units)
             if elapsed_units <= 0:
                 return
         if (not self._enable and self._idle) or self._manual_mode or self._clkdiv == 0:
@@ -702,6 +705,24 @@ class MdioController:
                     break
 
         self._refresh_interrupts()
+
+    def _advance_active_op(self, elapsed_units: int) -> None:
+        """Advance only the frame in progress, if any; start no other frame."""
+        if self._active_op is None or self._manual_mode or self._clkdiv == 0:
+            self._mdc_phase_units = 0
+            return
+        mdc_period_units = (self._clkdiv + 1) * self._bus_cycle_units
+        avail_mdc, self._mdc_phase_units = divmod(
+            self._mdc_phase_units + elapsed_units, mdc_period_units
+        )
+        self._active_op["rem_mdc"] -= min(avail_mdc, self._active_op["rem_mdc"])
+        if self._active_op["rem_mdc"] == 0:
+            self._finish_active_op()
+            self._mdc_phase_units = 0
+            if not self._enable:
+                self._idle = True
+            self._update_needs_sync()
+            self._refresh_interrupts()
 
     def _schedule_next(self) -> bool:
         """Start the next user access (round-robin) or poll frame if ready."""
@@ -980,17 +1001,19 @@ class MdioController:
                     self._enable = True
                     self._idle = False
                     if self._am64x_measured:
-                        self._idle_hold_until = (
-                            self.iep.global_time_units
-                            + _IDLE_AFTER_ENABLE_CYCLES * self._bus_cycle_units
-                        )
+                        if self._active_op is None:
+                            self._idle_hold_until = (
+                                self.iep.global_time_units
+                                + _IDLE_AFTER_ENABLE_CYCLES * self._bus_cycle_units
+                            )
                         self._startup_until_units = (
                             self.iep.global_time_units
                             + _START_UP_MDC * (self._clkdiv + 1) * self._bus_cycle_units
                         )
-                    self._mdc_phase_units = 0
-                    if not self._manual_mode and self._active_op is None:
-                        self._schedule_next()
+                    if self._active_op is None:
+                        self._mdc_phase_units = 0
+                        if not self._manual_mode:
+                            self._schedule_next()
                 elif not new_enable and self._enable:
                     self._enable = False
                     if self._active_op is None:
