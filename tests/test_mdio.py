@@ -1604,7 +1604,7 @@ def test_manual_read_sampled_after_rising_edge(cfg, expected):
 
 
 # ---------------------------------------------------------------------------
-# AM64x / AM243x: start-up after ENABLE, IDLE window (second LP-AM243, 1 Jan 2027)
+# AM64x / AM243x: start-up after ENABLE, IDLE window (measured on an LP-AM243)
 # ---------------------------------------------------------------------------
 # Measured words of that run (ICSSG1 at 200 MHz, DP83869 on PHY 3):
 #   z4: IDLE read right after the ENABLE write = 1, one NOP later = 0, in all
@@ -1746,6 +1746,23 @@ def test_start_up_survives_snapshot_and_restore_on_am243x():
     sim.mdio.restore(snap)
     assert _rd32(sim, OFF_USER_ACCESS0) & UA_GO
     assert _mdc_until_go_clear(sim, t_enable) == pytest.approx(_MEASURED_FIRST_READ_AFTER_ENABLE_MDC, abs=2.5)
+
+
+@pytest.mark.parametrize("step_mdc", [90, 30, 1])
+def test_start_up_does_not_depend_on_the_step_size_on_am243x(step_mdc):
+    # A core that runs ahead moves the MDIO block over the end of the start-up in
+    # one jump: the read must not be credited with the start-up time.
+    sim = Simulator(CFG_AM243X)
+    _enable_clkdiv15(sim)
+    assert sim.iep.global_time_units == 0  # ENABLE at core cycle 0
+    _wr32(sim, OFF_USER_ACCESS0, _ua_word(2, 2))
+    for mdc in range(step_mdc, 91, step_mdc):
+        sim.iep.observe_core_cycles("pru0", mdc * 16)
+        sim.mdio.advance_to(sim.iep.global_time_units)
+    assert sim.mdio._user_access[0] & UA_GO  # 90 of 98 MDC: still running
+    sim.iep.observe_core_cycles("pru0", 100 * 16)
+    sim.mdio.advance_to(sim.iep.global_time_units)
+    assert not sim.mdio._user_access[0] & UA_GO
 
 
 def test_no_start_up_after_enable_on_am261x():

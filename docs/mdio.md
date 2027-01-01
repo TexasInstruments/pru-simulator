@@ -192,8 +192,8 @@ All numbers are from the LP-AM243 at `CLKDIV` 255 unless stated.
   the pad showed twelve falling edges, and the second frame starts 83.9 MDC after
   the first one (148.8 MDC from `GO` to done). `ACK` and data are right.
 - It is not the debugger: a run in which the debugger read the board 400 times a second and two runs at 3 reads a second gave
-  10.8, 11.6 and 11.3 %. It does not depend on `POLL_EN` bit 31 (10.3 and 8.4 % with
-  and without it; other `POLL_EN` values 7.1 to 36.4 %).
+  10.8, 11.6 and 11.3 %. It does not depend on `POLL_EN` bit 31 (10.3 % without
+  and 8.4 % with it; other `POLL_EN` values 7.1 to 36.4 %).
 - The rate depends on `CLKDIV`: none in 20000 reads at 15, none in 8000 at 63, 7.4 %
   at 127, about 11 % at 255. It depends on the spacing between reads (6.8 % to 24.4 %
   for four spacings). It is not the same for every register or PHY: PHY 3 register 2
