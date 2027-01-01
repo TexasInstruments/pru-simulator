@@ -918,3 +918,23 @@ def test_am243x_preset_swsync_loads_only_while_counter_runs():
     sim = Simulator(PRESET_AM243X)
     assert sim.ecap.swsync_needs_running is True
     assert swsync_sequences(sim.ecap) == AM261X_SWSYNC_WORDS
+
+
+def test_am243x_preset_swsync_uses_the_run_bit_of_the_same_write():
+    # Model rule, not measured: RUN, SYNCI_EN and SWSYNC set together on a stopped counter load it.
+    e = Simulator(PRESET_AM243X).ecap
+    wr(e, 0x04, 0x55)
+    wr(e, 0x28, STOP_CTL)
+    wr(e, 0x00, 0x1000)
+    wr(e, 0x28, RUN_CTL | SYN | SW)
+    assert rd(e, 0x00) == 0x55
+
+
+@pytest.mark.parametrize("key", ["ecap_swsync_needs_running", "ecap_force_sets_no_flag"])
+def test_misspelled_rule_override_is_rejected(tmp_path, key):
+    cfg = tmp_path / "ecap.cfg"
+    cfg.write_text(f"[device]\ntarget = am243x\npru_clock_mhz = 200\n{key} = ture\n"
+                   "[DRAM0]\nbase = 0\nsize = 0x2000\nread_latency = 2\nwrite_latency = 1\njitter = 0\n",
+                   encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        Simulator(str(cfg))

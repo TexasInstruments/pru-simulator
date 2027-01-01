@@ -106,7 +106,8 @@ another clock configuration. This does not change `pru_clock_mhz` or
 
 **AM243x (ICSSG), one LP-AM243 board:** the counter also advanced at 1.0000 of the PRU
 CYCLE counter (2800 counts in 2800 cycles, in one pass of the first run),
-so here too it follows the core clock. On that board the core clock was read as 250.02 MHz
+so it ran at the core clock rate. The interface clock is nominally 250 MHz on this chip too, so
+this does not show which of the two clocks the eCAP follows when they differ. On that board the core clock was read as 250.02 MHz
 against wall time in a separate run of the same host image, and the CYCLE counter ran
 1.25 times faster than the IEP counter in all six passes of another run (IEP at its 200 MHz
 default). The eCAP clock of 250 MHz in `config/memory_am243x.cfg` follows from these two
@@ -150,8 +151,8 @@ LP-AM243 (AM243x ICSSG: the first run, and all six passes of a second run, with 
 words every time: `TSCNT` 0x1000, 0x56, 0x56, 0x1000, 0x1006 for the five sequences of
 the AM261x measurement, so a stopped counter never loads). Other boards of either family are
 not measured. That the `RUN` bit counts when it is set in the same write as `SWSYNC` is
-inferred on the AM261x, whose measurement covers only `RUN` set one write earlier or not set
-at all; the AM243x second run also used one write with `RUN` (sequence 3) and it loaded.
+inferred on both chips: the measurements cover only `RUN` set one write earlier or not set at
+all.
 
 ## Forced events (ECFRC) on the am261x
 
