@@ -187,7 +187,7 @@ def test_attach_rejects_server_side_elf_path_and_vcd_traversal(live_client, tmp_
         assert resp.json()["error_type"] == "ValueError"
 
 
-def test_attach_elf_load_adopts_replacement_simulator_for_mcp_and_observers(live_client):
+def test_attach_elf_load_updates_only_target_core_and_preserves_session(live_client):
     import base64
     from pathlib import Path
 
@@ -196,23 +196,68 @@ def test_attach_elf_load_adopts_replacement_simulator_for_mcp_and_observers(live
     remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
     b64 = base64.b64encode(elf_fixture.read_bytes()).decode("ascii")
 
+    # Populate PRU0 with a program, register value, breakpoint, and attached device.
+    assert remote.pru_load(source="ldi r0, 9\nnop\nhalt", core="pru0")["success"] is True
+    remote.pru_step(core="pru0", count=1)
+    remote.pru_breakpoint(core="pru0", address=2)
+    remote.pru_device_attach(profile="ssi_encoder", core="pru0", config={"clock_pin": 2, "data_pin": 3})
+
     with client.websocket_connect("/ws") as ws:
-        res = remote.pru_elf_load(core="pru0", b64=b64)
+        res = remote.pru_elf_load(core="pru1", b64=b64)
         assert res["success"] is True
+        assert res["entry"] is not None
+        assert len(res["sections"]) > 0
 
-        # Subsequent MCP calls and UI global sim see the loaded ELF program.
-        loaded_len = len(srv.sim.cores["pru0"].instructions)
+        # PRU1 has the loaded ELF; PRU0 and attached devices remain intact.
+        loaded_len = len(srv.sim.cores["pru1"].instructions)
         assert loaded_len > 0
-        dis = remote.pru_disassemble(core="pru0")
-        assert dis["program_length"] == loaded_len
+        assert remote.pru_disassemble(core="pru1")["program_length"] == loaded_len
+        assert len(srv.sim.cores["pru0"].instructions) == 3
+        assert srv.sim.cores["pru0"].breakpoints == {2}
+        assert srv.sim.cores["pru0"].registers.read_full(0) == 9
+        assert len(srv.sim.device_bus.devices) == 1
 
-        seen_pru0 = None
+        seen = {}
         for _ in range(len(srv.sim.cores)):
             msg = ws.receive_json()
-            if msg.get("type") == "state" and msg.get("core") == "pru0":
-                seen_pru0 = msg
-        assert seen_pru0 is not None
-        assert len(seen_pru0["instructions"]) == loaded_len
+            if msg.get("type") == "state":
+                seen[msg["core"]] = msg
+        assert len(seen["pru1"]["instructions"]) == loaded_len
+        assert len(seen["pru0"]["instructions"]) == 3
+        assert seen["pru0"]["breakpoints"] == [2]
+
+
+def test_attach_requires_json_content_type(live_client):
+    client, _ = live_client
+    resp = client.post(
+        "/mcp/call",
+        content='{"tool": "pru_status", "arguments": {}}',
+        headers={"Content-Type": "text/plain", "Origin": "https://evil.example"},
+    )
+    assert resp.status_code == 415
+
+
+def test_attach_enforces_per_call_step_caps(live_client):
+    client, _ = live_client
+    remote = RemotePRUSimulatorMCP("http://127.0.0.1:8000", transport=_testclient_transport(client))
+    assert remote.pru_load(source="add r0, r0, 1\nqba 0", core="pru0")["success"] is True
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "start_execution", "mode": "run"})
+        assert ws.receive_json()["running"] is True
+
+        with pytest.raises(ValueError, match="caps pru_step"):
+            remote.pru_step(core="pru0", count=srv.MCP_ATTACH_MAX_STEPS + 1)
+        with pytest.raises(ValueError, match="caps pru_run_until"):
+            remote.pru_run_until(core="pru0", max_steps=srv.MCP_ATTACH_MAX_STEPS + 1)
+        with pytest.raises(ValueError, match="caps pru_run_until"):
+            remote.pru_run_until(core="pru0", max_cycles=50)  # default max_steps=10000 > 1000
+        # Rejected calls must not interrupt the active browser run.
+        assert srv._execution_owner is not None
+
+        # A bounded max_cycles call within the cap succeeds.
+        res = remote.pru_run_until(core="pru0", max_cycles=10, max_steps=100)
+        assert res["reason"] == "budget_exceeded"
 
 
 def test_attach_gpio_drive_mask_respects_device_output_leases(live_client):
