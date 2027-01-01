@@ -127,8 +127,11 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
   +9 at divisor 4; the model without the rule is 84 cycles later). `IIR` after a
   THR write read `0xC2, 0xC1, 0xC1, 0xC2, ...` (one read late, as on the AM261x).
   `MSR` after `MCR = 0x1F` read `0xEA`, then `0xF1`. With the AM243x clocks (PRU
-  250 MHz, UART 192 MHz) 3 to 5 clocks fit again and 4 is not separated from
-  them. The AM243x preset therefore carries all three lines. The data come from
+  250 MHz, UART 192 MHz) and the read spacing of the AM261x test (four cycles), the
+  model reproduces the words for a THRE delay of 3 to 5 clocks and a CTS lag of 4
+  to 6 clocks (checked in the model, not a bracket measured on the board); 4 lies
+  inside both ranges and inside the AM261x range of 3 to 5, and is not separated
+  from its neighbours. The AM243x preset therefore carries all three lines. The data come from
   one board; other AM243x or AM64x boards are not measured.
   **Not matched on either chip:** the time from the THR write to `TEMT` is later
   than the model gives (AM243x: `TEMT` 24 to 25 cycles after `DR` at divisor 4,
