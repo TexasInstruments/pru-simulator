@@ -52,6 +52,10 @@ space, constant_table C0).  Offsets from the INTC base:
                                   (the TRM calls the field ENABLE_HINT_j; this
                                   is the register an AM335x-era HIER maps to)
 
+R31 lag: R31 bits 30/31 show a raw status change a fixed number of PRU cycles
+after the instruction that made it (LAG_* below, measured on an AM2434); the
+registers themselves read the new state at once.  See docs/device_capabilities.md.
+
 Not modelled (documented rather than guessed): nesting (GLB_NEST_LEVEL_REG,
 NEST_LEVEL_REGj, CONTROL.NEST_MODE), priority hold mode, REVISION, the debug
 interrupt path of Figure 6-62, and the polarity/type conversion (events here
@@ -103,6 +107,15 @@ _NONE_FLAG = 1 << 31         # GLB_NONE / NONE_HINT_j reset value 1h
 EVENT_IEP_CAP_CMP = 7        # pr<n>_iep_tim_cap_cmp_pend (IEP0)
 EVENT_PRU_MST_INTR_BASE = 16  # pr<n>_pru_mst_intr[0..15] = events 16..31
 
+# R31 bits 30/31 lag the event by a fixed number of PRU cycles (measured on
+# AM2434 ICSSG0 at 250 MHz and, by @foxredlabs, ICSSG1 at 200 MHz: the same
+# instruction counts at both clocks).  A lag is the number of cycles after the
+# instruction that caused the change until R31 shows it; 1 is "the next
+# instruction", the behaviour of a model without a lag.
+LAG_NONE = 1
+LAG_REGISTER_WRITE = 4       # STATUS_SET/CLR_INDEX, RAW_STATUS W1S, ENA_STATUS W1C (an SBBO takes 2 cycles here)
+LAG_R31_EVENT_WRITE = 6      # R31 write with vec_valid (events 16..31), a 1-cycle LDI
+
 
 class Intc:
     """One INTC instance shared by every core of the subsystem."""
@@ -117,6 +130,9 @@ class Intc:
         self._words = (events + 31) // 32
         # event -> callable: while it returns true, clearing the event has no effect
         self.level_sources: dict = {}
+        # Returns the current PRU cycle; None turns the R31 lag off.  Set by the
+        # Simulator as a bound method, so that deepcopy rebinds it to the copy.
+        self.clock = None
         self.reset()
 
     # ------------------------------------------------------------------
@@ -130,6 +146,43 @@ class Intc:
         self.hint_enable = 0                           # host enables
         self.polarity = [_MASK32] * self._words        # POLARITY reset FFFFFFFFh
         self.type = [0] * self._words                  # TYPE reset 0h
+        # What the R31 path sees of the raw status: `raw` delayed by the lag of
+        # each change.  _lagged holds [due_cycle, bits, is_set] in order.
+        self._r31_raw = 0
+        self._lagged: list[list] = []
+        self._last_cycle = 0
+
+    # ---- R31 lag ---------------------------------------------------------
+    def _note_change(self, mask: int, is_set: bool, lag: int) -> None:
+        """Record a change of raw status bits for the R31 path."""
+        if self.clock is None:
+            return
+        now = self.clock()
+        self._last_cycle = now
+        if lag <= LAG_NONE and not self._lagged:
+            self._r31_raw = (self._r31_raw | mask) if is_set else (self._r31_raw & ~mask)
+            return
+        self._lagged.append([now + lag, mask, is_set])
+
+    def _settle(self, now: int) -> None:
+        """Apply the changes whose lag has passed at cycle *now*."""
+        if now < self._last_cycle:
+            # The cycle counter went back (core reset): nothing is in flight.
+            due = len(self._lagged)
+        else:
+            due = 0
+            while due < len(self._lagged) and self._lagged[due][0] <= now:
+                due += 1
+        for _d, mask, is_set in self._lagged[:due]:
+            self._r31_raw = (self._r31_raw | mask) if is_set else (self._r31_raw & ~mask)
+        del self._lagged[:due]
+        self._last_cycle = now
+
+    def _r31_status(self) -> int:
+        if self.clock is None:
+            return self.enabled_status
+        self._settle(self.clock())
+        return self._r31_raw & self.enable
 
     # ---- event interface ------------------------------------------------
     def _check_event(self, n: int) -> None:
@@ -137,31 +190,39 @@ class Intc:
             raise ValueError(
                 f"INTC event {n!r} out of range 0..{self.events - 1} on this device")
 
-    def raise_event(self, event: int) -> None:
-        """Pulse system event *event*: set its raw status bit."""
-        self._check_event(event)
-        self.raw |= 1 << event
+    def raise_event(self, event: int, lag: int = LAG_NONE) -> None:
+        """Pulse system event *event*: set its raw status bit.
 
-    def clear_event(self, event: int) -> None:
+        *lag* is the number of PRU cycles until R31 shows it (see LAG_*)."""
+        self._check_event(event)
+        self._set_raw(1 << event, lag)
+
+    def clear_event(self, event: int, lag: int = LAG_NONE) -> None:
         """Clear the raw status bit of system event *event*."""
         self._check_event(event)
-        self._clear_raw(1 << event)
+        self._clear_raw(1 << event, lag)
 
-    def _clear_raw(self, mask: int) -> None:
+    def _set_raw(self, mask: int, lag: int = LAG_NONE) -> None:
+        self.raw |= mask
+        self._note_change(mask, True, lag)
+
+    def _clear_raw(self, mask: int, lag: int = LAG_NONE) -> None:
         """Clear raw status bits, except events whose level source still holds them."""
         for event, pending in self.level_sources.items():
             if mask >> event & 1 and pending():
                 mask &= ~(1 << event)
         self.raw &= ~mask
+        self._note_change(mask, False, lag)
 
     # ---- derived state --------------------------------------------------
     @property
     def enabled_status(self) -> int:
         return self.raw & self.enable
 
-    def _pending_for_host(self, host: int) -> list[tuple[int, int]]:
+    def _pending_for_host(self, host: int, status: int | None = None) -> list[tuple[int, int]]:
         """(channel, event) pairs pending (enabled status) for *host*."""
-        status = self.enabled_status
+        if status is None:
+            status = self.enabled_status
         out = []
         if not status:
             return out
@@ -172,13 +233,13 @@ class Intc:
                     out.append((ch, event))
         return out
 
-    def host_pending(self, host: int) -> bool:
+    def host_pending(self, host: int, status: int | None = None) -> bool:
         """Host interrupt *host* output: GER, host enable and a pending event."""
         if not 0 <= host < self.hosts:
             return False
         if not (self.ger & 1 and self.hint_enable >> host & 1):
             return False
-        return bool(self._pending_for_host(host))
+        return bool(self._pending_for_host(host, status))
 
     def host_state(self) -> list[bool]:
         """Output of every host interrupt, for the harness (hosts 2.. leave the ICSS)."""
@@ -195,14 +256,16 @@ class Intc:
         return min(cands)[1] if cands else None
 
     def r31_bits(self, core_name: str) -> int:
-        """R31 bits 30/31 for *core_name*: host interrupts wired to that core."""
+        """R31 bits 30/31 for *core_name*: host interrupts wired to that core,
+        as R31 sees them (raw status changes lag, see LAG_*)."""
         hosts = self.r31_hosts.get(core_name.lower().rstrip("0123456789"))
         if hosts is None:
             return 0
+        status = self._r31_status()
         bits = 0
-        if self.host_pending(hosts[0]):
+        if self.host_pending(hosts[0], status):
             bits |= 1 << 30
-        if self.host_pending(hosts[1]):
+        if self.host_pending(hosts[1], status):
             bits |= 1 << 31
         return bits
 
@@ -272,10 +335,10 @@ class Intc:
             self.ger = value & 1
         elif offset == STATUS_SET_INDEX:
             if idx < self.events:
-                self.raw |= 1 << idx
+                self._set_raw(1 << idx, LAG_REGISTER_WRITE)
         elif offset == STATUS_CLR_INDEX:
             if idx < self.events:
-                self._clear_raw(1 << idx)
+                self._clear_raw(1 << idx, LAG_REGISTER_WRITE)
         elif offset == ENABLE_SET_INDEX:
             if idx < self.events:
                 self.enable |= 1 << idx
@@ -291,9 +354,10 @@ class Intc:
         elif offset == ENABLE_HINT_REG0:
             self.hint_enable = value & ((1 << self.hosts) - 1)
         elif (i := self._reg_span(offset, RAW_STATUS_BASE, self._words)) is not None:
-            self._set_bits("raw", i, value, True)            # W1S
+            self._set_raw(((value & _MASK32) << (32 * i)) & ((1 << self.events) - 1),
+                          LAG_REGISTER_WRITE)                # W1S
         elif (i := self._reg_span(offset, ENA_STATUS_BASE, self._words)) is not None:
-            self._clear_raw(value << (32 * i))               # write 1 clears
+            self._clear_raw(value << (32 * i), LAG_REGISTER_WRITE)   # write 1 clears
         elif (i := self._reg_span(offset, ENABLE_BASE, self._words)) is not None:
             self._set_bits("enable", i, value, True)         # W1S
         elif (i := self._reg_span(offset, ENABLE_CLR_BASE, self._words)) is not None:
@@ -345,7 +409,9 @@ class Intc:
         return {"control": self.control, "ger": self.ger, "raw": self.raw,
                 "enable": self.enable, "ch_map": list(self.ch_map),
                 "hint_map": list(self.hint_map), "hint_enable": self.hint_enable,
-                "polarity": list(self.polarity), "type": list(self.type)}
+                "polarity": list(self.polarity), "type": list(self.type),
+                "r31_raw": self._r31_raw, "lagged": [list(c) for c in self._lagged],
+                "last_cycle": self._last_cycle}
 
     def restore(self, snap: dict) -> None:
         self.control = snap["control"]
@@ -357,13 +423,16 @@ class Intc:
         self.hint_enable = snap["hint_enable"]
         self.polarity = list(snap["polarity"])
         self.type = list(snap["type"])
+        self._r31_raw = snap.get("r31_raw", self.raw)
+        self._lagged = [list(c) for c in snap.get("lagged", [])]
+        self._last_cycle = snap.get("last_cycle", 0)
 
 
 class NullIntc:
     """No-op INTC for code that has no controller; same two-method contract."""
 
-    def raise_event(self, event: int) -> None:
+    def raise_event(self, event: int, lag: int = 1) -> None:
         pass
 
-    def clear_event(self, event: int) -> None:
+    def clear_event(self, event: int, lag: int = 1) -> None:
         pass

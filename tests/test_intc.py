@@ -142,7 +142,7 @@ def test_iep_cmp0_reaches_r31_bit30_and_sicr_clears_it(sim):
     w32(sim, IEP + 0x70, 1 << 1)                    # CMP_CFG: CMP_EN bit 1 = CMP0
     w32(sim, IEP + 0x00, 0x551)                     # CNT_ENABLE, DEFAULT_INC 5
     core = sim.cores["pru0"]
-    sim.load("pru0", "\n".join(["nop"] * 40) + "\nhalt")
+    sim.load("pru0", "\n".join(["nop"] * 60) + "\nhalt")
     for _ in range(5):
         sim.step("pru0")
     assert r31(sim) & (1 << 30) == 0                # count 25 < 50: no hit yet
@@ -152,9 +152,14 @@ def test_iep_cmp0_reaches_r31_bit30_and_sicr_clears_it(sim):
     assert r31(sim) & (1 << 30)                     # ... and R31.b30 shows host 0
     assert r31(sim) & (1 << 31) == 0
     w32(sim, INTC + 0x24, 7)                        # STATUS_CLR_INDEX = SICR
+    for _ in range(6):
+        sim.step("pru0")
     assert r31(sim) & (1 << 30)                     # CMP_STATUS still set: stays
     w32(sim, IEP + 0x74, 1)                         # CMP_STATUS, write 1 to clear
     w32(sim, INTC + 0x24, 7)
+    assert r31(sim) & (1 << 30)                     # R31 drops a few cycles later
+    for _ in range(6):
+        sim.step("pru0")
     assert r31(sim) & (1 << 30) == 0
 
 
@@ -243,10 +248,13 @@ def test_pru_r31_event_write_reaches_mapped_host(sim):
     # vec 5 -> pr<k>_pru_mst_intr[5] = system event 21 (Table 6-113);
     # route it to host 1 = R31 bit 31.
     arm(sim, event=21, host=1)
-    sim.load("pru0", "ldi r31, 0x25\nhalt")         # bit 5 valid | vec 5
+    sim.load("pru0", "ldi r31, 0x25\n" + "nop\n" * 8 + "halt")   # bit 5 valid | vec 5
     assert r31(sim) >> 31 == 0
     sim.step("pru0")
-    assert r32(sim, INTC + 0x200) & (1 << 21)
+    assert r32(sim, INTC + 0x200) & (1 << 21)       # raw status is set at once
+    for _ in range(5):                              # R31 shows it from the 6th instruction on
+        assert r31(sim, "pru0") >> 31 == 0
+        sim.step("pru0")
     assert r31(sim, "pru0") >> 31 == 1
     assert r31(sim, "pru1") >> 31 == 1              # both PRUs see host 1
     assert r31(sim, "rtu0") >> 30 == 0              # RTUs see hosts 10/11 only

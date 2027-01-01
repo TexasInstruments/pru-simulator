@@ -21,7 +21,7 @@ from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
 from perif.iep import (IepTimer, IEP_SIZE, IEP_DEFAULT_CLOCK_MHZ, GLOBAL_CFG_RESET,
                        GLOBAL_CFG_RESET_AM261X)
-from perif.intc import Intc, INTC_SIZE
+from perif.intc import Intc, INTC_SIZE, LAG_R31_EVENT_WRITE
 from mem.constant_table import (
     ConstantTable, CTRL_REG_COUNT, CTRL_REG_OFFSET, PROGRAMMABLE_FIRST)
 from xfr.xfr_bus import XFRBus
@@ -340,7 +340,9 @@ class Simulator:
             # partial of a bound method, not a lambda: deepcopy(sim) (used by
             # the MCP cycle-budget projection) must rebind to the copied INTC.
             core.io_port.intc_r31 = functools.partial(self.intc.r31_bits, name)
-            core.io_port.event_sink = self.intc.raise_event
+            core.io_port.event_sink = functools.partial(
+                self.intc.raise_event, lag=LAG_R31_EVENT_WRITE)
+        self.intc.clock = self._intc_clock
 
         # One resolver owns generic external devices and cross-core GPIO nets.
         # It is inert until a device or wire is attached.
@@ -572,6 +574,10 @@ class Simulator:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"ELF load failed: {exc}")
         return errors
+
+    def _intc_clock(self) -> int:
+        """PRU cycle that times the INTC lag to R31: the furthest core."""
+        return max(core.counters.cycles for core in self.cores.values())
 
     def step(self, core: str, count: int = 1) -> dict:
         """Execute *count* instructions on *core*.

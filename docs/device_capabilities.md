@@ -173,10 +173,67 @@ when no stepped core can still execute. VCD export treats a final SLP as
 CONTROL.SLEEPING bit and its forced wake are not modelled (`core.sleeping` is the
 harness view).
 
-**Known differences from LP-AM243** (ICSSG1 PRU0 at 200 MHz, reported on PR #135):
+**R31 lag.** R31 bits 30/31 follow the INTC raw status with a fixed lag in PRU cycles
+(`LAG_*` in `perif/intc.py`). The number of instructions between the write and the first
+one that reads the event is, on an AM2434 (LP-AM243 ICSSG0 at 250 MHz, 32 cases, 3 of 3
+repeats where repeated):
 
-- An event reaches R31 bit 30 in the model at the next instruction. On the board it
-  is the 6th instruction after an R31 event write and the 3rd after an indexed INTC
-  set or clear.
-- With only wake bit 31 enabled and R31 bit 31 reading 0, `SLP 1` woke within 1 us on
-  the board. The model stays asleep. The cause is not known.
+- R31 event write (`ldi r31.b0, 0x2n`), raise: the 6th instruction (lag 6). Host 0, host 1 and
+  event 31 are the same.
+- `STATUS_SET_INDEX`, `RAW_STATUS_REG0` W1S, `STATUS_CLR_INDEX` and `ENA_STATUS_REG0` W1C, raise or
+  clear: the 3rd instruction after the `sbbo` (lag 4 from its start, because an `sbbo` takes
+  2 cycles in the model).
+- Two R31 writes one instruction apart keep their own lag: the two host bits appear one
+  instruction apart.
+
+@foxredlabs found the same 6th and 3rd instruction at 200 MHz (ICSSG1, PR #135). A delay that was
+constant in nanoseconds would put the R31 event write at about the 5th instruction at 200 MHz; the
+6th was seen there. The indexed case (3rd) does not separate the two. So the lag is constant in PRU
+cycles as far as these two clock rates show; no other clock was measured. Only the R31 view lags: `RAW_STATUS`, `ENA_STATUS`, `PRI_HINT` and
+`GLB_PRI_INTR` read the new state at once. Enable, host enable and `GER` writes have no lag (not
+measured). The lag is counted on the furthest core's cycle counter (`Simulator._intc_clock`),
+so another core sees a change after the same number of cycles, a copied simulator and a
+step-back snapshot keep the changes in flight, and a core reset that sets the cycle counter
+back ends the lag. `Intc` without a clock (unit use) has no lag. Events that a harness raises
+with `raise_intc_event` have no lag.
+
+An IEP compare enabled when COUNT is already at or above CMPn now also raises event 7, as the
+board does (`RAW_STATUS` bit 7 set with `CMP_STATUS` 1, 3 of 3 repeats).
+
+**Known differences from LP-AM243** (ICSSG0 PRU0 at 250 MHz, measured here; ICSSG1 PRU0 at
+200 MHz, reported on PR #135):
+
+- IEP compare events reach R31 later than the model. Compare hit to R31 is not separable from the
+  cost of reading IEP COUNT in these data. Enabling a compare below the count: the board showed event 7 on R31 at
+  the 12th instruction after the `sbbo` that enabled it, the model at the next one (1 of 3 repeats;
+  in the other two it was already set). Waiting for a compare 400 counts ahead and reading COUNT:
+  70 counts after the compare value on the board, 20 in the model.
+  SLP woken by event 7: 50 counts (host 0) and 55 (host 1) on the board, 0 in the model; SLP with the
+  event already pending: 75 counts, 35 in the model. The part that is not IEP read cost is about
+  3 to 4 cycles, which is the register-write lag. Not modelled.
+- Reading an IEP register costs wait states on the board. Two `lbbo` of COUNT back to back are 45
+  counts apart (11.3 cycles at 3.997 counts per cycle), in the model 10 counts (2.5 cycles). This is
+  not specific to the INTC and the model has no peripheral read wait states. A timing word built from IEP reads is
+  about 9 cycles longer on the board per read.
+- A write of 0 to `CMP0_REG0` while CMP0 is enabled, the counter is running and COUNT is above 0:
+  on the board `CMP_STATUS` stayed 0 and the next `STATUS_CLR_INDEX` of event 7 cleared it (1 run).
+  The model clears `CMP_STATUS` and sets it again (an earlier measurement, see `perif/iep.py`),
+  so event 7 stays held. The two measurements disagree; not changed.
+- After `CMP_STATUS` was cleared and `STATUS_CLR_INDEX` of event 7 followed about 5 instructions
+  later, `RAW_STATUS` bit 7 was still set on the board (the next repetition of the compare test started with
+  R31 bit 30 already set, 2 of 2). When the clear came after a chain of 16 reads it worked. So the
+  event 7 level may fall some cycles after the `CMP_STATUS` clear (somewhere between 5 and about 40 cycles).
+  The model drops it at once. Not modelled; open.
+- `slp 1` with only wake bit 31 enabled and R31 bit 31 reading 0: @foxredlabs saw a wake
+  within 1 us (9 of 9). On the AM2434 (`slp1_w31_idle`, `slp1_w31_b30`) the core woke after 1.53
+  ms and 1.64 ms (383745 cycles for the first), with no INTC event and no compare hit recorded at
+  the wake (raw status 0, `CMP_STATUS` 0), and in the second case a hit on host 0 (bit 30) did not wake
+  it at 0.8 us. So it did stay asleep for a long time, as in the model, and something woke it.
+  The host program first read the result slot within 7 ms of the start command; the data do not show
+  whether that was before or after the wake. Candidates: the host debug access, or a source on bit 31 other than host 1. The data
+  cannot tell. The model stays asleep. The smallest extra board case: the same program with the host
+  not touching the ICSS (no read, no halt) for 200 ms after the start command, then one read of the
+  wake latency word; if the wake time follows the first host access it was the host.
+- `slp 0` and `slp 1` with WAKEUP_EN 0 did not wake in 1.5 s, as in the model.
+- REVISION reads `0x4E82A900` on the board, GLB_NEST_LEVEL and both HOST_INT_NEST_LEVEL read `0x100`; the
+  model reads 0 (not modelled).

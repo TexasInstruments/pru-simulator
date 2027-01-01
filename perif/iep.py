@@ -446,9 +446,15 @@ class IepTimer:
         if newly_enabled and not self.shadow_en:
             # Measured: the compare is >=. Enabling CMPj with COUNT >= CMPj sets
             # CMP_STATUS[j] at once, also with the counter stopped.
+            hit = False
             for j in range(NUM_COMPARE):
                 if newly_enabled & (1 << (j + 1)) and self.count >= self.compare[j]:
                     self.cmp_status |= 1 << j
+                    hit = True
+            if hit:
+                # Measured on AM2434: the event is raised too (INTC raw status
+                # bit 7), about 12 instructions after the enable write.
+                self._publish_event()
         self._notify_cmp_cfg()
 
     def add_cmp_cfg_listener(self, listener) -> None:
