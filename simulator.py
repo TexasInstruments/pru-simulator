@@ -204,7 +204,16 @@ class ConstantTableRegisterRegion(MemoryRegion):
 class Simulator:
     """Orchestrates ICSSG cores sharing memory, XFR, and one IEP timer."""
 
-    def __init__(self, config_path: str = "memory.cfg"):
+    def __init__(self, config_path: str = "memory.cfg", *,
+                 mii_rx_profile: str = "default"):
+        """Build the simulator for *config_path*.
+
+        ``mii_rx_profile`` ("default", "am335x" or "am437x") selects the MII
+        receive behaviour of an older PRU-ICSS.  It replaces the MII_RT receive
+        model only: the instruction set, memory map, constant table, XFR IDs
+        and every other block stay those of the chosen target, so the result
+        is a target with an older part's receive path, not that older part.
+        """
         self.xfr = XFRBus()
         self.memory = self._load_memory(config_path)
         self.constant_table = self._load_constants(config_path)
@@ -328,8 +337,10 @@ class Simulator:
         # Event interface: sim.intc.raise_event / sim.intc.clear_event.  The
         # real INTC replaces this one registration line.
         self.intc = NullIntc()
+        # Every target (AM243x, AM64x, AM261x, AM263x, AM62x) gets it; AM62x
+        # shares the ICSSM path with AM261x/AM263x.
         self.mii_rt = MiiRt("icssg" if self.capabilities.rtu else "icssm",
-                            intc=self.intc)
+                            intc=self.intc, rx_profile=mii_rx_profile)
         for region in self.mii_rt.regions():
             self.memory.add_region(region)
         for index, name in enumerate(core_order):
