@@ -30,8 +30,9 @@ from pru_io.sd_registers import SDRegisters
 from pru_io.tca9538 import TCA9538Device
 from perif.peripheral_interface import PeripheralInterface
 from perif.perif_registers import PerifRegisters
-from perif.gpcfg import GpcfgRegisters, MUX_PERIF
+from perif.gpcfg import GpcfgRegisters, MUX_PERIF, MUX_MII
 from perif.loopback import Loopback
+from mii_rt import MiiRt, NullIntc
 
 _GPCFG_INDEX = {"pru0": 0, "pru1": 1}   # rtu0 has no GPCFG GP-mux (TRM)
 _MAX_CATCHUP_STEPS = 1000
@@ -203,7 +204,16 @@ class ConstantTableRegisterRegion(MemoryRegion):
 class Simulator:
     """Orchestrates ICSSG cores sharing memory, XFR, and one IEP timer."""
 
-    def __init__(self, config_path: str = "memory.cfg"):
+    def __init__(self, config_path: str = "memory.cfg", *,
+                 mii_rx_profile: str = "default"):
+        """Build the simulator for *config_path*.
+
+        ``mii_rx_profile`` ("default", "am335x" or "am437x") selects the MII
+        receive behaviour of an older PRU-ICSS.  It replaces the MII_RT receive
+        model only: the instruction set, memory map, constant table, XFR IDs
+        and every other block stay those of the chosen target, so the result
+        is a target with an older part's receive path, not that older part.
+        """
         self.xfr = XFRBus()
         self.memory = self._load_memory(config_path)
         self.constant_table = self._load_constants(config_path)
@@ -323,6 +333,19 @@ class Simulator:
             self.memory.add_region(PerifRegisterRegion(perif.registers, perif_bases[name]))
             self._perif[name] = perif
 
+        # ---- MII_RT receive path (TI issue #125, RX half) ----------------
+        # Event interface: sim.intc.raise_event / sim.intc.clear_event.  The
+        # real INTC replaces this one registration line.
+        self.intc = NullIntc()
+        # Every target (AM243x, AM64x, AM261x, AM263x, AM62x) gets it; AM62x
+        # shares the ICSSM path with AM261x/AM263x.
+        self.mii_rt = MiiRt("icssg" if self.capabilities.rtu else "icssm",
+                            intc=self.intc, rx_profile=mii_rx_profile)
+        for region in self.mii_rt.regions():
+            self.memory.add_region(region)
+        for index, name in enumerate(core_order):
+            self.mii_rt.attach(self.cores[name], index)
+
         # GPCFG mux-select register: PRU_GP_MUX_SEL == 1 enables Peripheral mode
         self._gpcfg = GpcfgRegisters()
 
@@ -330,6 +353,8 @@ class Simulator:
             name = core_order[pru_index] if pru_index < len(core_order) else None
             if name is not None:
                 self._perif[name].enabled = (mux_sel == MUX_PERIF)
+                # GPI mode MII_G_RT (GPCFG mux 2h) routes R31 to the RX path.
+                self.mii_rt.rx[pru_index].enabled = (mux_sel == MUX_MII)
         self._gpcfg.on_mux_change = _on_mux_change
         self.memory.add_region(GpcfgRegion(self._gpcfg))
 
@@ -348,6 +373,9 @@ class Simulator:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
             self.pwm = IcssgPwm(self.iep)
             self.memory.add_region(PwmRegisterRegion(self.pwm))
+        # Host injections start at the shared present, which any core can move.
+        for port in self.mii_rt.ports:
+            port.clock = lambda: self.iep.now_ns
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
@@ -364,6 +392,11 @@ class Simulator:
             core.reset_observer = reset_timeline
             if name in self._perif:
                 self._perif[name].cycle_time_ns = (
+                    lambda cycles, _name=name: self.iep.core_time_ns(_name, cycles))
+            # Same shared timeline for the receiver: a core reset must not take
+            # it back to time zero while the wire and the other PRU run on.
+            if core.io_port.mii_rx is not None:
+                core.io_port.mii_rx.cycle_time_ns = (
                     lambda cycles, _name=name: self.iep.core_time_ns(_name, cycles))
 
         # Loopback: PRU0 TX channel-N -> PRU1 RX channel-N.
@@ -824,6 +857,8 @@ class Simulator:
         (TX/RX FIFOs, overrun/underrun, RX valid/overflow, busy, line history),
         so the UI's status bits start clean.  Configuration entered in the UI --
         perif config registers, GPCFG mux, loopback parameters -- is kept.
+        Frames queued on the MII ports are dropped (a single-core reset keeps
+        them).
         """
         self.iep.hardware_reset()
         if hasattr(self, "pwm"):
@@ -831,6 +866,7 @@ class Simulator:
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()
+        self.mii_rt.reset_ports()
         self.xfr.reset()
 
     def uart_inject(
