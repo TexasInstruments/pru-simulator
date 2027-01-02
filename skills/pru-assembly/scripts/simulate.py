@@ -202,6 +202,9 @@ def measure_edges(args, sim_dir, cfg, clock_mhz):
         print("load errors:", *loaded["errors"], sep="\n  ")
         return 2
     gpo_pins = mcp.pru_io(core=args.core)["gpo_pins"]
+    if not gpo_pins:
+        print(f"core '{args.core}' has no external GPIO pins")
+        return 2
     if not 0 <= args.pin < len(gpo_pins):
         print(f"--pin must be 0..{len(gpo_pins) - 1}, got {args.pin}")
         return 2

@@ -43,7 +43,6 @@ def get_device_capabilities(target: str = "am243x") -> DeviceCapabilities:
     """Query an immutable target profile; accept config case and inline comments.
 
     Unknown targets fail rather than silently enabling another device's widgets.
-    TX_PRU presence describes silicon; TX_PRU simulation is not implemented.
     """
     key = target.split("#", 1)[0].strip().lower()
     try:

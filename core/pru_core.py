@@ -43,6 +43,7 @@ from xfr.task_ring_accelerator import attach_task_ring
 from xfr.xfr2vbus_accelerator import (
     RD_ID0,
     RD_ID1,
+    TX_PRU_RD_ID,
     WR_ID0,
     WR_ID1,
     XFR2VBUSReadAccelerator,
@@ -109,10 +110,13 @@ class PRUCore:
                  vbus_memory: MemoryBus | None = None,
                  cycle_observer: Callable[[int], None] | None = None,
                  reset_observer: Callable[[], None] | None = None,
-                 target: str = "am243x"):
+                 target: str = "am243x",
+                 iram_bytes: int | None = None):
         self.name = name
         self.target = target.split("#", 1)[0].strip().lower()
         self.capabilities = get_device_capabilities(target)
+        self.is_tx_pru = name.upper() in ("TX_PRU0", "TX_PRU1")
+        self.iram_bytes = iram_bytes
         self.registers = RegisterFile()
         self.counters = CycleCounters()
         self.iep = None          # set by Simulator when an IEP is present
@@ -123,7 +127,7 @@ class PRUCore:
         self.xfr = xfr
         self.io_port = io_port
         self.constant_table: ConstantTable = constant_table if constant_table is not None else ConstantTable()
-        # PRU1/RTU1 see DRAM1 at local 0x0000 and DRAM0 at 0x2000. See
+        # PRU1/RTU1/TX_PRU1 see DRAM1 at local 0x0000 and DRAM0 at 0x2000. See
         # _map_data_addr.
         self.dram_swap = dram_swap
         # XFR2VBUS (TRM 6.4.6.3.1) reaches SoC CBASS0/MSMC memory, a distinct
@@ -146,19 +150,35 @@ class PRUCore:
 
         self._parser = Parser()
         self._branch = BranchUnit()
-        xfrdma_bridge = XFRDMABridge()
-        factories = {
-            MACAccelerator.DEVICE_ID: lambda: MACAccelerator(self.registers),
-            CRCAccelerator.DEVICE_ID: lambda: CRCAccelerator(self.registers),
-            **{device_id: (lambda xid=device_id: XFRDMAAccelerator(xfrdma_bridge, xid))
-               for device_id in (XFRDMA_STATUS_ID, *XFRDMA_THREAD_IDS)},
-            **{device_id: (lambda xid=device_id: BSwapAccelerator(self.registers, xid))
-               for device_id in (BSWAP_BYTE_ORDER, BSWAP_4_8, BSWAP_4_16)},
-            **{device_id: (lambda xid=device_id: XFR2VBUSReadAccelerator(self.vbus_memory, xid))
-               for device_id in (RD_ID0, RD_ID1)},
-            **{device_id: (lambda xid=device_id: XFR2VBUSWriteAccelerator(self.vbus_memory, xid))
-               for device_id in (WR_ID0, WR_ID1)},
-        }
+        if self.is_tx_pru:
+            # TRM SPRUIM2J Table 6-60 & §6.4.6.3.1: TX_PRU has MAC (0),
+            # CRC16/32 (1, no FIFO), dedicated XFR2VBUS RX (0x64), and BSWAP
+            # (0xA0..0xA2); it does NOT have XFR2PSI (0x50..0x54), shared
+            # XFR2VBUS (0x60..0x63), or XFR2TR (0x70..0x72).
+            # Assumption: dedicated TX_PRU RX ID 0x64 uses the same Table 6-107
+            # register layout as RD_ID0/RD_ID1 (TRM §6.4.6.3.1 documents one RX
+            # buffer design without a separate table for 0x64).
+            factories = {
+                MACAccelerator.DEVICE_ID: lambda: MACAccelerator(self.registers),
+                CRCAccelerator.DEVICE_ID: lambda: CRCAccelerator(self.registers),
+                **{device_id: (lambda xid=device_id: BSwapAccelerator(self.registers, xid))
+                   for device_id in (BSWAP_BYTE_ORDER, BSWAP_4_8, BSWAP_4_16)},
+                TX_PRU_RD_ID: lambda: XFR2VBUSReadAccelerator(self.vbus_memory, TX_PRU_RD_ID),
+            }
+        else:
+            xfrdma_bridge = XFRDMABridge()
+            factories = {
+                MACAccelerator.DEVICE_ID: lambda: MACAccelerator(self.registers),
+                CRCAccelerator.DEVICE_ID: lambda: CRCAccelerator(self.registers),
+                **{device_id: (lambda xid=device_id: XFRDMAAccelerator(xfrdma_bridge, xid))
+                   for device_id in (XFRDMA_STATUS_ID, *XFRDMA_THREAD_IDS)},
+                **{device_id: (lambda xid=device_id: BSwapAccelerator(self.registers, xid))
+                   for device_id in (BSWAP_BYTE_ORDER, BSWAP_4_8, BSWAP_4_16)},
+                **{device_id: (lambda xid=device_id: XFR2VBUSReadAccelerator(self.vbus_memory, xid))
+                   for device_id in (RD_ID0, RD_ID1)},
+                **{device_id: (lambda xid=device_id: XFR2VBUSWriteAccelerator(self.vbus_memory, xid))
+                   for device_id in (WR_ID0, WR_ID1)},
+            }
         self.accelerators: dict[int, Accelerator] = {
             xid: factory() for xid, factory in factories.items()
             if xid in self.capabilities.broadside_ids
@@ -214,6 +234,14 @@ class PRUCore:
             for inst in instructions
         ]
 
+    def _check_iram_limit(self, word_count: int) -> None:
+        if self.iram_bytes is not None and word_count * 4 > self.iram_bytes:
+            raise ValueError(
+                f"Program size ({word_count * 4} bytes, {word_count} instructions) "
+                f"exceeds {self.name} IRAM limit of {self.iram_bytes} bytes "
+                f"({self.iram_bytes // 4} instructions, SPRUIM2J 6.4.4.4.1.1)"
+            )
+
     def load_asm(self, source: str, include_paths: list[str] | None = None) -> list[str]:
         """Parse assembly source and load instructions.
 
@@ -229,11 +257,15 @@ class PRUCore:
         """
         errors: list[str] = []
         try:
-            instructions = self._parser.parse_text(source, include_paths)
+            parser = Parser()
+            parser.preprocessor.include_paths = list(self._parser.preprocessor.include_paths)
+            instructions = parser.parse_text(source, include_paths)
+            self._check_iram_limit(len(instructions))
             same_program = (
                 bool(self.instructions)
                 and self._program_key(instructions) == self._program_key(self.instructions)
             )
+            self._parser = parser
             self.instructions = instructions
             self.fault = None  # a fault belongs to the program that raised it
             if not same_program:
@@ -259,6 +291,7 @@ class PRUCore:
         from .disassembler import disassemble
         errors: list[str] = []
         try:
+            self._check_iram_limit(len(text_words))
             syms = symbols or {}
             instructions = disassemble(text_words, syms)
             if data_bytes:
@@ -658,13 +691,15 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xin_shifted(device_id, start_reg, length, start_byte)
             else:
-                if not self.xfr.supports(device_id):
+                if not self.xfr.supports(device_id, core_name=self.name):
                     self._note_unsupported_xfr("XIN", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
-                data = self.xfr.xin(device_id, xfr_offset, length)
+                data = self.xfr.xin(device_id, xfr_offset, length, core_name=self.name)
                 self._write_registers_from_bytes(start_reg, data, start_byte)
 
         elif op == "XOUT":
@@ -684,14 +719,16 @@ class PRUCore:
                     self.counters.stall_cycles += 1
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xout_shifted(device_id, start_reg, length, start_byte)
             else:
-                if not self.xfr.supports(device_id):
+                if not self.xfr.supports(device_id, core_name=self.name):
                     self._note_unsupported_xfr("XOUT", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
                 data = self._read_registers_to_bytes(start_reg, length, start_byte)
-                self.xfr.xout(device_id, xfr_offset, data)
+                self.xfr.xout(device_id, xfr_offset, data, core_name=self.name)
 
         elif op == "XCHG":
             # XCHG device_id, &reg, length
@@ -714,14 +751,16 @@ class PRUCore:
             elif device_id not in self.capabilities.broadside_ids:
                 self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 self._write_registers_from_bytes(start_reg, bytes(length), start_byte)
-            elif self.xfr.xfr_shift_en and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2):
+            elif (self.xfr.xfr_shift_en
+                  and device_id in (SPAD_BANK0, SPAD_BANK1, SPAD_BANK2)
+                  and self.xfr.supports(device_id, core_name=self.name)):
                 self._xchg_shifted(device_id, start_reg, length, start_byte)
             else:
-                if not self.xfr.supports(device_id):
+                if not self.xfr.supports(device_id, core_name=self.name):
                     self._note_unsupported_xfr("XCHG", device_id, start_reg, start_byte, length)
                 xfr_offset = (start_reg - 2) * 4 + start_byte if device_id == IPC_SPAD else start_reg * 4 + start_byte
                 data = self._read_registers_to_bytes(start_reg, length, start_byte)
-                old_data = self.xfr.xchg(device_id, xfr_offset, data)
+                old_data = self.xfr.xchg(device_id, xfr_offset, data, core_name=self.name)
                 self._write_registers_from_bytes(start_reg, old_data, start_byte)
 
         # ---- Control -----------------------------------------------------
@@ -1091,18 +1130,19 @@ class PRUCore:
                       start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
             data = self._read_registers_to_bytes(reg, count, byte)
-            self.xfr.xout(device_id, offset, data)
+            self.xfr.xout(device_id, offset, data, core_name=self.name)
 
     def _xin_shifted(self, device_id: int, start_reg: int, length: int,
                      start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
-            self._write_registers_from_bytes(reg, self.xfr.xin(device_id, offset, count), byte)
+            self._write_registers_from_bytes(
+                reg, self.xfr.xin(device_id, offset, count, core_name=self.name), byte)
 
     def _xchg_shifted(self, device_id: int, start_reg: int, length: int,
                       start_byte: int) -> None:
         for reg, byte, offset, count in self._shifted_chunks(start_reg, start_byte, length):
             data = self._read_registers_to_bytes(reg, count, byte)
-            old_data = self.xfr.xchg(device_id, offset, data)
+            old_data = self.xfr.xchg(device_id, offset, data, core_name=self.name)
             self._write_registers_from_bytes(reg, old_data, byte)
 
     # ------------------------------------------------------------------

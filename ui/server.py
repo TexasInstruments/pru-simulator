@@ -76,7 +76,7 @@ _execution_cores = ["pru0"]
 
 def _selected_execution_cores():
     global _execution_cores
-    available = [name for name in ("pru0", "pru1", "rtu0", "rtu1") if name in sim.cores]
+    available = [name for name in ("pru0", "pru1", "rtu0", "rtu1", "tx_pru0", "tx_pru1") if name in sim.cores]
     _execution_cores = [name for name in available if name in _execution_cores] or available[:1]
     return list(_execution_cores)
 
@@ -131,7 +131,9 @@ def _device_api_for_current_sim() -> PRUSimulatorMCP:
 
 # ---- Step history (for step-back) ----------------------------------------
 _MAX_HISTORY = 500
-_history: dict[str, list] = {"pru0": [], "rtu0": [], "pru1": [], "rtu1": []}
+_history: dict[str, list] = {
+    "pru0": [], "rtu0": [], "pru1": [], "rtu1": [], "tx_pru0": [], "tx_pru1": [],
+}
 _history_order: list[tuple[str, dict]] = []
 # Memory bytes from the last snapshot; unchanged regions are reused as
 # immutable bytes instead of copied again.
@@ -190,6 +192,7 @@ def _snapshot_core(c) -> dict:
         "loopback_mask": c.io_port.loopback_mask,
         "gpo_drive_mask": c.io_port.gpo_drive_mask,
         "gpio_loopback_mask": c.io_port.loopback_mask,
+        "host_interrupts": c.io_port.host_interrupts,
         "cycles": c.counters.cycles,
         "stall_cycles": c.counters.stall_cycles,
         "instruction_count": c.counters.instruction_count,
@@ -250,6 +253,7 @@ def _restore_core(c, snap: dict) -> None:
     c.io_port.gpi = snap["gpi"]
     c.io_port.loopback_mask = snap.get("loopback_mask", c.io_port.loopback_mask)
     c.io_port.gpo_drive_mask = snap.get("gpo_drive_mask", c.io_port.gpo_drive_mask)
+    c.io_port.host_interrupts = snap.get("host_interrupts", c.io_port.host_interrupts)
     c.counters.cycles = snap["cycles"]
     c.counters.stall_cycles = snap["stall_cycles"]
     c.counters.instruction_count = snap["instruction_count"]
@@ -727,8 +731,6 @@ async def websocket_endpoint(websocket: WebSocket):
                 websocket.capture = bool(msg.get("enabled", False))
                 await websocket.send_json({"type": "capture_subscription", "enabled": websocket.capture})
             elif action == "load":
-                _clear_history()
-                sim._scenario = None
                 filename = msg.get("filename")
                 include_paths = None
                 if filename and isinstance(filename, str) and '\\' not in filename and len(filename) <= 300:
@@ -747,10 +749,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 errors = sim.load(core, msg["source"], include_paths)
                 if errors:
                     await websocket.send_json({"type": "error", "errors": errors})
+                else:
+                    _clear_history()
+                    sim._scenario = None
                 await _send_state(websocket, core)
             elif action == "load_elf":
-                _clear_history()
-                sim._scenario = None
                 # ELF binary sent as base64-encoded string
                 elf_b64 = msg.get("data", "")
                 try:
@@ -761,6 +764,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 errors = sim.load_elf(core, elf_data)
                 if errors:
                     await websocket.send_json({"type": "error", "errors": errors})
+                else:
+                    _clear_history()
+                    sim._scenario = None
                 await _send_state(websocket, core)
             elif action == "unload":
                 _clear_history()
@@ -811,7 +817,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 sim.hard_reset()
                 await _send_state(websocket, core)
             elif action == "set_input":
-                sim.set_input(core, msg["pin"], bool(msg["value"]))
+                try:
+                    sim.set_input(core, msg["pin"], bool(msg["value"]))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
                 await _send_state(websocket, core)
             elif action == "get_state":
                 await _send_state(websocket, core, view_only=True)
@@ -882,7 +891,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 c.registers.write_full(idx, val)
                 if idx == 30:
                     c.io_port.write_r30(val)
-                elif idx == 31:
+                elif idx == 31 and c.io_port.has_gpio_pins:
                     c.io_port.set_gpi_word(val)
                 await _send_state(websocket, core)
             elif action == "step_back":
@@ -1096,7 +1105,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 sim.memory.write(addr, value.to_bytes(4, 'little'))
                 await _send_state(websocket, core)
             elif action == "set_loopback":
-                sim.set_loopback(core, int(msg["group"]), bool(msg["enabled"]))
+                try:
+                    sim.set_loopback(core, int(msg["group"]), bool(msg["enabled"]))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
             elif action == "gpcfg_write":
                 sim.gpcfg_write(core, int(msg.get("mux_sel", 0)))
                 await _send_state(websocket, core)
@@ -1214,20 +1226,23 @@ async def websocket_endpoint(websocket: WebSocket):
                 frames = int(msg.get("frames", 1))
                 pru = sim._get_core(core)
                 trigger_cycle = pru.counters.cycles + 5
-                sim.uart_inject(
-                    core=core,
-                    pin=pin,
-                    payload=payload,
-                    baudrate=baudrate,
-                    trigger_cycle=trigger_cycle,
-                    frames=frames,
-                )
-                await websocket.send_text(json.dumps({
-                    "type": "uart_inject_ok",
-                    "trigger_cycle": trigger_cycle,
-                    "payload_len": len(payload),
-                    "frames": frames,
-                }))
+                try:
+                    sim.uart_inject(
+                        core=core,
+                        pin=pin,
+                        payload=payload,
+                        baudrate=baudrate,
+                        trigger_cycle=trigger_cycle,
+                        frames=frames,
+                    )
+                    await websocket.send_text(json.dumps({
+                        "type": "uart_inject_ok",
+                        "trigger_cycle": trigger_cycle,
+                        "payload_len": len(payload),
+                        "frames": frames,
+                    }))
+                except ValueError as ve:
+                    await websocket.send_json({"type": "error", "tag": "gpio", "errors": [str(ve)]})
             else:
                 await websocket.send_json({"type": "error", "tag": "ws",
                                            "errors": [f"unknown action {action!r}"]})
@@ -1255,8 +1270,8 @@ def _read_crc(core) -> dict:
     return read_crc(core)
 
 
-def _read_spad(sim_obj) -> dict:
-    return read_spad(sim_obj)
+def _read_spad(sim_obj, core: str | None = None) -> dict:
+    return read_spad(sim_obj, core)
 
 
 def _io_mode(core, sd_data=None, perif_data=None, mux_sel=None) -> str:
@@ -1442,7 +1457,7 @@ def _state(core, at_breakpoint=False, captured=False):
     regs[31] = c.io_port.read_r31()
     # GPO pins derived from R30 register value (avoids drift after reset)
     r30 = c.registers.read_full(30)
-    gpo_pins = [(r30 >> i) & 1 for i in range(20)]
+    gpo_pins = [(r30 >> i) & 1 for i in range(20)] if c.io_port.has_gpio_pins else []
     sd_data = sim.sd_state(core)
     perif_data = sim.perif_state(core)
     i2c_data = sim.i2c_state(core)
@@ -1504,7 +1519,7 @@ def _state(core, at_breakpoint=False, captured=False):
         },
         "instructions": [{"addr": i.address, "text": i.source_text} for i in c.instructions],
         "labels": dict(c._parser.labels),   # name -> word address
-        "spad": _read_spad(sim),
+        "spad": _read_spad(sim, core),
         "xfr_shift_en": sim.xfr.xfr_shift_en,
         "mac": _read_mac(c),
         "crc": _read_crc(c),

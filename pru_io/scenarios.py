@@ -143,9 +143,10 @@ def apply_scenario(sim, name: str, device_api, config: dict | None = None) -> Sc
         # and external UART stimulus, both incompatible with these SSI pins.
         sim.gpcfg_write(core, 0)
         sim.cores[core].io_port.uart_generator = None
-        sim.set_gpio_drive_mask(core, _PIN_MASK)
-        for group in range(5):
-            sim.set_loopback(core, group, False)
+        if sim.cores[core].io_port.has_gpio_pins:
+            sim.set_gpio_drive_mask(core, _PIN_MASK)
+            for group in range(5):
+                sim.set_loopback(core, group, False)
     sim.memory.write(ssi_abi.CONFIG_ADDRESS, bytes(
         ssi_abi.EMULATOR_ADDRESS + ssi_abi.EMULATOR_SIZE - ssi_abi.CONFIG_ADDRESS))
     # Hardware reset clears IEP registers, keeping the selected external rate.

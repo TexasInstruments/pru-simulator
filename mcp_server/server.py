@@ -311,6 +311,7 @@ class PRUSimulatorMCP:
             pin_prefix = next((prefix for prefix in ("pin:", "gpi:", "gpo:")
                                if condition.startswith(prefix)), None)
             if pin_prefix:
+                c.io_port._require_gpio_pins()
                 pin, value = condition[len(pin_prefix):].split("==", 1)
                 index = int(pin, 0)
                 target = int(value, 0)
@@ -704,7 +705,7 @@ class PRUSimulatorMCP:
             },
             "mac": read_mac(c),
             "crc": read_crc(c),
-            "spad": read_spad(sim),
+            "spad": read_spad(sim, core),
             "xfr_shift_en": sim.xfr.xfr_shift_en,
             "constant_table": sim.constant_table_view(core),
             "device_bus": sim.device_state() if sim.device_bus.active else None,

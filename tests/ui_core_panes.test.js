@@ -188,3 +188,75 @@ test('Use reveals a core that was hidden in Source and Registers', () => {
   assert.deepEqual(paneCores(d.sourcePanes).sort(), ['pru0', 'rtu0']);
   assert.deepEqual(paneCores(d.regBody).sort(), ['pru0', 'rtu0']);
 });
+
+test('six cores render into source and register panes with CSS 5/6-pane rules', () => {
+  const six = ['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1'];
+  const d = dashboard({ used: six, shown: six, focus: 'pru0' });
+  d.context.availableCores = six;
+  d.context.renderCorePanes();
+  assert.equal(d.sourcePanes.dataset.count, '6');
+  assert.equal(d.regBody.dataset.count, '6');
+  assert.deepEqual(paneCores(d.sourcePanes), six);
+  assert.deepEqual(paneCores(d.regBody), six);
+  const css = read('cores.css');
+  assert.match(css, /\.source-panes\[data-count="5"\],\.source-panes\[data-count="6"\]/);
+  assert.match(css, /\.register-panes\[data-count="5"\],\.register-panes\[data-count="6"\]/);
+  assert.match(css, /--core-tx_pru0:/);
+  assert.match(css, /--core-tx_pru1:/);
+});
+
+test('wider hover bridge applies only to six-core targets; AM261x uses base 602px rule', () => {
+  const css = read('cores.css');
+  assert.match(css, /\.cores-hover-bridge\s*\{[^}]*\bwidth:602px;/);
+  assert.match(css, /@media \(min-width:761px\)\s*\{\s*\.cores-hover-bridge\.six-cores\s*\{\s*width:860px;\s*\}\s*\}/);
+
+  const cls = new Set();
+  class DeckStub {
+    constructor(sel = '') {
+      this.sel = sel; this.kids = new Map(); this.attrs = {}; this.style = { setProperty() {} };
+      this.textContent = ''; this.disabled = false; this.hidden = false; this.children = [];
+      this.firstChild = { classList: { toggle() {} } };
+      this.classList = {
+        toggle: (name, flag) => {
+          if (this.sel === '#cores-deck') { if (flag) cls.add(name); else cls.delete(name); }
+        },
+      };
+    }
+    querySelector(sel) {
+      if (!this.kids.has(sel)) this.kids.set(sel, new DeckStub(sel));
+      return this.kids.get(sel);
+    }
+    closest() { return this; }
+    addEventListener() {}
+    setAttribute(k, v) { this.attrs[k] = v; }
+    appendChild(c) { this.children.push(c); return c; }
+    replaceChildren() { this.children = []; }
+    getBoundingClientRect() { return { bottom: 0, width: 0 }; }
+  }
+  const deckCtx = vm.createContext({
+    PruCores: { ORDER: ['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1'] },
+    document: { createElement: () => new DeckStub('el'), addEventListener() {} },
+    window: { addEventListener() {} },
+    matchMedia: () => ({ matches: true }),
+    setTimeout,
+  });
+  vm.runInContext(`${read('cores-deck.js')}; globalThis.createCoresDeck = createCoresDeck;`, deckCtx);
+  const deck = deckCtx.createCoresDeck(new DeckStub('root'), { action() {}, setClock() {} });
+  const updateWith = avail => deck.update({
+    selection: { used: ['pru0'], shown: ['pru0'], focus: 'pru0' },
+    available: avail,
+    states: {},
+    clocks: { mhz: 200, choices_mhz: [200] },
+    running: false,
+    busy: false,
+  });
+
+  updateWith(['pru0', 'pru1']);
+  assert.equal(cls.has('six-cores'), false, 'AM261x keeps base 602px bridge width');
+  updateWith(['pru0', 'rtu0', 'pru1', 'rtu1']);
+  assert.equal(cls.has('six-cores'), false, '4-core targets keep base 602px bridge width');
+  updateWith(['pru0', 'rtu0', 'pru1', 'rtu1', 'tx_pru0', 'tx_pru1']);
+  assert.equal(cls.has('six-cores'), true, '6-core ICSSG targets enable 860px bridge width');
+  updateWith(['pru0', 'pru1']);
+  assert.equal(cls.has('six-cores'), false, 'switching back to AM261x removes 860px width');
+});

@@ -1047,19 +1047,36 @@ def test_first_load_clears_breakpoints_set_before_any_program(first_load):
 @pytest.mark.parametrize(
     "load",
     [
-        lambda core: core.load_asm("ldi r1\n"),
+        lambda core: core.load_asm("bad_lbl:\n    ldi r1\n"),
+        lambda core: core.load_asm("bad_lbl:\n    .struct S\n    .u32 x\n"),
         lambda core: core.load_binary(["not a word"], b"", 0),
         lambda core: core.load_binary([], b"x", 0xF0000000),
     ],
-    ids=["load_asm", "bad_disassembly", "unmapped_data"],
+    ids=["load_asm", "preprocessor_error", "bad_disassembly", "unmapped_data"],
 )
 def test_a_failed_load_keeps_the_previous_programs_breakpoints(load):
-    """A load that fails installs nothing, so existing breakpoints stay in place."""
-    core = make_core("ldi r0, 1\nldi r1, 2\nhalt")
+    """A load that fails installs nothing, so existing breakpoints and labels stay in place."""
+    core = make_core("orig_lbl:\n    ldi r0, 1\n    ldi r1, 2\n    halt")
     core.breakpoints.update({1, 2})
+    orig_instructions = list(core.instructions)
 
     assert load(core) != []
     assert core.breakpoints == {1, 2}
+    assert core.instructions == orig_instructions
+    assert core._parser.labels == {"orig_lbl": 0}
+
+
+def test_failed_asm_load_after_binary_preserves_binary_labels():
+    """A failed assembly load after load_binary keeps the binary's symbols and instructions."""
+    mem = MemoryBus()
+    mem.add_region(MemoryRegion("DRAM0", 0x0000, 0x2000, 2, 1, 0))
+    core = PRUCore("TX_PRU0", mem, XFRBus(), IOPort(has_gpio_pins=False), iram_bytes=6144)
+    assert core.load_binary([0x10000000, 0x2A000000], symbols={0: "elf_entry"}) == []
+    assert core._parser.labels == {"elf_entry": 0}
+
+    assert core.load_asm("over_lbl:\n" + ("    nop\n" * 1536) + "    halt\n") != []
+    assert core._parser.labels == {"elf_entry": 0}
+    assert len(core.instructions) == 2
 
 
 def test_reset_preserves_breakpoints_for_the_loaded_program():

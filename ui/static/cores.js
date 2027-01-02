@@ -2,7 +2,7 @@
 
 // Pure selection state shared by the deck, inspectors, and execution controls.
 globalThis.PruCores = (() => {
-  const ORDER = Object.freeze(['pru0', 'pru1', 'rtu0', 'rtu1']);
+  const ORDER = Object.freeze(['pru0', 'pru1', 'rtu0', 'rtu1', 'tx_pru0', 'tx_pru1']);
 
   function targetCores(available) {
     const cores = ORDER.filter(core => Array.isArray(available) && available.includes(core));
