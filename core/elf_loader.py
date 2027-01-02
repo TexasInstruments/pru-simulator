@@ -12,6 +12,7 @@ SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_NOBITS = 8
 SHF_ALLOC = 0x2
+SHF_EXECINSTR = 0x4
 
 
 @dataclass
@@ -139,7 +140,10 @@ def load_elf(data: bytes) -> ElfImage:
             continue
         if not (s['flags'] & SHF_ALLOC):
             continue
-        if s['name'].startswith('.text'):
+        # Code lives in instruction RAM, a separate address space that also
+        # starts at 0. An executable section under another name must not be
+        # written over data RAM.
+        if s['name'].startswith('.text') or s['flags'] & SHF_EXECINSTR:
             continue
         data_sections.append((s['addr'],
                               data[s['offset']:s['offset'] + s['size']]))

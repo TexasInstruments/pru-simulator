@@ -498,7 +498,7 @@ class Simulator:
         try:
             image = load_elf(elf_data)
             errors = self._get_core(core).load_binary(
-                image.text_words, image.data_bytes, image.data_addr, image.symbols)
+                image.text_words, symbols=image.symbols, data_sections=image.data_sections)
         except ElfParseError as exc:
             errors.append(str(exc))
         except Exception as exc:  # noqa: BLE001
