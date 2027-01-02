@@ -15,6 +15,7 @@ from fractions import Fraction
 from core.pru_core import PRUCore
 from core.device_capabilities import get_device_capabilities
 from perif.pwm import IcssgPwm
+from perif.mdio import MDIO_BASE, MDIO_SIZE, MdioController, MdioPhy
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
@@ -171,6 +172,24 @@ class PwmRegisterRegion(MemoryRegion):
     def write(self, addr: int, data: bytes) -> None:
         self._check_bounds(addr, length=len(data))
         self._pwm.write(addr - self.base_addr + 0x130, data)
+
+
+class MdioRegisterRegion(MemoryRegion):
+    """ICSS MII MDIO register block at PRU-local 0x32400."""
+
+    BASE_ADDR = MDIO_BASE
+
+    def __init__(self, mdio: MdioController):
+        super().__init__("ICSS_MDIO", self.BASE_ADDR, MDIO_SIZE, 2, 1, 0)
+        self._mdio = mdio
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        return self._mdio.read(addr - self.base_addr, length)
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        self._mdio.write(addr - self.base_addr, data)
 
 
 class ConstantTableRegisterRegion(MemoryRegion):
@@ -348,12 +367,20 @@ class Simulator:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
             self.pwm = IcssgPwm(self.iep)
             self.memory.add_region(PwmRegisterRegion(self.pwm))
+        if self.capabilities.mdio:
+            self.mdio = MdioController(
+                self.iep, am64x_measured=self.target.lower() in ("am243x", "am64x")
+            )
+            self.memory.add_region(MdioRegisterRegion(self.mdio))
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
+        mdio = self.mdio if self.capabilities.mdio else None
         for name, core in self.cores.items():
             core.iep = self.iep
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
+                if mdio is not None and mdio.needs_sync:
+                    mdio.advance_to(self.iep.global_time_units)
 
             core.cycle_observer = observe_cycles
 
@@ -714,6 +741,22 @@ class Simulator:
         perif = self._get_core(core).io_port.perif
         return perif.get_state() if perif is not None else None
 
+    def attach_phy(self, addr: int, phy: MdioPhy | None = None) -> MdioPhy:
+        """Attach an MDIO PHY model at MDIO address 0..31."""
+        if not hasattr(self, "mdio"):
+            raise ValueError(f"Target {self.target} does not have an MDIO module")
+        return self.mdio.attach_phy(addr, phy)
+
+    def detach_phy(self, addr: int) -> None:
+        """Detach any MDIO PHY model at MDIO address 0..31."""
+        if not hasattr(self, "mdio"):
+            raise ValueError(f"Target {self.target} does not have an MDIO module")
+        self.mdio.detach_phy(addr)
+
+    def mdio_state(self) -> dict | None:
+        """Return MDIO controller summary, or None if not present on target."""
+        return self.mdio.get_state() if hasattr(self, "mdio") else None
+
     def i2c_attach(self, core: str, enabled: bool, address: int = 0x23) -> None:
         """Attach or detach a TCA9538 device model on *core*'s SCL/SDA
         (R30/R31 bits 0/1)."""
@@ -828,6 +871,8 @@ class Simulator:
         self.iep.hardware_reset()
         if hasattr(self, "pwm"):
             self.pwm.reset()
+        if hasattr(self, "mdio"):
+            self.mdio.reset()
         for core in self.cores.values():
             core.reset()
             core.constant_table.reset_ctrl()

@@ -444,6 +444,8 @@ class PRUSimulatorMCP:
                 rng_state = random.getstate()
                 try:
                     projected = copy.deepcopy(self.sim)
+                    if hasattr(projected, "mdio"):
+                        projected.mdio.on_interrupt = None
                     projected_core = projected.cores[core]
                     projected_core.step()
                 finally:

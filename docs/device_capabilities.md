@@ -14,12 +14,16 @@ ICSSG silicon but is not simulated. ICSSG (AM243x, AM64x) is V4; ICSSM
 (AM261x, AM263x) is V3, per the OpenPRU PRU Assembly Instruction Cheat Sheet
 (`docs/PRU Assembly Instruction Cheat Sheet.md`, "Devices by Core Revision").
 
-| Target | Core version | Broadside ID set below | RTU | TX_PRU | `icssg_pwm` | Source |
-|---|---|---|---|---|---|---|
-| AM243x | V4 | ICSSG | true | true | true | SPRUIM2J §§6.4.1–6.4.4, Table 6-60, §6.4.10 (PWM) |
-| AM64x | V4 | ICSSG | true | true | true | SPRUIM2J covers both AM64x and AM243x, same sections |
-| AM261x | V3 | ICSSM | false | false | false | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported); V3 per the OpenPRU instruction cheat sheet, which supersedes the V4 statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
-| AM263x | V3 | ICSSM | false | false | false | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
+| Target | Core version | Broadside ID set below | RTU | TX_PRU | `icssg_pwm` | `mdio` | Source |
+|---|---|---|---|---|---|---|---|
+| AM243x | V4 | ICSSG | true | true | true | true | SPRUIM2J §§6.4.1–6.4.4, Table 6-60, §6.4.10 (PWM), §6.4.12 (MDIO) |
+| AM64x | V4 | ICSSG | true | true | true | true | SPRUIM2J covers both AM64x and AM243x, same sections |
+| AM261x | V3 | ICSSM | false | false | false | true | SPRUJB6B §§7.3.1–7.3.4, Table 7-35; §7.3.1.2 (integrated PWM module not supported), §7.3.11 (MDIO); V3 per the OpenPRU instruction cheat sheet, which supersedes the V4 statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32#issuecomment-6115296936) |
+| AM263x | V3 | ICSSM | false | false | false | true | Inferred from the AM261x table (SPRUJB6B Table 7-35) plus the hardware-owner statement in [#32](https://github.com/TexasInstruments/pru-simulator/issues/32) that AM261x/AM263x ICSSM are equivalent; no AM263x TRM was reviewed |
+| AM62x | V3 | ICSSM | false | false | false | false | Copied from the AM261x profile, not verified on hardware. MDIO is not modelled (the readme lists it as N/A) |
+
+The `mdio` flag means the ICSS MII MDIO module at PRU-local 0x32400. With the flag
+false, no MDIO model is instantiated.
 
 The PWM flag means the **ICSSG PWM module**, not SoC ePWM or firmware-generated
 PWM. With the flag false no PWM peripheral is instantiated. The PWM CFG words
