@@ -44,13 +44,15 @@ ICSSG adds these IDs (SPRUIM2J Table 6-60, pp.572–573):
 
 | Widget | IDs |
 |---|---|
-| SUM32, stitch FIFO, queue pointer | 2, 8, 9, 38, 39, 47, 49 |
+| SUM32 (modelled per core on PRU0/1 and RTU0/1; BS RAM snoop store and the 3 NOPs needed before the XIN unmodelled) | 2, 38, 39, 47, 49 |
+| Stitch FIFO, queue pointer (both unmodelled) | 8, 9 |
 | IPC SPAD, RX classifier | 15, 22 |
 | FDB / broadside RAM / RX data, depending on core and mode | 30–35, 38, 48, 49 |
 | XFR2PSI and shared access | 0x50–0x54, 0x58, 0x59 |
 | TX_PRU XFR2VBUS read | 0x64 |
 | XFR2TR | 0x70–0x72 |
-| Spinlock, BSWAP, queue empty | 0x90, 0xA0–0xA2, 0xF0 |
+| Spinlock (modelled subsystem-wide, 64 flags; `SPINLOCK_FEED_REQ[63:0]` sticky bitmask/hook exposed, INTC routing not connected) | 0x90 |
+| BSWAP; queue empty (0xF0, unmodelled) | 0xA0–0xA2, 0xF0 |
 
 The fourth PSI receive thread, 0x54, supplements Table 6-60's abbreviated
 0x50–0x53 range: Table 6-108 (XFR STATUS has four `rx_ready`/`tx_ready` bits,
@@ -61,9 +63,13 @@ observations documented in `xfr/xfrdma_accelerator.py`, justify it.
 ## Absent and unmodelled transfers
 
 AM261x/AM263x instantiate only MAC, CRC and XFR2VBUS accelerators. Shared SPAD
-banks remain available. They have no BSWAP, PSI DMA, IPC SPAD or XFR2TR; the
-simulator now exposes only PRU0 and PRU1 on those targets. ICSSG's existing
-accelerators and four simulated PRU/RTU cores remain available.
+banks remain available. They have no SUM32, Spinlock, BSWAP, PSI DMA, IPC SPAD
+or XFR2TR; the simulator now exposes only PRU0 and PRU1 on those targets. ICSSG's
+existing accelerators (including SUM32 and Spinlock) and four simulated PRU/RTU
+cores remain available. TI MCU+ SDK header `cslr_icss_m.h` confirms ICSSM has no
+SUM32 registers and defines no fields on `CFG` `SPIN_LOCK0`/`SPIN_LOCK1`
+(`0x170`/`0x174`; `SPIN_CFG_REG` at `0x38` resets to `0x0`), consistent with
+SPRUJB6B Table 7-35 omitting SUM32 and broadside Spinlock `0x90`.
 
 The web UI follows this: on those targets the scratchpad state has no IPC
 bank and the IPC toggle is hidden.
