@@ -285,8 +285,13 @@ class Simulator:
         # Every core runs at the one configured rate.
         pru_clock_mhz = float(pru_clock)
         self._pru_clock_mhz = pru_clock_mhz
+        # ICSSG CORE_SYNC_REG[0] (0 = core clock asynchronous to the SoC bus).
+        # Optional; only the XFR2VBUS read latency uses it, and only on
+        # AM243x/AM64x.  Absent = the 250 MHz synchronous latencies.
+        core_sync = self._parse_core_sync(dev.get("core_sync"), target)
         for core in self.cores.values():
             core.clock_mhz = pru_clock_mhz
+            core.core_sync = core_sync
             core.io_port.sd_filter = SigmaDeltaFilter(pru_clock_mhz=pru_clock_mhz)
 
         # Wire SD registers into memory bus (pru0 owns the register region)
@@ -459,6 +464,19 @@ class Simulator:
                         continue
                     table.set(n, int(val, 0))
         return table
+
+    @staticmethod
+    def _parse_core_sync(value, target: str) -> int | None:
+        """``[device] core_sync``: 0, 1 or absent (None)."""
+        if value is None:
+            return None
+        text = str(value).split("#", 1)[0].strip()
+        if text not in ("0", "1"):
+            raise ValueError(f"[device] core_sync must be 0 or 1, got {text!r}")
+        if target.lower() not in ("am243x", "am64x"):
+            raise ValueError(
+                f"[device] core_sync is only used on AM243x/AM64x, not {target}")
+        return int(text)
 
     def _get_device_config(self, config_path: str) -> dict:
         """Read [device] section from config file."""

@@ -142,6 +142,9 @@ Clock keys in the `[device]` section:
 |---|---|---|
 | `pru_clock_mhz` | every PRU/RTU core, and the IEP OCP clock | 200 |
 | `iep_clock_mhz` | IEP while ICSS CFG `IEPCLK` bit 0 is clear | 200 |
+| `core_sync` | AM243x/AM64x only: ICSSG `CORE_SYNC_REG[0]`, used by the XFR2VBUS read latency (`0` selects the asynchronous latencies measured at the core clock nearest to `pru_clock_mhz`) | absent = 250 MHz synchronous latencies |
+
+XFR2VBUS read latency per clock setting, what was measured and what was not: [docs/xfr2vbus-read-latency-clock.md](docs/xfr2vbus-read-latency-clock.md).
 
 Omitting `pru_clock_mhz` preserves the simulator's 200 MHz core default; all PRU and RTU cores always share this one frequency (the removed `pru1_clock_mhz` key is rejected with an error). Explicitly configured rates, including 250 MHz, remain unchanged. The external IEP defaults independently to 200 MHz, the rate the TRM gives for ICSSG_IEP_CLK (SPRUIM2J §6.4.13.2.4). Core and IEP clocks remain independently configurable, including positive fractional MHz values, and changing the core speed leaves the external IEP clock unchanged. Firmware's IEPCLK register selects which configured source drives the timer.
 

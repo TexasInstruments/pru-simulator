@@ -109,7 +109,7 @@ through `xout()`).
 | R18[1] | XIN | RD_CMD_FL | 0=Empty, 1=Occupied, pops only once data has arrived | 1 while the read is in flight (silicon: status 0x0B) |
 | R18[2] | XIN | RD_DATA_FL | 0=Empty, 1=Occupied | 1 once the data has landed, until popped (silicon: status 0x05) |
 | R18[3] | XIN | RD_MST_REQ | 1 = last data still in flight | 1 while the read is in flight |
-| R20:R19 | XOUT | RD_ADDR | 48-bit; R20=upper16, R19=lower32; writing R19 submits the command | writing R19 triggers `_issue_read()`; writing R20 alone only updates the latch; one XOUT from `&R18` may carry config + address (silicon, open-pru FFT idiom) |
+| R20:R19 | XOUT | RD_ADDR | 48-bit; R20=upper16, R19=lower32; writing R19 submits the command | writing R19 triggers `_issue_read()`; writing R20 alone only updates the latch; one XOUT from `&R18` may carry config + address (silicon, open-pru FFT idiom); a 32/64-byte read is accepted at any 8-byte-aligned address, other misalignments are rejected (silicon, [read latency and alignment](xfr2vbus-read-latency-clock.md)) |
 
 ## Hardware behaviour (§6.4.6.3.1.1-.4, lines 7350-7382)
 
