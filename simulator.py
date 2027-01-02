@@ -394,10 +394,12 @@ class Simulator:
                 iep=self.iep,
                 rx_at_first_stop_bit=_device_flag(
                     dev, "uart_rx_first_stop_bit", target.lower() == "am261x"),
-                thre_delay_clocks=_device_number(
-                    dev, "uart_thre_delay_clocks", 4 if target.lower() == "am261x" else 0),
+                thre_delay_ticks=_device_number(
+                    dev, "uart_thre_delay_ticks", 2 if target.lower() == "am261x" else 0),
                 cts_lag_clocks=_device_number(
                     dev, "uart_cts_lag_clocks", 4 if target.lower() == "am261x" else 0),
+                dr_early_ticks=_device_number(dev, "uart_dr_early_ticks", 0),
+                break_early_ticks=_device_number(dev, "uart_break_early_ticks", 0),
             )
             self.memory.add_region(UartRegisterRegion(self.uart))
             self.iep.add_reset_listener(self.uart.reset)

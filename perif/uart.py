@@ -152,8 +152,10 @@ class IcssUart0:
         time_provider: Callable[[], Fraction] | None = None,
         iep=None,
         rx_at_first_stop_bit: bool = False,
-        thre_delay_clocks: float = 0,
+        thre_delay_ticks: float = 0,
         cts_lag_clocks: float = 0,
+        dr_early_ticks: float = 0,
+        break_early_ticks: float = 0,
     ):
         clock_hz = Fraction(str(uart_clock_mhz)) * 1_000_000
         if clock_hz <= 0:
@@ -163,12 +165,15 @@ class IcssUart0:
         # the transmitted frame are not detected (TRM, UART0 stop-bit text).
         # Measured on one AM261x board, so off unless the target turns it on.
         self.rx_at_first_stop_bit = bool(rx_at_first_stop_bit)
-        # The THRE interrupt comes back this many UART functional clocks after the
-        # THR to TSR move, not at the THR write (measured on one AM261x board).
-        if thre_delay_clocks < 0:
-            raise ValueError("thre_delay_clocks must not be negative")
-        self.thre_delay_clocks = thre_delay_clocks
-        self._thre_delay_ns = Fraction(str(thre_delay_clocks)) * 1_000_000_000 / clock_hz
+        # Delays in baud ticks (BCLK periods, divisor / UART clock), see docs/hw_uart.md.
+        # THRE (LSR bit and interrupt) comes back this many ticks after the THR to TSR
+        # move, not at the THR write.
+        self.thre_delay_ticks = self._ticks("thre_delay_ticks", thre_delay_ticks)
+        # In loopback DR comes this many ticks before the end of the stop bit.
+        self.dr_early_ticks = self._ticks("dr_early_ticks", dr_early_ticks)
+        # In loopback the break is reported this many ticks before the end of the
+        # character time.
+        self.break_early_ticks = self._ticks("break_early_ticks", break_early_ticks)
         # In loopback the RTS to CTS path trails the other modem lines by this many
         # UART functional clocks (measured on one AM261x board; DTR, OUT1 and OUT2
         # appear at the MCR write).
@@ -181,6 +186,15 @@ class IcssUart0:
         self._standalone_ns = Fraction(0)
         self.on_interrupt: Callable[[bool, int], None] | None = None
         self.reset()
+
+    @staticmethod
+    def _ticks(name: str, value: float) -> Fraction:
+        ticks = Fraction(str(value))
+        # 16 ticks are one bit (13 with MDR.OSM_SEL): an event further away than that
+        # would fall into another bit.
+        if not 0 <= ticks <= 13:
+            raise ValueError(f"{name} must be 0 to 13 baud ticks, got {value}")
+        return ticks
 
     def _now_ns(self) -> Fraction:
         if self._iep is not None:
@@ -236,7 +250,9 @@ class IcssUart0:
         self._msr_deltas = 0
         self._rts_seen = 0                              # RTS as the CTS path sees it
         self._rts_edges: list[tuple[int, Fraction]] = []    # RTS edges on their way to CTS
-        self._brk_at_ns: Fraction | None = None         # loopback break due (LCR.BC set)
+        # Loopback breaks (LCR.BC set) not reported yet: (report time, time from which
+        # clearing BC no longer cancels it).
+        self._brk_due: list[tuple[Fraction, Fraction]] = []
 
         self.tx_history: list[dict] = []
         self._last_irq_state: tuple[bool, int] = (False, _INTID_NONE)
@@ -283,7 +299,7 @@ class IcssUart0:
             or self._tx_rx_early_ns is not None
             or self._thre_int_at_ns is not None
             or bool(self._rts_edges)
-            or self._brk_at_ns is not None
+            or bool(self._brk_due)
         )
 
     def _bit_time_ns(self) -> Fraction:
@@ -292,6 +308,10 @@ class IcssUart0:
         if div == 0:
             return Fraction(0)
         return Fraction(self.oversample * div * 1_000_000_000, self._uart_clock_hz)
+
+    def _tick_ns(self) -> Fraction:
+        """One baud tick (BCLK period) in nanoseconds."""
+        return Fraction(self.divisor * 1_000_000_000, self._uart_clock_hz)
 
     def _tx_frame_duration_ns(self) -> Fraction:
         """TX frame duration per SPRUIM2J §6.4.8.2.3.3 and Table 6-117."""
@@ -346,10 +366,10 @@ class IcssUart0:
                 next_kind = "cts"
                 next_t = self._rts_edges[0][1]
 
-            if (self._brk_at_ns is not None and self._brk_at_ns <= now
-                    and (next_t is None or self._brk_at_ns < next_t)):
+            if (self._brk_due and self._brk_due[0][0] <= now
+                    and (next_t is None or self._brk_due[0][0] < next_t)):
                 next_kind = "brk"
-                next_t = self._brk_at_ns
+                next_t = self._brk_due[0][0]
 
             if self._rx_wire_queue and self._rx_wire_queue[0].end_ns <= now:
                 t_rx = self._rx_wire_queue[0].end_ns
@@ -370,8 +390,8 @@ class IcssUart0:
             elif next_kind == "cts":
                 self._update_msr_inputs(next_t)
             elif next_kind == "brk":
-                self._brk_at_ns = None
-                if self.urrst and self.divisor > 0 and self.loopback_en and self.lcr & _LCR_BC:
+                self._brk_due.pop(0)
+                if self.urrst and self.divisor > 0 and self.loopback_en:
                     # One zero character with BI, FE and DR; PE stays clear (measured with
                     # even parity only). A longer break does not add characters.
                     self._deliver_rx_entry(_RxEntry(0, fe=True, bi=True), next_t)
@@ -408,13 +428,15 @@ class IcssUart0:
         self._tx_rx_early_ns = None
         self._tx_rx_end_ns = now + self._rx_frame_duration_ns()
         self._tx_masked = self._tx_loopback and bool(self.lcr & _LCR_BC)
-        if self._tx_loopback and self.rx_at_first_stop_bit:
-            if self._tx_rx_end_ns < self._tx_done_ns:
-                self._tx_rx_early_ns = self._tx_rx_end_ns
+        if self._tx_loopback:
+            seen = self._tx_rx_end_ns if self.rx_at_first_stop_bit else self._tx_done_ns
+            seen -= self.dr_early_ticks * self._tick_ns()
+            if seen < self._tx_done_ns:
+                self._tx_rx_early_ns = seen
         if not self._tx_fifo:
-            if self._thre_delay_ns:
+            if self.thre_delay_ticks:
                 self._thre_int_pending = False
-                self._thre_int_at_ns = now + self._thre_delay_ns
+                self._thre_int_at_ns = now + self.thre_delay_ticks * self._tick_ns()
             else:
                 self._thre_int_pending = True
 
@@ -574,7 +596,7 @@ class IcssUart0:
                 lsr |= _LSR_FE
             if head.bi:
                 lsr |= _LSR_BI
-        if not self._tx_fifo:
+        if not self._tx_fifo and self._thre_int_at_ns is None:
             lsr |= _LSR_THRE
             if not self._tx_active:
                 lsr |= _LSR_TEMT
@@ -761,17 +783,23 @@ class IcssUart0:
                     and now < self._tx_rx_end_ns):
                 self._tx_masked = True
             if not byte0 & _LCR_BC:
-                self._brk_at_ns = None
+                if self._brk_due and now < self._brk_due[-1][1]:
+                    self._brk_due.pop()
             elif (not old_lcr & _LCR_BC and self.loopback_en and self.urrst
                     and self.divisor > 0):
                 # In loopback the break holds TX low; the receiver reports it after one
                 # character time (start, data, parity and stop bit all low).
-                self._brk_at_ns = now + self._rx_frame_duration_ns()
+                end = now + self._rx_frame_duration_ns()
+                at = end - self.break_early_ticks * self._tick_ns()
+                # The stop bit is sampled in its middle. With the measured report time the
+                # break only has to last that long; without it, until the report (as before).
+                sure = min(at, end - self._bit_time_ns() / 2) if self.break_early_ticks else at
+                self._brk_due.append((at, sure))
 
         elif offset == REG_MCR:
             self.mcr = byte0 & _MCR_MASK
             if not self.loopback_en:
-                self._brk_at_ns = None
+                self._brk_due.clear()
             self._update_msr_inputs()
 
         elif offset == REG_SCR:
@@ -806,7 +834,7 @@ class IcssUart0:
             if not self.urrst:
                 self._rx_fifo.clear()
                 self._rx_wire_queue.clear()
-                self._brk_at_ns = None      # the receiver starts over; a held break has no new edge
+                self._brk_due.clear()       # the receiver starts over; a held break has no new edge
                 self._rto_pending = False
                 self._rto_deadline_ns = None
                 self._lsr_oe = False
@@ -893,7 +921,7 @@ class IcssUart0:
             "msr_deltas": self._msr_deltas,
             "rts_seen": self._rts_seen,
             "rts_edges": list(self._rts_edges),
-            "brk_at_ns": self._brk_at_ns,
+            "brk_due": list(self._brk_due),
             "tx_history": [dict(e) for e in self.tx_history],
             "last_irq_state": self._last_irq_state,
             "standalone_ns": self._standalone_ns,
@@ -933,7 +961,7 @@ class IcssUart0:
         self._msr_deltas = snap["msr_deltas"]
         self._rts_seen = snap.get("rts_seen", 0)
         self._rts_edges = list(snap.get("rts_edges", []))
-        self._brk_at_ns = snap.get("brk_at_ns")
+        self._brk_due = list(snap.get("brk_due", []))
         self.tx_history = [dict(e) for e in snap["tx_history"]]
         self._last_irq_state = snap["last_irq_state"]
         self._standalone_ns = snap["standalone_ns"]

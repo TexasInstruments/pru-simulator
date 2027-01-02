@@ -1095,17 +1095,18 @@ def _uart_sim(tmp_path, target, extra=""):
     return Simulator(str(cfg))
 
 
-@pytest.mark.parametrize("target,expected", [("am261x", 4), ("am243x", 0)])
-def test_thre_delay_and_cts_lag_default_follows_target(tmp_path, target, expected):
+@pytest.mark.parametrize("target,thre,cts", [("am261x", 2, 4), ("am243x", 0, 0)])
+def test_thre_delay_and_cts_lag_default_follows_target(tmp_path, target, thre, cts):
     sim = _uart_sim(tmp_path, target)
-    assert sim.uart.thre_delay_clocks == expected
-    assert sim.uart.cts_lag_clocks == expected
+    assert sim.uart.thre_delay_ticks == thre
+    assert sim.uart.cts_lag_clocks == cts
+    assert sim.uart.dr_early_ticks == sim.uart.break_early_ticks == 0    # off without a [device] line
 
 
 @pytest.mark.parametrize("target,key,attr", [
-    ("am261x", "uart_thre_delay_clocks", "thre_delay_clocks"),
+    ("am261x", "uart_thre_delay_ticks", "thre_delay_ticks"),
     ("am261x", "uart_cts_lag_clocks", "cts_lag_clocks"),
-    ("am243x", "uart_thre_delay_clocks", "thre_delay_clocks"),
+    ("am243x", "uart_thre_delay_ticks", "thre_delay_ticks"),
     ("am243x", "uart_cts_lag_clocks", "cts_lag_clocks"),
 ])
 @pytest.mark.parametrize("value", [0, 3, 5.5])
@@ -1113,8 +1114,15 @@ def test_thre_delay_and_cts_lag_override_is_respected(tmp_path, target, key, att
     # Both directions: switch the rule off on am261x (0), on for am243x (3, 5.5).
     sim = _uart_sim(tmp_path, target, f"{key} = {value}\n")
     assert getattr(sim.uart, attr) == value
-    other = "cts_lag_clocks" if attr == "thre_delay_clocks" else "thre_delay_clocks"
-    assert getattr(sim.uart, other) == (4 if target == "am261x" else 0)   # the other key is untouched
+    other, default = ("cts_lag_clocks", 4) if attr == "thre_delay_ticks" else ("thre_delay_ticks", 2)
+    assert getattr(sim.uart, other) == (default if target == "am261x" else 0)   # the other key is untouched
+
+
+@pytest.mark.parametrize("key", ["uart_thre_delay_ticks", "uart_dr_early_ticks", "uart_break_early_ticks"])
+@pytest.mark.parametrize("value", [-1, 13.5])
+def test_tick_values_outside_one_bit_are_refused(tmp_path, key, value):
+    with pytest.raises(ValueError, match="baud ticks"):
+        _uart_sim(tmp_path, "am243x", f"{key} = {value}\n")
 
 
 @pytest.mark.parametrize("target,value,expected", [("am261x", "false", False), ("am243x", "true", True)])
@@ -1136,10 +1144,10 @@ def _cyc_ns(cycles):
     return Fraction(cycles * 1000, BOARD_PRU_MHZ)
 
 
-def _board_thre_words(thre_delay_clocks):
+def _board_thre_words(thre_delay_ticks):
     now = [Fraction(0)]
     uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0],
-                     thre_delay_clocks=thre_delay_clocks)
+                     thre_delay_ticks=thre_delay_ticks)
     _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
     uart.write32(MCR, 0x10)
     t = 8434
@@ -1160,13 +1168,14 @@ def _board_thre_words(thre_delay_clocks):
 
 
 def test_am261x_thre_interrupt_returns_after_thr_to_tsr_move():
-    assert _board_thre_words(4) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
+    assert _board_thre_words(2) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
 
 
-@pytest.mark.parametrize("clocks", [3, 4, 5])
-def test_am261x_thre_delay_between_three_and_five_uart_clocks_fits(clocks):
-    # 3 to 5 clocks (18 to 30 ns) lie between the first and second read after the write (13 and 31 ns).
-    assert _board_thre_words(clocks) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
+@pytest.mark.parametrize("ticks", [1.5, 2, 2.5])
+def test_am261x_thre_delay_between_three_and_five_uart_clocks_fits(ticks):
+    # At divisor 2 these are 3 to 5 UART clocks (18 to 30 ns): between the first and the second
+    # read after the write (13 and 31 ns).
+    assert _board_thre_words(ticks) == [0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1]
 
 
 def test_thre_interrupt_at_the_write_when_delay_is_off():
@@ -1176,7 +1185,7 @@ def test_thre_interrupt_at_the_write_when_delay_is_off():
 
 def test_thre_delay_survives_snapshot_restore():
     now = [Fraction(0)]
-    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0], thre_delay_clocks=4)
+    uart = IcssUart0(uart_clock_mhz=BOARD_UART_MHZ, time_provider=lambda: now[0], thre_delay_ticks=2)
     _init_uart(uart, divisor=2, lcr=LCR_WLS_8, fcr=0x07)
     uart.write32(IER, 0x02)
     assert uart.read32(IIR) == 0xC2
@@ -1368,7 +1377,7 @@ def test_loopback_break_survives_snapshot_restore():
 # and 4, loopback, reads one PRU instruction apart:
 #   IIR after a THR write: 0xC2, 0xC1, 0xC1, 0xC2, 0xC1, 0xC1, 0xC1 (every pass)
 #   MSR after MCR = 0x1F:  0x00, 0xEA, 0xF1, 0xF0, 0xF0, 0xF0, IIR 0xC0 (every pass)
-#   DR, 8N1 and 8N2, divisor 4: 841 to 857 and 8N2 minus 8N1 between -4 and +9 cycles;
+#   DR, 8N1 and 8N2, divisor 4: 841 to 857 as read by the firmware, and 8N2 minus 8N1 between -4 and +9 cycles;
 #   8N1 minus 5N1 239 to 258 cycles.
 # The uart under test takes its clocks and its three rules from the shipped preset.
 PRESET_AM243X = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -1380,8 +1389,10 @@ def _am243x_preset_uart(now):
     pru_mhz = float(sim._pru_clock_mhz)
     uart = IcssUart0(uart_clock_mhz=float(sim.uart._uart_clock_hz) / 1e6, time_provider=lambda: now[0],
                      rx_at_first_stop_bit=sim.uart.rx_at_first_stop_bit,
-                     thre_delay_clocks=sim.uart.thre_delay_clocks,
-                     cts_lag_clocks=sim.uart.cts_lag_clocks)
+                     thre_delay_ticks=sim.uart.thre_delay_ticks,
+                     cts_lag_clocks=sim.uart.cts_lag_clocks,
+                     dr_early_ticks=sim.uart.dr_early_ticks,
+                     break_early_ticks=sim.uart.break_early_ticks)
     return uart, pru_mhz
 
 
@@ -1390,7 +1401,9 @@ def test_am243x_preset_carries_the_measured_clocks_and_loopback_rules():
     assert float(sim._pru_clock_mhz) == 250.0
     assert float(sim.uart._uart_clock_hz) == 192e6           # TRM value kept: the divisor slope is not modelled
     assert sim.uart.rx_at_first_stop_bit is True
-    assert sim.uart.thre_delay_clocks == 4
+    assert sim.uart.thre_delay_ticks == 1.5
+    assert sim.uart.dr_early_ticks == 3.5
+    assert sim.uart.break_early_ticks == 5.5
     assert sim.uart.cts_lag_clocks == 4
 
 
@@ -1459,10 +1472,117 @@ def test_am243x_preset_loopback_dr_at_first_stop_bit():
     dr_5n1 = _am243x_frame_dr(LCR_WLS_5)
     assert abs(dr_8n2 - dr_8n1) <= 12            # board: -4 to +9 in seven runs
     assert 240 <= dr_8n1 - dr_5n1 <= 300         # board: 239 to 258 (three bits at divisor 4, UART 192 MHz)
-    assert 826 <= dr_8n1 <= 840                  # ten bit times at 192 MHz; the board's 841 to 857 adds the firmware's store and first read
+    # Ten bit times minus 3.5 ticks; the board's 841 to 857 adds the firmware's store, poll step and
+    # a register read, which takes about 15 cycles on the board.
+    assert 810 <= dr_8n1 <= 822
 
 
 # Model rules around the measured loopback behaviour. Not measured on a board.
+
+# A second LP-AM243 (ICSSG0 PRU0, 250 MHz), loopback, PRU cycles from the register write.
+# The ranges are one baud tick wide: they follow the phase of the write against the baud
+# clock. The preset takes one value inside each range.
+AM243X_EVENTS_DIV_104 = {"thre": (136, 266), "dr": (21124, 21253), "bi": (20853, 20985)}
+
+
+def _am243x_first(divisor, lcr, write, offset, mask, ier=0):
+    """PRU cycles from *write* until ``reg(offset) & mask == mask``, found by bisection."""
+    def probe(cycles):
+        now = [Fraction(0)]
+        uart, pru_mhz = _am243x_preset_uart(now)
+        _init_uart(uart, divisor=divisor, lcr=lcr, fcr=0)
+        uart.write32(MCR, 0x10)
+        uart.write32(IER, ier)
+        uart.read32(IIR)
+        uart.write32(*write)
+        now[0] = Fraction(cycles * 1000) / Fraction(str(pru_mhz))
+        return uart.read32(offset) & mask == mask
+    lo, hi = 0, 200000
+    assert probe(hi)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if probe(mid) else (mid + 1, hi)
+    return lo
+
+
+@pytest.mark.parametrize("divisor,lo,hi", [(4, 3, 9), (26, 32, 66), (104, 136, 266)])
+def test_am243x_preset_thre_returns_one_to_two_ticks_after_the_write(divisor, lo, hi):
+    assert lo <= _am243x_first(divisor, LCR_WLS_8, (THR, 0x55), LSR, 0x20) <= hi
+    assert lo <= _am243x_first(divisor, LCR_WLS_8, (THR, 0x55), IIR, 0x02, ier=0x02) <= hi
+
+
+def test_am243x_preset_dr_and_break_times_at_divisor_104():
+    lo, hi = AM243X_EVENTS_DIV_104["dr"]
+    assert lo <= _am243x_first(104, LCR_WLS_8, (THR, 0x55), LSR, LSR_DR) <= hi
+    lo, hi = AM243X_EVENTS_DIV_104["bi"]
+    assert lo <= _am243x_first(104, LCR_WLS_8, (LCR, LCR_WLS_8 | LCR_BC), LSR, 0x10) <= hi
+
+
+@pytest.mark.parametrize("hold,reported", [(20300, False), (20700, True)])
+def test_am243x_preset_break_needs_nine_and_a_half_bits(hold, reported):
+    # Board: the shortest BC hold that gives a break lies between 20446 and 20576 cycles.
+    now = [Fraction(0)]
+    uart, pru_mhz = _am243x_preset_uart(now)
+    _init_uart(uart, divisor=104, lcr=LCR_WLS_8, fcr=0)
+    uart.write32(MCR, 0x10)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    now[0] = Fraction(hold * 1000) / Fraction(str(pru_mhz))
+    uart.write32(LCR, LCR_WLS_8)
+    snap = copy.deepcopy(uart.snapshot())
+    for _ in range(2):                          # the second time from the snapshot
+        now[0] = Fraction(30000 * 1000) / Fraction(str(pru_mhz))
+        assert uart.read32(LSR) == (0xF9 if reported else 0x60)
+        uart.restore(snap)
+
+
+def _am243x_break_uart():
+    now = [Fraction(0)]
+    uart, pru_mhz = _am243x_preset_uart(now)
+    _init_uart(uart, divisor=104, lcr=LCR_WLS_8, fcr=0)
+    uart.write32(MCR, 0x10)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+
+    def at(cycles):
+        now[0] = Fraction(cycles * 1000) / Fraction(str(pru_mhz))
+    return uart, at
+
+
+def test_break_hold_time_survives_snapshot_restore():
+    uart, at = _am243x_break_uart()
+    snap = copy.deepcopy(uart.snapshot())        # taken while BC is held
+    for _ in range(2):
+        at(20700)
+        uart.write32(LCR, LCR_WLS_8)             # held long enough, not reported yet
+        assert uart.read32(LSR) == 0x60
+        at(21000)
+        assert uart.read32(LSR) == 0xF9
+        at(0)
+        uart.restore(snap)
+
+
+def test_break_set_again_before_the_report_keeps_the_first_one():
+    # Not measured: only that the model does not lose a break that is already certain.
+    uart, at = _am243x_break_uart()
+    at(20700)
+    uart.write32(LCR, LCR_WLS_8)
+    at(20800)
+    uart.write32(LCR, LCR_WLS_8 | LCR_BC)
+    at(21000)
+    assert uart.read32(LSR) == 0xF9              # the first break, at its own time
+    uart.read32(RBR)
+    at(41000)
+    assert uart.read32(LSR) == 0x60
+    at(41800)
+    assert uart.read32(LSR) == 0xF9              # the second one
+
+
+def test_am243x_preset_dr_slope_per_divisor_step():
+    # Board: 204.4 cycles per step, and 201.8 to 204.0 on the other board between 2 and 8.
+    # A DR at the end of the frame gives 208.3.
+    slope = (_am243x_first(104, LCR_WLS_8, (THR, 0x55), LSR, LSR_DR)
+             - _am243x_first(4, LCR_WLS_8, (THR, 0x55), LSR, LSR_DR)) / 100
+    assert 203.0 <= slope <= 204.5
+
 
 def _loopback_uart(**rules):
     now = [Fraction(0)]
@@ -1538,7 +1658,7 @@ def test_receiver_released_between_the_stop_bits_does_not_get_the_byte():
 
 
 def test_enabling_etbei_does_not_bring_the_thre_interrupt_forward():
-    uart, now = _loopback_uart(thre_delay_clocks=4)      # 20.8 ns
+    uart, now = _loopback_uart(thre_delay_ticks=2)       # 20.8 ns
     uart.write32(THR, 0x55)
     now[0] += 5
     uart.write32(IER, 0x02)

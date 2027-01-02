@@ -92,50 +92,61 @@ that core's timeline). UART state is preserved across UI step-back snapshots and
 ## Clocking and Timing
 
 * The UART functional clock defaults to `192 MHz` (`[device] uart_clock_mhz`,
-  shared with the Peripheral Interface). On one LP-AM243 (PRU 250 MHz) the time
-  from the THR write to `DR` grew by 201.8 to 204.0 PRU cycles per divisor step
-  between divisors 2 and 8 (six passes, mean 202.4; the first run gave 202.0),
-  where 192 MHz gives 208.8 in the model, 3 % more. The per-pass value moves by
-  about one polling loop of the firmware that read it (the ends of the line move
-  by 7 to 13 cycles from pass to pass). The three-bit
-  frame-length step at divisor 4 (8N1 minus 5N1) was 239 to 258 cycles, mean
-  250.7, and the model gives 252: that fits 192 MHz. The two readings do not give
-  one clock (the slope alone would give 197.6 MHz). The AM243x preset keeps
-  192 MHz and nothing is modelled from the slope. A fit of the same kind on one
-  LP-AM261 gave 166.2 MHz at a PRU clock of 225 MHz; that is an AM261x figure
-  and is not in the presets.
-* Three loopback timing rules are on by default in the code for `target = am261x`
-  and off for other targets; the AM243x preset `config/memory_am243x.cfg` switches
-  them on with `[device]` lines (see below). Each has a `[device]` override that
-  applies on any target:
-  * `uart_rx_first_stop_bit` (boolean): the receiver sets `DR` at the first stop
-    bit instead of the last.
-  * `uart_thre_delay_clocks` (number, default `4` on am261x, `0` elsewhere): the
-    THRE interrupt returns this many UART functional clocks after the THR write
-    moves to the shifter, not at the write itself.
-  * `uart_cts_lag_clocks` (number, default `4` on am261x, `0` elsewhere): in
-    loopback, `MSR.CTS` trails the other modem status lines by this many UART
-    functional clocks. Both edges are delayed, so a pulse shorter than the lag still
-    reaches `CTS` (model choice, not measured).
-  All three were first measured on one LP-AM261 (AM261x ICSSM). For the 4-clock
-  values that measurement brackets the delay: 3 to 5 clocks all fit, and 4 is the
-  midpoint, not a measured value.
-  **AM243x (ICSSG), one LP-AM243 board:** the same three rules fit the words of
-  a first run and of all six passes of a second run (two runs, one power-up
-  each), with the same result in every pass. Loopback `DR` of an 8N2 frame came
-  within 9 PRU cycles of the 8N1 time in every pass (8N2 minus 8N1 between -4 and
-  +9 at divisor 4; the model without the rule is 84 cycles later). `IIR` after a
-  THR write read `0xC2, 0xC1, 0xC1, 0xC2, ...` (one read late, as on the AM261x).
-  `MSR` after `MCR = 0x1F` read `0xEA`, then `0xF1`. With the AM243x clocks (PRU
-  250 MHz, UART 192 MHz) and the read spacing of the AM261x test (four cycles), the
-  model reproduces the words for a THRE delay of 3 to 5 clocks and a CTS lag of 4
-  to 6 clocks (checked in the model, not a bracket measured on the board); 4 lies
-  inside both ranges and inside the AM261x range of 3 to 5, and is not separated
-  from its neighbours. The AM243x preset therefore carries all three lines. The data come from
-  one board; other AM243x or AM64x boards are not measured.
-  **Not matched on either chip:** the time from the THR write to `TEMT` is later
-  than the model gives (AM243x: `TEMT` 24 to 25 cycles after `DR` at divisor 4,
-  model 13). No rule is modelled for it.
+  shared with the Peripheral Interface). Two LP-AM243 boards fit it: 8N1 minus 5N1
+  (three bits, 48 baud ticks) is 6499 PRU cycles at divisor 104 on one board, where
+  192 MHz gives 6500, and 239 to 258 at divisor 4 on the other (model 250). The time
+  from the THR write to `DR` grows by 204.4 PRU cycles per divisor step on the first
+  board and by 201.8 to 204.0 (mean 202.4) on the other; ten full bits would give
+  208.3. Most of the difference is `DR` coming before the end of the stop bit
+  (below), not the clock. A fit of the same kind on one LP-AM261 gave 166.2 MHz at a PRU clock of
+  225 MHz; that is not explained and is not in the presets.
+* **Loopback timing rules.** One baud tick is `divisor / uart_clock`, 1/16 of a bit.
+  Each rule has a `[device]` key that applies on any target. The AM243x column is
+  `config/memory_am243x.cfg`; without that preset the AM243x rules are off.
+
+  | key | meaning | am261x | AM243x preset | other |
+  |---|---|---|---|---|
+  | `uart_rx_first_stop_bit` | `DR` belongs to the first stop bit, not the last | true | true | false |
+  | `uart_thre_delay_ticks` | `LSR.THRE` and the THRE interrupt return this many ticks after the THR write moves to the shifter | 2 | 1.5 | 0 |
+  | `uart_dr_early_ticks` | `DR` comes this many ticks before the end of that stop bit | 0 | 3.5 | 0 |
+  | `uart_break_early_ticks` | the break is reported this many ticks before the end of the character time | 0 | 5.5 | 0 |
+  | `uart_cts_lag_clocks` | `MSR.CTS` trails the other modem lines by this many UART clocks | 4 | 4 | 0 |
+
+  **AM243x (ICSSG), two LP-AM243 boards at 250 MHz.** One board, measured by an
+  outside user with one timed read per trial (divisor 104, 8N1, PRU cycles after the
+  register write):
+
+  | event | board | ticks | model |
+  |---|---|---|---|
+  | `LSR.THRE` back after the THR write | 136 to 266 | 1 to 2 after the write | 204 |
+  | THRE interrupt | 140 to 269 | the same | 204 |
+  | `DR` | 21124 to 21253 | 3 to 4 before the end of the frame | 21193 |
+  | `TEMT` | 21669 to 21797 | 0 to 1 after the end of the frame | 21667 |
+  | `BI` after setting `LCR.BC` | 20853 to 20985 | 5 to 6 before the end of the frame | 20922 |
+
+  Each range is one tick wide, which is what a write landing anywhere between two
+  baud ticks gives (inferred). The model has no such phase and uses the middle of the
+  range; `TEMT` has no rule, so it is up to one tick early. THRE scales with the
+  divisor: 3 to 9 cycles at divisor 4, 32 to 66 at 26. `BI` was timed at divisor 104
+  only. `DR` was checked at divisors
+  4, 8 and 104 in 8N1 and at 4 and 104 in 5N1 and 8E1. The other board gave the same
+  first-stop-bit rule (8N2 minus 8N1 between -4 and +9 cycles at divisor 4), `IIR`
+  after a THR write `0xC2, 0xC1, 0xC1, 0xC2, ...` at divisor 2, and `MSR` after
+  `MCR = 0x1F` `0xEA`, then `0xF1`, which both boards show. The model reproduces
+  those words.
+
+  **AM261x (ICSSM), one LP-AM261 board.** THRE was measured at divisor 2 only, as 3 to
+  5 UART clocks, which is 1.5 to 2.5 ticks; that it scales with the divisor there, and
+  that `LSR.THRE` moves with the interrupt, is inferred from the AM243x. The CTS lag is
+  3 to 5 UART clocks at divisor 2. `DR` and break times were not measured against the
+  end of the frame, so those two keys stay 0.
+
+  The CTS lag delays both edges, so a pulse shorter than the lag still reaches `CTS`
+  (model choice, not measured). Not measured on any board: real pins, ICSSG1, AM64x,
+  13x oversampling, FIFOs off for these times.
+* **Register reads take longer on the board:** 15 PRU cycles for a UART
+  register on an LP-AM243, 3 in the model (a write takes 2 in both). Loops that count
+  polls at small divisors differ by that much.
 * `bit_time = oversample * divisor / uart_clock_hz`, where `oversample` is `16`
   (`MDR.OSM_SEL = 0`) or `13` (`MDR.OSM_SEL = 1`) and `divisor = (DLH << 8) | DLL`.
   When `divisor = 0`, BCLK does not run (TRM §6.4.8.3.9.1).
@@ -189,14 +200,15 @@ divisor, line format, and `PWREMU_MGMT.URRST = 1`:
   so `TERI` sets on a `1 -> 0` transition of `MSR.RI` (`MCR.OUT1` in loopback).
 * **Loopback break (`LCR.BC`):** with `MCR.LOOP = 1`, setting `LCR.BC` makes the
   receiver report one break after one character time (start, data, parity and
-  stop bit; the 1-stop-bit receive frame): one entry with data `0`, `LSR.BI`,
+  stop bit; the 1-stop-bit receive frame), less `uart_break_early_ticks`: one entry with data `0`, `LSR.BI`,
   `LSR.FE` and `LSR.DR` set, `LSR.PE` clear. A longer break adds no further
   characters. The entry goes through the normal receive path, so FIFO on or off
   behaves as for any received character, and reading `RBR` removes it (the next
   `LSR` read gives `0x60` again). Setting `BC` outside loopback, or clearing it
-  before the character time has passed, reports nothing. The rule applies to
-  every target and has no `[device]` key. It was measured on one AM261x (ICSSM)
-  board only: divisor 2 and 4, FIFO on and off, 8N1, 8E1 and 5N1, breaks of
+  before the report, reports nothing. The exception is `uart_break_early_ticks`: with it
+  set, holding `BC` to the middle of the stop bit is enough (9.5 bits at 8N1; an LP-AM243 needed 20446
+  to 20576 PRU cycles at divisor 104, 9.5 bits are 20583 and the model takes that). The break itself needs no
+  `[device]` key. An LP-AM243 gives the same words in 8N1 and 8E1. One AM261x (ICSSM) board: divisor 2 and 4, FIFO on and off, 8N1, 8E1 and 5N1, breaks of
   1500, 3000 and 8000 PRU cycles, `LSR` `0xF9`, `RBR` `0x00`, second `LSR`
   `0x60` every time. **Not measured:** odd or stick parity (the model leaves
   `PE` clear; a real receiver may set it), a break without loopback (nothing
@@ -206,11 +218,13 @@ divisor, line format, and `PWREMU_MGMT.URRST = 1`:
   (the model cancels the report and starts no new one until `BC` is set again),
   and whether the `LSR` read alone, without the `RBR` read, clears `BI` and `FE`
   (the measured order was `LSR`, `RBR`, `LSR`; the model clears them with the
-  `RBR` read as before). The timing of the report (one character time after the
-  write) is the physical assumption, not a measured value; the board samples were
-  read at least three character times after the write.
+  `RBR` read as before). Without `uart_break_early_ticks` the report comes one full
+  character time after the write; on the AM261x that is an assumption, its samples
+  were read at least three character times after the write.
 * **Parity error injection:** `parity_error=True` sets `LSR.PE` only when
   `LCR.PEN = 1` (parity checking enabled).
+* **`MSR` with loopback off:** the model reads `0`. An LP-AM243 with nothing wired to
+  the modem pins reads `0xE0` (one board). Not modelled: the model has no modem pins.
 * **Deliberately not modelled:** bit-level `UART0_TXD` / `UART0_RXD` pin
   waveforms, INTC interrupt routing, DMA events (`URXEVT` / `UTXEVT`),
   hardware CTS/RTS autoflow handshaking, `PWREMU_MGMT.FREE` emulation suspend
