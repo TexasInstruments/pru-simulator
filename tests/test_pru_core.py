@@ -1244,3 +1244,44 @@ class TestWaitBitInstructions:
         core.step()
 
         assert core.pc == 1
+
+
+class TestUnloadProgram:
+    """PRUCore.unload() and Simulator.unload() clear only the targeted core."""
+
+    def test_unload_clears_program_labels_breakpoints_and_execution_state(self):
+        core = make_core("start:\n  ldi r0, 1\n  halt")
+        core.breakpoints.update({0, 1})
+        core.step()
+        core.step()
+        assert core.halted is True
+        assert core.pc == 1
+        assert "start" in core._parser.labels
+
+        core.unload()
+
+        assert core.instructions == []
+        assert core._parser.labels == {}
+        assert core.breakpoints == set()
+        assert core.pc == 0
+        assert core.halted is False
+        assert core.fault is None
+        assert core.loop_state is None
+
+    def test_simulator_unload_only_affects_target_core(self):
+        from simulator import Simulator
+
+        sim = Simulator()
+        assert sim.load("pru0", "p0:\n  ldi r0, 1\n  halt") == []
+        assert sim.load("pru1", "p1:\n  ldi r1, 2\n  halt") == []
+        sim.cores["pru0"].breakpoints.add(1)
+        sim.cores["pru1"].breakpoints.add(1)
+
+        sim.unload("pru0")
+
+        assert sim.cores["pru0"].instructions == []
+        assert sim.cores["pru0"]._parser.labels == {}
+        assert sim.cores["pru0"].breakpoints == set()
+        assert len(sim.cores["pru1"].instructions) == 2
+        assert sim.cores["pru1"]._parser.labels == {"p1": 0}
+        assert sim.cores["pru1"].breakpoints == {1}
