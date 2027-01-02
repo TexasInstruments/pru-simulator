@@ -217,24 +217,26 @@ board does (`RAW_STATUS` bit 7 set with `CMP_STATUS` 1, 3 of 3 repeats).
   not specific to the INTC and the model has no peripheral read wait states. A timing word built from IEP reads is
   about 9 cycles longer on the board per read.
 - A write of 0 to `CMP0_REG0` while CMP0 is enabled, the counter is running and COUNT is above 0:
-  on the board `CMP_STATUS` stayed 0 and the next `STATUS_CLR_INDEX` of event 7 cleared it (1 run).
-  The model clears `CMP_STATUS` and sets it again (an earlier measurement, see `perif/iep.py`),
-  so event 7 stays held. The two measurements disagree; not changed.
+  the model clears `CMP_STATUS` and sets it again, so event 7 stays held. Another LP-AM243
+  (@foxredlabs) does the same in 36 of 36 runs, also with one 8-byte write of zero and with `CMP0_REG1`
+  written before `CMP0_REG0`; there `CMP_STATUS` stays 0 only when `CMP0_REG1` is written after
+  `CMP0_REG0` (36 of 36), which the model does not reproduce. One run here read `CMP_STATUS` 0 after a write
+  of `CMP0_REG0` alone, 4 bytes, with no `CMP0_REG1` write in the program. That one reading is not
+  explained and not modelled.
 - After `CMP_STATUS` was cleared and `STATUS_CLR_INDEX` of event 7 followed about 5 instructions
   later, `RAW_STATUS` bit 7 was still set on the board (the next repetition of the compare test started with
   R31 bit 30 already set, 2 of 2). When the clear came after a chain of 16 reads it worked. So the
   event 7 level may fall some cycles after the `CMP_STATUS` clear (somewhere between 5 and about 40 cycles).
   The model drops it at once. Not modelled; open.
-- `slp 1` with only wake bit 31 enabled and R31 bit 31 reading 0: @foxredlabs saw a wake
-  within 1 us (9 of 9). On the AM2434 (`slp1_w31_idle`, `slp1_w31_b30`) the core woke after 1.53
-  ms and 1.64 ms (383745 cycles for the first), with no INTC event and no compare hit recorded at
-  the wake (raw status 0, `CMP_STATUS` 0), and in the second case a hit on host 0 (bit 30) did not wake
-  it at 0.8 us. So it did stay asleep for a long time, as in the model, and something woke it.
-  The host program first read the result slot within 7 ms of the start command; the data do not show
-  whether that was before or after the wake. Candidates: the host debug access, or a source on bit 31 other than host 1. The data
-  cannot tell. The model stays asleep. The smallest extra board case: the same program with the host
-  not touching the ICSS (no read, no halt) for 200 ms after the start command, then one read of the
-  wake latency word; if the wake time follows the first host access it was the host.
+- `slp 1` with only wake bit 31 enabled and R31 bit 31 reading 0: the model stays asleep, and so does
+  the chip until the R5F accesses the same ICSSG. @foxredlabs measured it with the R5F off the ICSSG: the core
+  slept until the first R5F access at 100, 500 or 1500 ms (108 of 108), with R31 reading 0 and no INTC
+  raw bit set. One R5F read of shared RAM, INTC, PRU0 or PRU1 control, or CFG of that ICSSG woke it (36 of 36
+  each), a write to shared RAM in 28 of 36. Reads of MSRAM or of the other ICSSG, and shared RAM
+  accesses by PRU1, did not (0 of 36 each), and bits 30, 29, 0 or none did not wake on the same R5F read.
+  The cause is not known. The wakes seen here after 1.53 ms and 1.64 ms (`slp1_w31_idle`,
+  `slp1_w31_b30`) fit this: the host there read shared RAM through a debug session on the R5F. That was
+  not tested separately. Not modelled: an access from outside the ICSSG never wakes a core in the model.
 - `slp 0` and `slp 1` with WAKEUP_EN 0 did not wake in 1.5 s, as in the model.
 - REVISION reads `0x4E82A900` on the board, GLB_NEST_LEVEL and both HOST_INT_NEST_LEVEL read `0x100`; the
   model reads 0 (not modelled).
