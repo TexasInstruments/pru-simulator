@@ -113,8 +113,8 @@ class Preprocessor:
                     cond_stack.pop()
                 continue
 
-            # If we're inside a false branch, skip (but still track nesting)
-            if cond_stack and not cond_stack[-1][0]:
+            # If any enclosing branch is false, skip (but still track nesting)
+            if not all(emit for emit, _ in cond_stack):
                 continue
 
             # Flat TI structures, plus the historical simulator spelling.

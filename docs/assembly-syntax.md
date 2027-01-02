@@ -79,8 +79,7 @@ handles them differently:
 - `.include` of a file that cannot be found, or with an unquoted name, is
   silently ignored, so everything it would have defined is missing.
 - `.if` expressions the loader cannot evaluate (for example `$isdefed("X")`)
-  count as false. A nested `.else` under an inactive outer `.if` still assembles
-  its body. Stray `.else`/`.endif` lines are ignored.
+  count as false. Stray `.else`/`.endif` lines are ignored.
 - Duplicate labels, macro invocations with too many or too few arguments, and
   empty operands (`ldi r1, 5,`) are not reported.
 - Register numbers above 31 (`ldi r32, 1`) load and fail only at run time.
