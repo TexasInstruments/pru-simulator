@@ -820,7 +820,10 @@ class PRUCore:
         # device attached later starts at the right cycle.
         elapsed_cycles = self.counters.cycles - cycles_before
         io_port = self.io_port
-        if io_port.device_bus.devices:
+        if io_port.gpio_modes is not None and io_port.gpio_modes.used:
+            io_port.advance_devices(elapsed_cycles,
+                                   lambda cycle, gpi: io_port.gpio_modes.tick(cycle))
+        elif io_port.device_bus.devices:
             io_port.advance_devices(elapsed_cycles)
         else:
             io_port._device_cycle += elapsed_cycles
@@ -846,7 +849,9 @@ class PRUCore:
         io_port = self.io_port
         if io_port.perif is not None:
             io_port.perif.advance_cycles(self.counters.cycles)
-        if io_port.device_bus.devices:
+        if io_port.gpio_modes is not None and io_port.gpio_modes.used:
+            io_port.advance_devices(1, lambda cycle, gpi: io_port.gpio_modes.tick(cycle))
+        elif io_port.device_bus.devices:
             io_port.advance_devices(1)
         else:
             io_port._device_cycle += 1

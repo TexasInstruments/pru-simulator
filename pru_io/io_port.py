@@ -24,6 +24,7 @@ class IOPort:
     """20-bit general-purpose output (GPO) and input (GPI) port with SD mode."""
 
     def __init__(self) -> None:
+        self.gpio_modes = None
         self.gpo: int = 0             # driven by writes to R30
         self.gpi: int = 0             # sampled by reads from R31
         self.sd_filter: SigmaDeltaFilter | None = None
@@ -54,6 +55,13 @@ class IOPort:
         """
         old_gpo = self.gpo
         self.gpo = value & _MASK_20
+        if self.gpio_modes is not None:
+            if self.gpio_modes.active and self.gpio_modes.cfg & (1 << 14):
+                self.gpo = old_gpo
+                self.gpio_modes.write_r30(value)
+                old_gpo = self.gpo
+            else:
+                self.gpio_modes.write_r30(value)
         if self.perif is not None:
             self.perif.process_r30(value, wstrb)
         if self.sd_filter is not None:
@@ -74,6 +82,16 @@ class IOPort:
         # Reactive models see actual pin changes; repeated writes of the same
         # value must not manufacture protocol edges.
         if old_gpo != self.gpo and self.device_bus.active:
+            self.tick_devices(self._device_cycle)
+
+    def _settle_gpo(self) -> None:
+        """Publish hardware-generated pin changes through the existing pin bus."""
+        if self.loopback_mask:
+            managed = (self._device_pin_mask if self._device_endpoint is None
+                       else self.device_bus._managed_masks[self._device_endpoint])
+            mask = self.loopback_mask & ~managed
+            self.gpi = (self.gpi & ~mask) | (self.gpo & mask)
+        if self.device_bus.active:
             self.tick_devices(self._device_cycle)
 
     # ------------------------------------------------------------------
@@ -221,6 +239,8 @@ class IOPort:
             return self.perif.get_r31_status()
         if self.sd_filter is not None and self.sd_filter.sd_en:
             return self.sd_filter.get_r31_status()
+        if self.gpio_modes is not None and self.gpio_modes.used:
+            return self.gpio_modes.read_r31()
         return self.gpi & _MASK_20
 
     def write_r31(self, value: int) -> None:
@@ -244,10 +264,14 @@ class IOPort:
         else:
             self.gpi &= ~(1 << pin)
         self.gpi &= _MASK_20
+        if self.gpio_modes is not None:
+            self.gpio_modes.observe_input()
 
     def set_gpi_word(self, value: int) -> None:
         """Set all GPI bits at once, masked to 20 bits."""
         self.gpi = value & _MASK_20
+        if self.gpio_modes is not None:
+            self.gpio_modes.observe_input()
 
     # ------------------------------------------------------------------
     # Reset
@@ -264,6 +288,8 @@ class IOPort:
         """
         self.gpo = 0
         self._device_cycle = 0
+        if self.gpio_modes is not None:
+            self.gpio_modes.reset()
         if self.perif is not None:
             self.perif.reset()
         # Devices stay attached across a reset (they model external hardware,
