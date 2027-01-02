@@ -3,6 +3,7 @@
 import asyncio
 import configparser
 import copy
+import inspect
 import json
 import math
 import os
@@ -648,6 +649,236 @@ async def put_processor(request: Request):
             return JSONResponse({"error": str(e)}, status_code=400)
 
 
+_MCP_READ_ONLY_TOOLS = frozenset({
+    "pru_registers",
+    "pru_memory",
+    "pru_io",
+    "pru_device_discover",
+    "pru_device_state",
+    "pru_device_events",
+    "pru_device_faults",
+    "pru_breakpoint_list",
+    "pru_disassemble",
+    "pru_config",
+    "pru_peripherals",
+    "pru_status",
+})
+
+MCP_ATTACH_MAX_STEPS = 50_000
+MCP_ATTACH_MAX_CYCLES_STEPS = 1_000
+
+
+def _attach_elf_load(core: str, b64: str) -> dict:
+    """Validate and load a base64 PRU ELF into *core* on the live simulator."""
+    import binascii
+
+    if core not in sim.cores:
+        raise KeyError(f"Unknown core {core!r}. Available: {list(sim.cores)}")
+    errors = []
+    entry = None
+    sections = []
+    try:
+        if not b64:
+            raise ValueError("Attach mode requires base64 'b64' ELF data")
+        elf_data = base64.b64decode(b64, validate=True)
+        entry, sections = PRUSimulatorMCP._elf_metadata(elf_data)
+        text_sections = sorted(
+            (section for section in sections if section["name"].startswith(".text")),
+            key=lambda section: section["address"],
+        )
+        entry_pc = None
+        preceding_words = 0
+        for section in text_sections:
+            if section["address"] % 4 or section["size"] % 4:
+                raise ValueError(
+                    f"ELF text section {section['name']} is not word-aligned"
+                )
+            if entry_pc is None and section["address"] <= entry < section["address"] + section["size"]:
+                entry_pc = preceding_words + (entry - section["address"]) // 4
+            preceding_words += section["size"] // 4
+        if entry_pc is None:
+            raise ValueError(
+                f"ELF entry point 0x{entry:x} is not inside a loadable text section"
+            )
+        errors = sim.load_elf(core, elf_data)
+        if not errors:
+            sim.reset(core)
+            sim.cores[core].pc = entry_pc
+    except (OSError, ValueError, binascii.Error) as exc:
+        errors = [f"ELF load failed: {exc}"]
+    if errors:
+        entry = None
+        sections = []
+    return {
+        "success": len(errors) == 0,
+        "errors": errors,
+        "entry": entry,
+        "sections": sections,
+    }
+
+
+def _mcp_tool_methods(api: PRUSimulatorMCP) -> dict:
+    return {
+        name: getattr(api, name)
+        for name in dir(api)
+        if not name.startswith("_") and callable(getattr(api, name))
+    }
+
+
+@app.get("/mcp/tools")
+async def mcp_list_tools():
+    """Report live simulator metadata and MCP tools available for attach mode."""
+    api = _device_api_for_current_sim()
+    return {
+        "ok": True,
+        "processor": sim.target,
+        "cores": list(sim.cores),
+        "tools": sorted(_mcp_tool_methods(api)),
+    }
+
+
+def _reject_gpio_lease_conflict(core: str, mask: int) -> None:
+    """Reject a GPIO drive-mask write that changes a device-leased pin direction."""
+    for (owner_core, pin), lease in sim.device_bus.snapshot()["output_leases"].items():
+        if owner_core == core and bool(mask & (1 << pin)) != lease["drive_output"]:
+            raise ValueError(f"GPIO {pin} direction is owned; detach its device before changing it")
+
+
+def _safe_vcd_export_path(path: str) -> str:
+    """Confine attached VCD exports to RUNTIME_DIR/vcd."""
+    if not isinstance(path, str) or not path.strip() or "\\" in path or len(path) > 300:
+        raise ValueError("Attach-mode VCD export requires a safe relative filename")
+    rel = pathlib.Path(path.strip())
+    if rel.is_absolute():
+        raise ValueError("Attach-mode VCD export does not allow absolute paths")
+    export_root = (pathlib.Path(RUNTIME_DIR) / "vcd").resolve()
+    try:
+        candidate = (export_root / rel).resolve()
+        candidate.relative_to(export_root)
+    except (ValueError, OSError):
+        raise ValueError("Attach-mode VCD export path must stay within the export directory") from None
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    return str(candidate)
+
+
+@app.post("/mcp/call")
+async def mcp_call_tool(request: Request):
+    """Execute one PRUSimulatorMCP tool against the live dashboard simulator."""
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return JSONResponse(
+            {"error": "Content-Type must be application/json"},
+            status_code=415,
+        )
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Body must be a JSON object"}, status_code=422)
+    tool = payload.get("tool")
+    arguments = payload.get("arguments", {})
+    if not isinstance(tool, str) or not tool or tool.startswith("_"):
+        return JSONResponse({"error": "tool must be a non-empty public tool name"}, status_code=422)
+    if not isinstance(arguments, dict):
+        return JSONResponse({"error": "arguments must be a JSON object"}, status_code=422)
+
+    async with _config_lock:
+        api = _device_api_for_current_sim()
+        method = _mcp_tool_methods(api).get(tool)
+        if method is None:
+            return JSONResponse({"error": f"Unknown MCP tool: {tool!r}"}, status_code=404)
+
+        try:
+            bound = inspect.signature(method).bind(**arguments)
+            bound.apply_defaults()
+        except TypeError as exc:
+            return JSONResponse({"error": str(exc), "error_type": "TypeError"}, status_code=400)
+
+        call_args = dict(bound.arguments)
+        mutating = (
+            tool not in _MCP_READ_ONLY_TOOLS
+            and not (tool == "pru_gpio_drive_mask" and call_args.get("mask") is None)
+        )
+
+        # Enforce attach-mode security, step caps, and dashboard invariants before stopping any active UI run.
+        try:
+            if tool == "pru_elf_load" and call_args.get("path"):
+                raise ValueError(
+                    "Attach mode requires base64 'b64' ELF data rather than a server-side 'path'"
+                )
+            if tool == "pru_vcd_export":
+                call_args["path"] = _safe_vcd_export_path(call_args["path"])
+            if tool in {"pru_step", "pru_step_multicore"}:
+                count = call_args.get("count")
+                if not isinstance(count, bool) and isinstance(count, int) and count > MCP_ATTACH_MAX_STEPS:
+                    raise ValueError(
+                        f"Attach mode caps {tool} to at most {MCP_ATTACH_MAX_STEPS} steps per call (got {count})"
+                    )
+            elif tool in {"pru_run_until", "pru_run_until_multicore", "pru_vcd_export", "pru_uart_inject"}:
+                max_steps = call_args.get("max_steps")
+                max_cycles = call_args.get("max_cycles")
+                has_cycle_budget = (
+                    tool == "pru_run_until"
+                    and not isinstance(max_cycles, bool)
+                    and isinstance(max_cycles, int)
+                    and max_cycles > 0
+                )
+                limit = MCP_ATTACH_MAX_CYCLES_STEPS if has_cycle_budget else MCP_ATTACH_MAX_STEPS
+                if not isinstance(max_steps, bool) and isinstance(max_steps, int) and max_steps > limit:
+                    raise ValueError(
+                        f"Attach mode caps {tool} to at most {limit} steps per call (got {max_steps})"
+                    )
+            if tool == "pru_gpio_drive_mask" and call_args.get("mask") is not None:
+                mask = call_args["mask"]
+                if isinstance(mask, bool) or not isinstance(mask, int) or not 0 <= mask < (1 << 20):
+                    raise ValueError("GPIO drive mask must be a 20-bit integer")
+                _reject_gpio_lease_conflict(call_args["core"], mask)
+            elif tool == "pru_i2c_attach" and call_args.get("enabled", True):
+                if not isinstance(call_args.get("enabled"), bool):
+                    raise ValueError("enabled must be a boolean")
+                if call_args["core"] in sim.cores:
+                    _reject_legacy_i2c_conflict(call_args["core"])
+            elif tool == "pru_device_attach":
+                if call_args["core"] in sim.cores:
+                    _reject_i2c_pin_conflict(
+                        call_args["core"],
+                        call_args.get("profile"),
+                        call_args.get("config"),
+                    )
+        except (ValueError, TypeError) as exc:
+            return JSONResponse(
+                {"error": str(exc), "error_type": type(exc).__name__},
+                status_code=400,
+            )
+
+        before_cycles = {name: c.counters.cycles for name, c in sim.cores.items()}
+        if mutating and _execution_owner is not None:
+            _stop_execution()
+        try:
+            if tool == "pru_elf_load":
+                result = _attach_elf_load(call_args["core"], call_args["b64"])
+            else:
+                result = method(**call_args)
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
+            if mutating and any(
+                sim.cores[name].counters.cycles != before_cycles.get(name)
+                for name in sim.cores
+            ):
+                _clear_history()
+                _publish_updates()
+            return JSONResponse(
+                {"error": str(exc), "error_type": type(exc).__name__},
+                status_code=400,
+            )
+        if mutating:
+            _clear_history()
+            if tool in {"pru_load", "pru_elf_load", "pru_reset"}:
+                sim._scenario = None
+            _publish_updates()
+        return {"ok": True, "result": result}
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     global _execution_owner, _execution_mode, _execution_cores, _last_observer_publish
@@ -824,9 +1055,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if (isinstance(mask, bool) or not isinstance(mask, int)
                             or not 0 <= mask < (1 << 20)):
                         raise ValueError("GPIO drive mask must be a 20-bit integer")
-                    for (owner_core, pin), lease in sim.device_bus.snapshot()["output_leases"].items():
-                        if owner_core == core and bool(mask & (1 << pin)) != lease["drive_output"]:
-                            raise ValueError(f"GPIO {pin} direction is owned; detach its device before changing it")
+                    _reject_gpio_lease_conflict(core, mask)
                     sim.set_gpio_drive_mask(core, mask)
                     _clear_history()
                 except ValueError as ve:

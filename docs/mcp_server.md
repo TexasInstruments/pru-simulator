@@ -43,6 +43,38 @@ exists, merge into the `mcpServers` object; if it does not exist, create it:
 Restart Claude Code. Claude can now call `pru_load`, `pru_step`, etc. directly
 in any conversation where the simulator is relevant.
 
+### Attaching to a Running PRU Simulator UI
+
+By default, the MCP server creates its own standalone `Simulator` instance.
+To inspect and control the **same** live simulator session that is open in the
+browser dashboard, start the UI server (for example `uvicorn ui.server:app --port 8000`)
+and pass `--attach` (or set `PRU_SIMULATOR_URL`) in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "pru-simulator": {
+      "command": "python",
+      "args": [
+        "C:/ti/industrial-automation-lab/Projects/pru_simulator/mcp_server/server.py",
+        "--attach",
+        "http://127.0.0.1:8000"
+      ],
+      "cwd": "C:/ti/industrial-automation-lab/Projects/pru_simulator"
+    }
+  }
+}
+```
+
+In attach mode:
+- Tool calls forward over HTTP (`POST /mcp/call`, requiring `Content-Type: application/json`) to the running UI backend's live `Simulator`.
+- Read-only queries (`pru_registers`, `pru_memory`, `pru_status`, `pru_disassemble`, `pru_peripherals`, etc.) inspect the live state without interrupting an active UI run.
+- Mutating calls (`pru_load`, `pru_step`, `pru_run_until`, `pru_reset`, `pru_set_input`, `pru_breakpoint`, etc.) stop any active browser run and broadcast the updated state to all open dashboard tabs immediately.
+- `pru_elf_load` accepts only base64-encoded `b64` data (not a filesystem `path`) and loads into only the targeted core, leaving other cores and attached devices intact.
+- `pru_vcd_export` accepts only a relative path and writes beneath `.pru_runtime/vcd` on the server.
+- Per-call execution is bounded to keep the dashboard responsive (up to 50,000 steps per call, or 1,000 steps for `pru_run_until` when `max_cycles` is set).
+- `GET /mcp/tools` reports the attached simulator's active processor, cores, and available tool names.
+
 ### Python Direct Access (no MCP SDK required)
 
 ```python

@@ -1,13 +1,20 @@
 """MCP Server wrapper exposing PRU Simulator methods as MCP-compatible tool functions."""
 
+import argparse
 import sys
 import os
 import base64
 import binascii
+import inspect
+import json
 import struct
 import copy
 import math
 import random
+import types
+import urllib.error
+import urllib.parse
+import urllib.request
 
 # Allow imports from parent directory when run directly
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -784,16 +791,111 @@ class PRUSimulatorMCP:
         return {"cores": self.sim.status()}
 
 
-def build_server():
+class RemotePRUSimulatorMCP:
+    """Proxy exposing the PRUSimulatorMCP tool surface over a running UI server."""
+
+    def __init__(self, base_url: str, timeout: float = 30.0, transport=None):
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError("base_url must be a non-empty HTTP(S) URL")
+        parsed = urllib.parse.urlparse(base_url.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(
+                f"base_url must be an http:// or https:// URL, got {base_url!r}"
+            )
+        self.base_url = base_url.strip().rstrip("/")
+        self.timeout = float(timeout)
+        self._transport = transport
+
+        # Mirror every public PRUSimulatorMCP method with identical signature,
+        # annotations, and docstring so MCPServer.add_tool derives identical schemas.
+        for name, func in inspect.getmembers(PRUSimulatorMCP, predicate=inspect.isfunction):
+            if name.startswith("_"):
+                continue
+            setattr(self, name, types.MethodType(self._make_proxy(name, func), self))
+
+    @staticmethod
+    def _make_proxy(name: str, func):
+        sig = inspect.signature(func)
+
+        def proxy(self, *args, **kwargs):
+            bound = sig.bind(self, *args, **kwargs)
+            arguments = dict(bound.arguments)
+            arguments.pop("self", None)
+            return self._call_remote(name, arguments)
+
+        proxy.__name__ = name
+        proxy.__qualname__ = f"RemotePRUSimulatorMCP.{name}"
+        proxy.__doc__ = func.__doc__
+        proxy.__signature__ = sig
+        proxy.__annotations__ = dict(getattr(func, "__annotations__", {}))
+        return proxy
+
+    def _post_json(self, path: str, body: dict) -> tuple[int, dict]:
+        if self._transport is not None:
+            return self._transport("POST", path, body)
+        url = f"{self.base_url}{path}"
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                return exc.code, json.loads(raw)
+            except Exception:
+                return exc.code, {"error": raw or str(exc)}
+        except urllib.error.URLError as exc:
+            raise ConnectionError(
+                f"Could not reach running PRU Simulator at {self.base_url}: {exc.reason}"
+            ) from exc
+
+    def _call_remote(self, tool: str, arguments: dict):
+        if tool == "pru_elf_load" and arguments.get("path"):
+            raise ValueError(
+                "Attach mode requires base64 'b64' ELF data rather than a file 'path'"
+            )
+        status, payload = self._post_json("/mcp/call", {"tool": tool, "arguments": arguments})
+        if status == 200 and payload.get("ok"):
+            return payload["result"]
+        message = payload.get("error") or f"Remote MCP call {tool!r} failed (HTTP {status})"
+        err_type = payload.get("error_type")
+        if err_type == "ValueError":
+            raise ValueError(message)
+        if err_type == "TypeError":
+            raise TypeError(message)
+        if err_type == "KeyError":
+            raise KeyError(message)
+        if err_type == "FileNotFoundError":
+            raise FileNotFoundError(message)
+        if err_type in {"OSError", "PermissionError"}:
+            raise OSError(message)
+        raise RuntimeError(message)
+
+
+def build_server(config_path: str = "memory.cfg", attach_url: str | None = None,
+                 transport=None):
     """Build an MCP server with every public PRUSimulatorMCP method registered as a tool.
+
+    When *attach_url* is provided (or ``PRU_SIMULATOR_URL`` is set in the
+    environment via :func:`run_stdio_server`), tool calls are forwarded to the
+    live simulator hosted by ``ui/server.py`` instead of starting a separate
+    in-process simulator.
 
     Requires the 'mcp' SDK (>= 2.0) to be installed.
     """
-    import inspect
     from mcp.server import MCPServer
 
     server = MCPServer("pru-simulator")
-    mcp_wrapper = PRUSimulatorMCP()
+    if attach_url:
+        mcp_wrapper = RemotePRUSimulatorMCP(attach_url, transport=transport)
+    else:
+        mcp_wrapper = PRUSimulatorMCP(config_path=config_path)
 
     # The input schema of each tool is derived from the method signature.
     for name, method in inspect.getmembers(mcp_wrapper, predicate=inspect.ismethod):
@@ -803,10 +905,27 @@ def build_server():
     return server
 
 
-def run_stdio_server():
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="PRU Simulator MCP stdio server")
+    parser.add_argument(
+        "--attach",
+        default=os.environ.get("PRU_SIMULATOR_URL") or None,
+        help="Attach to a running PRU Simulator UI server URL (e.g. http://127.0.0.1:8000). "
+             "Defaults to the PRU_SIMULATOR_URL environment variable when set.",
+    )
+    parser.add_argument(
+        "--config",
+        default="memory.cfg",
+        help="Path to memory.cfg when running in standalone mode (ignored with --attach).",
+    )
+    return parser.parse_args(argv)
+
+
+def run_stdio_server(argv: list[str] | None = None):
     """Start the MCP stdio server."""
+    args = _parse_cli_args(argv)
     try:
-        server = build_server()
+        server = build_server(config_path=args.config, attach_url=args.attach)
     except ImportError as exc:
         print(f"Error: could not import the 'mcp' SDK ({exc}). "
               "Install or upgrade it with: pip install 'mcp>=2.0'", file=sys.stderr)
