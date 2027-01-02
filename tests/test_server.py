@@ -979,3 +979,59 @@ def test_remove_breakpoint_rejects_invalid_addr_and_keeps_socket_open(fresh_sim)
         assert ws.receive_json()["breakpoints"] == [0]
         ws.send_json({"action": "remove_breakpoint", "core": "pru0", "addr": 0})
         assert ws.receive_json()["breakpoints"] == []
+
+
+def test_unload_clears_only_targeted_core_and_preserves_unrelated_scenario(fresh_sim):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "scenario_load", "name": "SSI encoder (single core)"})
+        loaded = ws.receive_json()
+        assert loaded["type"] == "scenario_loaded"
+        state_after_scenario = ws.receive_json()
+        assert state_after_scenario["type"] == "state"
+        assert state_after_scenario["execution"]["scenario"]["name"] == "SSI encoder (single core)"
+        assert fresh_sim.load("pru1", "p1:\n  ldi r1, 2\n  halt") == []
+        fresh_sim.cores["pru0"].breakpoints.add(0)
+        fresh_sim.cores["pru1"].breakpoints.add(1)
+
+        # Unloading PRU1 (outside the PRU0-only scenario) preserves scenario metadata and PRU0.
+        ws.send_json({"action": "unload", "core": "pru1"})
+        reply = ws.receive_json()
+        assert reply["type"] == "state"
+        assert reply["core"] == "pru1"
+        assert reply["instructions"] == []
+        assert reply["labels"] == {}
+        assert reply["breakpoints"] == []
+        assert reply["execution"]["scenario"]["name"] == "SSI encoder (single core)"
+        assert "ssi_demo" in reply["io"]
+        assert len(fresh_sim.cores["pru0"].instructions) > 0
+        assert fresh_sim.cores["pru0"].breakpoints == {0}
+
+        # Unloading PRU0 (part of the scenario) clears scenario metadata and PRU0 only.
+        ws.send_json({"action": "unload", "core": "pru0"})
+        reply0 = ws.receive_json()
+        assert reply0["type"] == "state"
+        assert reply0["core"] == "pru0"
+        assert reply0["instructions"] == []
+        assert reply0["breakpoints"] == []
+        assert reply0["pc"] == 0
+        assert reply0["halted"] is False
+        assert reply0["execution"]["scenario"] is None
+        assert "ssi_demo" not in reply0["io"]
+
+
+def test_unload_rejects_invalid_core_and_keeps_socket_open(fresh_sim):
+    assert fresh_sim.load("pru0", "ldi r0, 1\nhalt") == []
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "unload", "core": "invalid_core"})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+        assert err["tag"] == "core"
+        state_msg = ws.receive_json()
+        assert state_msg["type"] == "state"
+        assert len(fresh_sim.cores["pru0"].instructions) == 2
+
+        ws.send_json({"action": "unload", "core": "pru0"})
+        reply = ws.receive_json()
+        assert reply["type"] == "state"
+        assert reply["instructions"] == []

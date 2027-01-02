@@ -48,6 +48,7 @@ let coresDeck = null;
 // ---- Editor tab state ------------------------------------------------------
 const editorWorkspaces = Object.fromEntries(PruCores.ORDER.map(core => [core,
   {tabs: [], activeTab: -1, project: null, draft: ''}]));
+const coreUnloadGen = Object.fromEntries(PruCores.ORDER.map(core => [core, 0]));
 let editorCore = currentCore;
 let editor = editorWorkspaces[editorCore];
 
@@ -2289,6 +2290,7 @@ btnHardReset.addEventListener("click", () => {
 btnLoad.addEventListener("click", async () => {
   const core = editorCore;
   const workspace = editor;
+  const gen = coreUnloadGen[core] || 0;
   stopRun(); stopSim(); clearErrors();
   saveEditorDraft();
   const active = workspace.tabs[workspace.activeTab];
@@ -2309,6 +2311,7 @@ btnLoad.addEventListener("click", async () => {
     } catch (e) { console.error(`Auto-save failed for ${tab.path}:`, e); }
   }
   renderTabs();
+  if ((coreUnloadGen[core] || 0) !== gen) return;
   if (!availableCores.includes(core)) return;
   if (core === currentCore) {
     prevRegisters = mcFreshRegs(); sourceList.innerHTML = ""; _lastSourceKey = '';
@@ -2317,6 +2320,26 @@ btnLoad.addEventListener("click", async () => {
   delete coreStates[core];
   sendAction({action: "load", core, source, filename});
 });
+
+const btnUnload = document.getElementById("btn-unload");
+if (btnUnload) {
+  btnUnload.addEventListener("click", () => {
+    const core = editorCore;
+    if (!availableCores.includes(core)) return;
+    stopRun(); stopSim(); clearErrors();
+    if (sendAction({action: "unload", core})) {
+      coreUnloadGen[core] = (coreUnloadGen[core] || 0) + 1;
+      if (core === currentCore) {
+        sourceList.innerHTML = ""; _lastSourceKey = '';
+        clientBreakpoints.clear();
+        renderBpBar("", core, clientBreakpoints);
+      }
+      mcLastSourceKey[core] = '';
+      if (mcBreakpoints[core]) mcBreakpoints[core].clear();
+      delete coreStates[core];
+    }
+  });
+}
 
 // ---- Signal graph controls -------------------------------------------------
 
@@ -2554,7 +2577,9 @@ fileInput.addEventListener("change", e => {
   const core = editorCore;
   const reader = new FileReader();
   if (file.name.toLowerCase().endsWith('.out')) {
+    const gen = coreUnloadGen[core] || 0;
     reader.onload = ev => {
+      if ((coreUnloadGen[core] || 0) !== gen) return;
       if (!availableCores.includes(core)) return;
       const bytes = new Uint8Array(ev.target.result);
       const b64 = btoa(String.fromCharCode(...bytes));

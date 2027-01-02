@@ -456,7 +456,8 @@ signal samples.
   assembly file in the PRU0 and PRU1 editor workspaces. Edit each copy, then
   close the PRU0 copy. PRU1 must keep its file and text. Load different programs
   into each core and repeat; closing a file must leave both loaded programs
-  unchanged. Use Load into to test PRU/RTU targets independently of inspection.
+  unchanged. Click **Unload** for one core in **Load into**; only that core's
+  loaded program and breakpoints clear while other cores remain loaded. Use Load into to test PRU/RTU targets independently of inspection.
 - [#55](https://github.com/TexasInstruments/pru-simulator/issues/55): in
   I/O & Devices → Devices → UART, use Record. Signal Graph REC must show the
   same recording state. Stop recording and Decode the captured GPO0 trace.

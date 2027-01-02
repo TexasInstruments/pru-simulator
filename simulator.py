@@ -505,6 +505,10 @@ class Simulator:
             errors.append(f"ELF load failed: {exc}")
         return errors
 
+    def unload(self, core: str) -> None:
+        """Remove the loaded program from *core* without affecting other cores."""
+        self._get_core(core).unload()
+
     def step(self, core: str, count: int = 1) -> dict:
         """Execute *count* instructions on *core*.
 

@@ -719,7 +719,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_json({"type": "error", "errors": ["Execution stopped or controlled by another tab"]})
                     await _send_state(websocket, core, run_id=msg.get("run_id"))
                     continue
-            elif action in {"load", "load_elf", "reset", "hard_reset", "step_back", "scenario_load"}:
+            elif action in {"load", "load_elf", "unload", "reset", "hard_reset", "step_back", "scenario_load"}:
                 if _execution_owner is not None:
                     _stop_execution()
 
@@ -761,6 +761,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 errors = sim.load_elf(core, elf_data)
                 if errors:
                     await websocket.send_json({"type": "error", "errors": errors})
+                await _send_state(websocket, core)
+            elif action == "unload":
+                _clear_history()
+                scenario = getattr(sim, "_scenario", None)
+                if scenario is not None and core in scenario.cores:
+                    sim._scenario = None
+                sim.unload(core)
                 await _send_state(websocket, core)
             elif action == "step":
                 _record_step(core)

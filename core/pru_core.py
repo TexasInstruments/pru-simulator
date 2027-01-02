@@ -277,6 +277,20 @@ class PRUCore:
             errors.append(str(exc))
         return errors
 
+    def unload(self) -> None:
+        """Remove the loaded program from this core without touching other cores.
+
+        Clears instructions, parser labels, breakpoints, and program-bound
+        execution state (pc, halted, fault, loop_state).
+        """
+        self.instructions = []
+        self._parser.labels = {}
+        self.breakpoints.clear()
+        self.pc = 0
+        self.halted = False
+        self.fault = None
+        self.loop_state = None
+
     def reset(self) -> None:
         """Reset all state to initial conditions."""
         self.registers.regs[:] = [0] * 32
