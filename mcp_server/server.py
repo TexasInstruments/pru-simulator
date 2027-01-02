@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from simulator import Simulator
 from pru_io.device_profiles import create_device, discover_device_profiles
 from pru_io.device_model import PUSH_PULL
-from mcp_server.vcd_export import export_pin_waveform
+from mcp_server.vcd_export import export_multicore_waveform, export_pin_waveform
 from core.peripheral_view import io_mode, read_crc, read_mac, read_spad
 from pru_io.scenarios import ssi_demo_state
 
@@ -508,6 +508,39 @@ class PRUSimulatorMCP:
         return export_pin_waveform(
             self.sim, core, path, max_steps=max_steps, pins=pins,
             include_gpi=include_gpi, include_pwm=include_pwm,
+        )
+
+    def pru_vcd_export_multicore(
+        self,
+        path: str,
+        lead: str = "pru0",
+        followers: list[str] | None = None,
+        max_steps: int = 10000,
+        pins: str = "0-19",
+        include_gpi: bool = False,
+        include_pwm: bool = False,
+        guard_ns: float = 0.0,
+    ) -> dict:
+        """Run a lead core and followers on the paced scheduler and export one VCD."""
+        _require_int("max_steps", max_steps)
+        _require_bool("include_gpi", include_gpi)
+        _require_bool("include_pwm", include_pwm)
+        if isinstance(guard_ns, bool) or not isinstance(guard_ns, (int, float)):
+            raise ValueError("guard_ns must be a number")
+        if followers is not None:
+            if not isinstance(followers, list) or any(
+                    not isinstance(name, str) for name in followers):
+                raise ValueError("followers must be a list of core names")
+        return export_multicore_waveform(
+            self.sim,
+            path,
+            lead=lead,
+            followers=followers,
+            max_steps=max_steps,
+            pins=pins,
+            include_gpi=include_gpi,
+            include_pwm=include_pwm,
+            guard_ns=guard_ns,
         )
 
     def pru_i2c_attach(self, core: str = "pru0", enabled: bool = True, address: int = 0x23) -> dict:
