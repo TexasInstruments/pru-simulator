@@ -205,6 +205,59 @@ def test_manual_multicore_steps_each_have_one_shared_undo(dashboard, cores):
         assert srv.sim.cores["pru1"].counters.instruction_count == 1
 
 
+def test_websocket_step_and_step_back_restore_msram_writes(dashboard):
+    source = (
+        "ldi32 r1, 0x70000000\n"
+        "ldi r0, 1\n"
+        "loop:\n"
+        "sbbo &r0, r1, 0, 4\n"
+        "add r0, r0, 1\n"
+        "add r1, r1, 4\n"
+        "jmp loop\n"
+    )
+    regions = srv.sim.memory.regions
+    with dashboard.websocket_connect("/ws") as ws:
+        ws.send_json({"action": "load", "core": "pru0", "source": source})
+        state(ws)
+        full_copies = []
+        snapshots = []
+        for _ in range(8):
+            full = [bytes(region._data) for region in regions]
+            ws.send_json({"action": "step", "core": "pru0"})
+            state(ws)
+            snapshot = srv._history_order[-1][1]
+            assert snapshot["mem"] == full
+            full_copies.append(full)
+            snapshots.append(snapshot)
+        full_copies.append([bytes(region._data) for region in regions])
+
+        assert all(
+            type(region_data) is bytes
+            for snapshot in snapshots for region_data in snapshot["mem"]
+        )
+        for previous, current, before, after in zip(
+            snapshots, snapshots[1:], full_copies, full_copies[1:]
+        ):
+            for index in range(len(regions)):
+                if before[index] == after[index]:
+                    assert current["mem"][index] is previous["mem"][index]
+                else:
+                    assert current["mem"][index] is not previous["mem"][index]
+
+        for _ in range(3):
+            expected_index = len(srv._history_order) - 1
+            ws.send_json({"action": "step_back", "core": "pru0"})
+            for core in srv.sim.cores:
+                state(ws, core)
+            assert [bytes(region._data) for region in regions] == full_copies[expected_index]
+
+        for expected_index in range(len(srv._history_order), 8):
+            ws.send_json({"action": "step", "core": "pru0"})
+            state(ws)
+            assert srv._history_order[-1][1]["mem"] == full_copies[expected_index]
+            assert [bytes(region._data) for region in regions] == full_copies[expected_index + 1]
+
+
 def test_manual_multicore_step_captures_once_for_a_recording_observer(dashboard):
     for core in ("pru0", "pru1"):
         assert srv.sim.load(core, "xor r30, r30, 1\nqba 0") == []
@@ -470,8 +523,13 @@ def clock(monkeypatch):
     monkeypatch.setattr(srv, "_observer_publish_skipped", False)
     monkeypatch.setattr(srv, "_skipped_captured_cores", set())
     monkeypatch.setattr(srv, "_trailing_publish", None)
-    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.05)  # the real timer runs on the real loop clock
-    return now
+    # Keep the real trailing timer far enough out that wall-clock jitter cannot
+    # fire it mid-test; tests that exercise the trailing timer override this.
+    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 10.0)
+    yield now
+    if srv._trailing_publish is not None:
+        srv._trailing_publish.cancel()
+        srv._trailing_publish = None
 
 
 def start_loop(control, view):
@@ -502,7 +560,7 @@ def test_back_to_back_run_chunks_within_interval_are_throttled_for_observers(das
         start_loop(control, view)
         for run_id in range(1, 6):
             run_chunk(control, run_id)
-            clock[0] += 0.01
+            clock[0] += 1.0
         assert srv.sim.cores["pru0"].counters.instruction_count == 50
         control.send_json({"action": "stop_execution"})
         states = observed_until_stopped(view)
@@ -513,7 +571,7 @@ def test_run_chunk_after_interval_is_published(dashboard, clock):
     with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
         start_loop(control, view)
         run_chunk(control, 1)
-        clock[0] += 0.01
+        clock[0] += 1.0
         run_chunk(control, 2)
         clock[0] += srv.OBSERVER_STATE_INTERVAL_S
         run_chunk(control, 3)
@@ -575,7 +633,8 @@ def test_step_is_never_throttled(dashboard, clock):
             assert state(view)["pc"] == expected
 
 
-def test_trailing_publish_reaches_observer_when_owner_stops_without_stop(dashboard, clock):
+def test_trailing_publish_reaches_observer_when_owner_stops_without_stop(dashboard, clock, monkeypatch):
+    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.05)
     with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
         start_loop(control, view)
         run_chunk(control, 1)
@@ -584,7 +643,8 @@ def test_trailing_publish_reaches_observer_when_owner_stops_without_stop(dashboa
         assert state(view)["instruction_count"] == 20
 
 
-def test_several_throttled_chunks_in_one_window_give_one_trailing_state(dashboard, clock):
+def test_several_throttled_chunks_in_one_window_give_one_trailing_state(dashboard, clock, monkeypatch):
+    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.5)
     with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
         start_loop(control, view)
         for run_id in range(1, 5):
@@ -610,7 +670,8 @@ def test_real_publish_before_the_timer_cancels_the_trailing_publish(dashboard, c
         assert marker["instruction_count"] == 21
 
 
-def test_trailing_publish_skips_the_owner_and_keeps_the_captured_flag(dashboard, clock):
+def test_trailing_publish_skips_the_owner_and_keeps_the_captured_flag(dashboard, clock, monkeypatch):
+    monkeypatch.setattr(srv, "OBSERVER_STATE_INTERVAL_S", 0.05)
     with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
         start_loop(control, view)
         for run_id in (1, 2):
@@ -658,3 +719,24 @@ def test_device_discover_includes_processor(dashboard):
         assert "processor" in msg
         assert isinstance(msg["processor"], str)
         assert msg["processor"]  # non-empty
+
+
+def test_unload_broadcasts_cleared_target_core_while_preserving_other_cores(dashboard):
+    assert srv.sim.load("pru0", "p0:\n  ldi r0, 1\n  halt") == []
+    assert srv.sim.load("pru1", "p1:\n  ldi r1, 2\n  halt") == []
+    srv.sim.cores["pru0"].breakpoints.add(1)
+    srv.sim.cores["pru1"].breakpoints.add(1)
+
+    with dashboard.websocket_connect("/ws") as control, dashboard.websocket_connect("/ws") as view:
+        control.send_json({"action": "unload", "core": "pru0"})
+        reply = state(control, "pru0")
+        assert reply["instructions"] == []
+        assert reply["labels"] == {}
+        assert reply["breakpoints"] == []
+
+        seen = {core: state(view, core) for core in srv.sim.cores}
+        assert seen["pru0"]["instructions"] == []
+        assert seen["pru0"]["breakpoints"] == []
+        assert len(seen["pru1"]["instructions"]) == 2
+        assert seen["pru1"]["labels"] == {"p1": 0}
+        assert seen["pru1"]["breakpoints"] == [1]

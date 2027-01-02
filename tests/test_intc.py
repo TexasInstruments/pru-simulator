@@ -867,3 +867,32 @@ def test_step_back_snapshot_keeps_slp0_unwakeable(sim):
     sim.raise_intc_event(16)
     sim.step("pru0")
     assert core.sleeping and core.asleep_for_good
+
+
+def test_unload_wakes_a_sleeping_core_for_the_next_program(sim):
+    core = sim.cores["pru0"]
+    assert sim.load("pru0", "slp 0\nhalt") == []
+    core.run(10)
+    assert core.sleeping and core.sleep_no_wake
+    sim.unload("pru0")
+    assert not core.sleeping and not core.sleep_no_wake
+    assert sim.load("pru0", "ldi r1, 5\nhalt") == []
+    core.run(10)
+    assert core.halted and core.registers.read_full(1) == 5
+
+
+def test_dashboard_run_ends_when_the_core_sleeps_for_good(sim, monkeypatch):
+    import ui.server as srv
+
+    monkeypatch.setattr(srv, "sim", sim)
+    owner = object()
+    monkeypatch.setattr(srv, "_execution_owner", owner)
+    stopped = []
+    monkeypatch.setattr(srv, "_stop_execution", lambda: stopped.append(True))
+    monkeypatch.setattr(srv, "_publish_updates", lambda *args, **kwargs: None)
+    assert sim.load("pru0", "slp 0\nhalt") == []
+    srv._publish_step_updates(owner, ["pru0"])
+    assert stopped == []
+    sim.cores["pru0"].run(10)
+    srv._publish_step_updates(owner, ["pru0"])
+    assert stopped == [True]

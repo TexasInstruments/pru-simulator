@@ -579,6 +579,10 @@ class Simulator:
         """Cycle counters of all cores; they time the INTC lag to R31."""
         return tuple(core.counters.cycles for core in self.cores.values())
 
+    def unload(self, core: str) -> None:
+        """Remove the loaded program from *core* without affecting other cores."""
+        self._get_core(core).unload()
+
     def step(self, core: str, count: int = 1) -> dict:
         """Execute *count* instructions on *core*.
 
