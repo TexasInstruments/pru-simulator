@@ -52,10 +52,15 @@ open.  Each is pinned by ``TestSiliconBehaviour`` in
    errors: no second read is issued and the address is not latched (in
    RD_AUTO mode the next re-issue still follows the first address).  Counted
    in ``dropped_addr_writes``.
-7. **The read latency depends on the core clock setting.**  Measured at two
-   settings: 250 MHz synchronous (the default table) and 200 MHz asynchronous
-   (CORE_SYNC_REG[0] = 0, longer).  Other settings are not measured and keep
-   the default table.  See ``docs/xfr2vbus-read-latency-clock.md``.
+7. **The read latency depends on the core clock setting.**  With
+   CORE_SYNC_REG[0] = 1 the core runs from the 250 MHz bus clock whatever the
+   core clock is set to (the default table).  With CORE_SYNC_REG[0] = 0 the
+   latency is longer and depends on the core clock: measured at 200, 225, 250,
+   300 and 333 MHz.  See ``docs/xfr2vbus-read-latency-clock.md``.
+   At 300 and 333 MHz the chip also shows status ``0x0D`` (RD_DATA_FL set,
+   RD_MST_REQ still set) before the last words have landed, so firmware must
+   wait for ``0x05``, not for bit 2.  The model goes from ``0x0B`` straight to
+   ``0x05`` and does not show that fault.
 8. **32- and 64-byte reads work at 8-byte aligned addresses.**  Measured for
    32 B at +8, +16 and +24 and for 64 B at +8, +16, +24, +32 and +48; that
    every other multiple of 8 works too is an INFERENCE.  At 4 modulo 8 the
@@ -88,20 +93,21 @@ RD_STATUS_DATA_READY = RD_BUSY | RD_DATA_FL
 #: SILICON (module docstring point 1): core cycles from the submitting XOUT
 #: to RD_DATA_FL, per read size, for AM243x MSRAM, with the ICSSG core clock at
 #: 250 MHz and CORE_SYNC_REG[0] = 1 (synchronous).  Fitted on LP-AM243.  This
-#: is the default for every other clock setting too (see
-#: :func:`read_latency_cycles`).
+#: is also the default without sync information (:func:`read_latency_cycles`).
 AM243X_MSRAM_READ_LATENCY = {4: 18, 32: 20, 64: 24}
 
-#: SILICON (module docstring point 7): the same, with the ICSSG core clock at
-#: 200 MHz and CORE_SYNC_REG[0] = 0 (asynchronous to the SoC bus).  Measured
-#: on an AM243x LaunchPad; the status sweep completes 4 / 9 / 17 NOPs later
-#: than at 250 MHz synchronous (docs/xfr2vbus-read-latency-clock.md).
-AM243X_MSRAM_READ_LATENCY_200_ASYNC = {4: 22, 32: 29, 64: 41}
-
-#: The one measured asynchronous point: core clock, and how far a configured
-#: clock may be from it (measured 199.97 MHz; a simulator config says "200").
-ASYNC_MEASURED_CLOCK_MHZ = 200.0
-ASYNC_CLOCK_TOLERANCE_MHZ = 2.0
+#: SILICON (module docstring point 7): the same with CORE_SYNC_REG[0] = 0
+#: (asynchronous to the SoC bus), per core clock in MHz.  Measured on LP-AM243
+#: boards, 200 MHz on two and the others on one.  Where the completion point
+#: moves from read to read the table has the late end of the range.  The
+#: exception is 4 B at 200 MHz: one sweep of 96 was a cycle later.
+AM243X_MSRAM_READ_LATENCY_ASYNC = {
+    200: {4: 22, 32: 29, 64: 41},
+    225: {4: 24, 32: 30, 64: 42},
+    250: {4: 26, 32: 33, 64: 47},
+    300: {4: 28, 32: 35, 64: 50},
+    333: {4: 30, 32: 39, 64: 55},
+}
 
 #: SILICON (module docstring point 4): core cycles WR_BUSY stays set after a
 #: write XOUT.  Fitted on LP-AM243 against MSRAM.
@@ -115,19 +121,17 @@ AUTO_REISSUE_EXTRA_CYCLES = 1
 
 def read_latency_cycles(size: int, *, clock_mhz: float | None = None,
                         core_sync: int | None = None) -> int:
-    """AM243x MSRAM read latency for a *size*-byte XFR2VBUS read.
+    """AM243x MSRAM read latency for a *size*-byte XFR2VBUS read, in core cycles.
 
-    Two settings are measured.  ``core_sync == 0`` with *clock_mhz* within
-    :data:`ASYNC_CLOCK_TOLERANCE_MHZ` of 200 MHz gives the asynchronous
-    200 MHz values; every other input -- including no clock or no sync
-    information at all (the default), 200 MHz synchronous, 225, 300 and 333 MHz
-    -- gives the 250 MHz synchronous values.  Those other settings were NOT
-    measured: the 250 MHz numbers there are the model's present behaviour, not
-    a claim about the chip.
+    ``core_sync == 0`` with a known *clock_mhz* gives the asynchronous values of
+    the measured core clock nearest to it (a tie takes the lower clock); a clock
+    between or outside the measured ones is an estimate.  Everything else --
+    ``core_sync == 1`` at any clock, and no sync or clock information (the
+    default) -- gives the 250 MHz synchronous values.
     """
-    if (core_sync == 0 and clock_mhz is not None
-            and abs(clock_mhz - ASYNC_MEASURED_CLOCK_MHZ) <= ASYNC_CLOCK_TOLERANCE_MHZ):
-        return AM243X_MSRAM_READ_LATENCY_200_ASYNC[size]
+    if core_sync == 0 and clock_mhz is not None:
+        nearest = min(AM243X_MSRAM_READ_LATENCY_ASYNC, key=lambda mhz: abs(mhz - clock_mhz))
+        return AM243X_MSRAM_READ_LATENCY_ASYNC[nearest][size]
     return AM243X_MSRAM_READ_LATENCY[size]
 
 

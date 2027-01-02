@@ -27,6 +27,9 @@ Tags: **MEASURED** = read from the board data below; **INFERRED** = a conclusion
   popped word compared with the word expected at that sample's address.
 - Polling loops: `XOUT`, then `XIN` status / `QBEQ` back, unrolled, 2 cycles per poll (PL0) or
   3 (PL1); then pop 64 bytes and compare all words. 1024 reads per device, size, variant and load.
+- Other clocks: an outside user ran the same `XOUT` / `jmp` / `NOP` sequence on another AM243x
+  LaunchPad (ICSSG0 PRU0, device `0x60`, one read in flight) at 200, 225, 250, 300 and 333 MHz with
+  CORE_SYNC_REG[0] = 0, and with CORE_SYNC_REG[0] = 1 and the core clock set to 200, 250 and 333 MHz.
 - Unaligned reads: 4 B at +1, +2, +3; 32 B at +4, +8 ... +28; 64 B at +4, +8, +12, +16, +24, +32,
   +36, +48, +60; all 16 words of the pop buffer stored; two loads.
 
@@ -61,23 +64,51 @@ The first poll sits at *n* = 0 and poll *k* at *n* = 2*k* (PL0) or 3*k* (PL1); t
 4, 32 and 64 B. An independent user's report for the same setting gives 20-21, 26-27 and 37-39. The
 model takes the value the sweeps give (20 / 27 / 39), the upper end of that range.
 
+### Other clocks (MEASURED by an outside user)
+
+CORE_SYNC_REG[0] = 0, smallest *n* from which the status stays `0x05`:
+
+| core clock, MHz | 200 | 225 | 250 | 300 | 333 |
+|---|---|---|---|---|---|
+| 4 B | 21 | 22 | 23 to 24 | 26 | 28 |
+| 32 B | 26 to 27 | 28 | 29 to 31 | 33 | 36 to 37 |
+| 64 B | 37 to 39 | 40 | 41 to 45 | 47 to 48 | 51 to 53 |
+
+The latency is constant neither in nanoseconds nor in core cycles, so the model uses a table and
+does not scale.
+
+CORE_SYNC_REG[0] = 1: the core ran at 250 MHz with the core clock set to 200, 250 and 333 MHz, and
+*n_done* was 16 / 18 / 22 each time. The bit switches the core to ICLK, so the core clock
+setting no longer matters. A simulator config for that case should say `pru_clock_mhz = 250`; the
+model does not change the clock by itself.
+
 ### What the model does in every setting
 
-| core clock | CORE_SYNC_REG[0] | model | status |
+| core clock | CORE_SYNC_REG[0] | model, 4 / 32 / 64 B | status |
 |---|---|---|---|
-| 250 MHz | 1 | 18 / 20 / 24 cycles | MEASURED |
-| 200 MHz | 0 | 22 / 29 / 41 cycles | MEASURED |
-| 200 MHz | 1 | 18 / 20 / 24 cycles | NOT MEASURED; present behaviour kept |
-| 250 MHz | 0 | 18 / 20 / 24 cycles | NOT MEASURED; present behaviour kept |
-| 225, 300, 333 MHz | either | 18 / 20 / 24 cycles | NOT MEASURED; present behaviour kept |
-| any, sync not configured | unknown | 18 / 20 / 24 cycles | default |
+| any | 1 | 18 / 20 / 24 cycles | MEASURED with 200, 250 and 333 MHz set |
+| 200 MHz | 0 | 22 / 29 / 41 cycles | MEASURED on two boards |
+| 225 MHz | 0 | 24 / 30 / 42 cycles | MEASURED |
+| 250 MHz | 0 | 26 / 33 / 47 cycles | MEASURED, late end of the range |
+| 300 MHz | 0 | 28 / 35 / 50 cycles | MEASURED, late end of the range |
+| 333 MHz | 0 | 30 / 39 / 55 cycles | MEASURED, late end of the range |
+| other | 0 | the row of the nearest measured clock | NOT MEASURED, an estimate |
+| any | not configured | 18 / 20 / 24 cycles | default |
 
 Configuration: the clock is `[device] pru_clock_mhz` (already there, default 200 MHz). The simulator
 had no information about CORE_SYNC_REG, so there is one new optional key, `[device] core_sync`
 (`0` or `1`, AM243x/AM64x only). Without it nothing changes, including at the default 200 MHz clock.
-The asynchronous numbers are used only for `core_sync = 0` and a clock within 2 MHz of 200 MHz. The
-clock is read when a read is issued, so a clock change at run time applies from the next read. The
-AM261x keeps the 250 MHz synchronous numbers.
+The clock is read when a read is issued, so a clock change at run time applies from the next read.
+The AM261x keeps the 250 MHz synchronous numbers.
+
+### Wait for the whole status, not for bit 2
+
+At 300 and 333 MHz the chip can show status `0x0D`: `RD_DATA_FL` (bit 2) is set while `RD_MST_REQ`
+(bit 3) is still set. Popping the data then gave wrong last words (64 B: words 14 and 15 still held
+the previous read's data; 32 B: the last word) in up to 1014 of 1024 reads with a 3-cycle poll loop
+(MEASURED by the outside user). Waiting until the whole status byte is `0x05` gave no wrong word in any
+setting. **The model goes from `0x0B` straight to `0x05`, so firmware that polls bit 2 alone passes here
+and can fail on the chip.**
 
 The latency is not the only thing that changes with the setting on the chip: the completion point
 moves by 1-2 cycles from read to read at 200 MHz async (above). The model is deterministic and does
@@ -164,7 +195,7 @@ for every other multiple of 8 is an inference.
 
 ## What is not covered
 
-200 MHz synchronous; 225, 300 and 333 MHz in either sync setting; 250 MHz asynchronous; AM64x; ICSSG1;
+Asynchronous clocks other than the five above; devices other than `0x60` at 225 to 333 MHz; AM64x; ICSSG1;
 memories other than on-chip SRAM; auto-repeat reads; more than one read in flight; read sizes between
-those above (there are none); the scatter of the completion point at 200 MHz async beyond the counts
-given above.
+those above (there are none); the scatter of the completion point with CORE_SYNC_REG[0] = 0 beyond the
+counts given above.

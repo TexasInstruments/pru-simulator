@@ -142,7 +142,7 @@ Clock keys in the `[device]` section:
 |---|---|---|
 | `pru_clock_mhz` | every PRU/RTU core, and the IEP OCP clock | 200 |
 | `iep_clock_mhz` | IEP while ICSS CFG `IEPCLK` bit 0 is clear | 200 |
-| `core_sync` | AM243x/AM64x only: ICSSG `CORE_SYNC_REG[0]`, used by the XFR2VBUS read latency (`0` with a 200 MHz core clock selects the measured asynchronous latencies) | absent = 250 MHz synchronous latencies |
+| `core_sync` | AM243x/AM64x only: ICSSG `CORE_SYNC_REG[0]`, used by the XFR2VBUS read latency (`0` selects the asynchronous latencies measured at the core clock nearest to `pru_clock_mhz`) | absent = 250 MHz synchronous latencies |
 
 XFR2VBUS read latency per clock setting, what was measured and what was not: [docs/xfr2vbus-read-latency-clock.md](docs/xfr2vbus-read-latency-clock.md).
 
