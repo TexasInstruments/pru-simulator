@@ -15,6 +15,7 @@ from fractions import Fraction
 from core.pru_core import PRUCore
 from core.device_capabilities import get_device_capabilities
 from perif.pwm import IcssgPwm
+from perif.uart import IcssUart0, UART0_BASE, UART0_SIZE
 from mem.icssm_absent import icssg_only_regions, MODES as _ICSSG_ONLY_MODES, READ_ZERO
 from mem.memory_bus import MemoryBus
 from mem.regions import MemoryRegion
@@ -173,6 +174,24 @@ class PwmRegisterRegion(MemoryRegion):
         self._pwm.write(addr - self.base_addr + 0x130, data)
 
 
+class UartRegisterRegion(MemoryRegion):
+    """ICSS hardware UART0 register block at PRU-local 0x28000 (c7)."""
+
+    BASE_ADDR = UART0_BASE
+
+    def __init__(self, uart: IcssUart0):
+        super().__init__("ICSS_UART0", self.BASE_ADDR, UART0_SIZE, 2, 1, 0)
+        self._uart = uart
+
+    def read(self, addr: int, length: int) -> bytes:
+        self._check_bounds(addr, length)
+        return self._uart.read(addr - self.base_addr, length)
+
+    def write(self, addr: int, data: bytes) -> None:
+        self._check_bounds(addr, length=len(data))
+        self._uart.write(addr - self.base_addr, data)
+
+
 class ConstantTableRegisterRegion(MemoryRegion):
     """CTBIR0, CTBIR1, CTPPR0, CTPPR1 of one core's CTRL block (+0x20..+0x2F).
 
@@ -198,6 +217,27 @@ class ConstantTableRegisterRegion(MemoryRegion):
         for reg in range(CTRL_REG_COUNT):
             self._table.write_ctrl(
                 reg, int.from_bytes(image[4 * reg : 4 * reg + 4], "little"))
+
+
+def _device_flag(dev, key, default):
+    """Boolean [device] key; ``default`` when the key is absent."""
+    raw = dev.get(key)
+    if raw is None:
+        return bool(default)
+    text = str(raw).split("#", 1)[0].split(";", 1)[0].strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"[device] {key} must be true or false, got {text!r}")
+
+
+def _device_number(dev, key, default):
+    """Numeric [device] key; ``default`` when the key is absent."""
+    raw = dev.get(key)
+    if raw is None:
+        return default
+    return float(str(raw).split("#", 1)[0].split(";", 1)[0].strip())
 
 
 class Simulator:
@@ -348,12 +388,30 @@ class Simulator:
             self.memory.add_region(IepSaMxRegisterRegion(self.iep))
             self.pwm = IcssgPwm(self.iep)
             self.memory.add_region(PwmRegisterRegion(self.pwm))
+        if self.capabilities.uart:
+            self.uart = IcssUart0(
+                uart_clock_mhz=uart_clock_mhz,
+                iep=self.iep,
+                rx_at_first_stop_bit=_device_flag(
+                    dev, "uart_rx_first_stop_bit", target.lower() == "am261x"),
+                thre_delay_ticks=_device_number(
+                    dev, "uart_thre_delay_ticks", 2 if target.lower() == "am261x" else 0),
+                cts_lag_clocks=_device_number(
+                    dev, "uart_cts_lag_clocks", 4 if target.lower() == "am261x" else 0),
+                dr_early_ticks=_device_number(dev, "uart_dr_early_ticks", 0),
+                break_early_ticks=_device_number(dev, "uart_break_early_ticks", 0),
+            )
+            self.memory.add_region(UartRegisterRegion(self.uart))
+            self.iep.add_reset_listener(self.uart.reset)
+        has_uart = hasattr(self, "uart")
         self._paced_pending: dict[tuple[str, frozenset[str]], dict[str, int | Fraction]] = {}
         for name, core in self.cores.items():
             core.iep = self.iep
 
             def observe_cycles(elapsed_cycles: int, *, _name=name, _core=core) -> None:
                 self.iep.observe_core_cycles(_name, _core.counters.cycles)
+                if has_uart and self.uart.has_pending_events:
+                    self.uart.sync()
 
             core.cycle_observer = observe_cycles
 
@@ -863,6 +921,34 @@ class Simulator:
         gen.start(trigger_cycle=trigger_cycle)
         pru.io_port.uart_generator = gen
         pru.io_port.set_gpi_pin(pin, True)  # Set idle HIGH
+
+    def hw_uart_inject_rx(
+        self,
+        data,
+        *,
+        parity_error: bool = False,
+        framing_error: bool = False,
+        break_error: bool = False,
+    ) -> None:
+        """Inject received byte(s) into hardware UART0 (c7 / 0x28000).
+
+        Unlike :meth:`uart_inject` (which drives bit-banged GPI pins), this
+        feeds the memory-mapped ICSS UART0 receiver at simulated baud timing.
+        """
+        if not hasattr(self, "uart"):
+            raise ValueError("this device has no ICSS UART0 module")
+        self.uart.inject_rx(
+            data,
+            parity_error=parity_error,
+            framing_error=framing_error,
+            break_error=break_error,
+        )
+
+    def hw_uart_read_tx(self, *, clear: bool = False) -> list[dict]:
+        """Return bytes transmitted by hardware UART0 with simulated timestamps."""
+        if not hasattr(self, "uart"):
+            raise ValueError("this device has no ICSS UART0 module")
+        return self.uart.read_tx(clear=clear)
 
     def status(self) -> dict:
         """Return a status snapshot for all cores.

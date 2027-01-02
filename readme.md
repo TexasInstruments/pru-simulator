@@ -59,7 +59,7 @@ Status per processor:
 | Accelerators: Data Movement | XFR2TR | ✅ | N/A | N/A |
 | Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A |
 | Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A |
-| Peripherals | UART | ❌ | ❌ | ❌ |
+| Peripherals | UART | ✅ | ✅ | ✅ |
 | Peripherals | eCAP | ❌ | ❌ | ❌ |
 | Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
 | Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |

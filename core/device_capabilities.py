@@ -15,6 +15,7 @@ class DeviceCapabilities:
     rtu: bool
     tx_pru: bool
     icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
+    uart: bool = True  # ICSS hardware UART0 at 0x28000 (c7); gates Simulator.uart
 
 
 # SPRUJB6B Table 7-35 (ICSSM). AM263x equivalence: TI hardware owners, #32.
