@@ -15,10 +15,10 @@ import re
 from dataclasses import dataclass, field
 
 from core.preprocessor import Preprocessor, SourceLine
-from core.operands import parse_operand, Immediate, Label, Register, MVIOperand
+from core.operands import parse_operand, Immediate, Label, Register, MVIOperand, BitField
 
 # Supported opcodes and their expected operand counts.
-# A tuple means any of those counts is acceptable (e.g. SET/CLR have 1- and 3-operand forms).
+# A tuple means any of those counts is acceptable.
 _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     # Memory
     "LBBO": 4, "SBBO": 4, "LBCO": 4, "SBCO": 4,
@@ -29,8 +29,8 @@ _EXPECTED_OPS: dict[str, int | tuple[int, ...]] = {
     "AND": 3, "OR":  3, "XOR": 3,
     "LSL": 3, "LSR": 3,
     "MIN": 3, "MAX": 3, "LMBD": 3,
-    # SET/CLR: 1-operand bit-field form (SET r5.t3) or 3-operand form (SET Rd, Rn, bn)
-    "SET": (1, 3), "CLR": (1, 3),
+    # SET/CLR: in-place suffix, destination + suffix, or three explicit operands.
+    "SET": (1, 2, 3), "CLR": (1, 2, 3),
     # ALU – 2 operands
     "LDI": 2, "MOV": 2, "NOT": 2,
     # Branches
@@ -414,6 +414,22 @@ class Parser:
             raise SyntaxError(f"line {source_line}: unknown mnemonic or unsupported directive '{parts[0]}'")
         operands: list = []
 
+        # SPRUIJ2 SET/CLR bit-suffix formats. Normalize the suffix before
+        # parsing so byte/word selectors retain their width.
+        if len(parts) > 1 and opcode in ("SET", "CLR"):
+            tokens = self._split_operands(parts[1])
+            if any(not token.strip() for token in tokens):
+                raise SyntaxError(f"line {source_line}: {opcode} has an empty operand")
+            suffix = re.fullmatch(r"(r\d+(?:\.[bw][0-3])?)\.t(\d+)", tokens[-1].strip(), re.I)
+            if suffix and len(tokens) in (1, 2):
+                reg, bit = suffix.groups()
+                if not 0 <= int(bit) <= 31:
+                    raise SyntaxError(f"line {source_line}: bit suffix must be 0-31")
+                tokens[-1:] = [reg, bit]
+                if len(tokens) == 2:
+                    tokens.insert(0, reg)
+                parts[1] = ", ".join(tokens)
+
         if len(parts) > 1:
             raw_operands = parts[1]
 
@@ -458,6 +474,18 @@ class Parser:
                     f"line {source_line}: {opcode} expects {allowed} operand"
                     f"{'s' if max(counts) != 1 else ''}, got {len(operands)}{hint}"
                 )
+
+        if opcode in ("SET", "CLR", "QBBS", "QBBC"):
+            if len(operands) != 3:
+                raise SyntaxError(f"line {source_line}: {opcode} shorthand requires a register bit suffix")
+            if not isinstance(operands[1], Register) or (opcode in ("SET", "CLR") and not isinstance(operands[0], Register)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires register operands")
+            if opcode in ("QBBS", "QBBC") and not isinstance(operands[0], (Immediate, Label)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires a label or instruction address")
+            if any(isinstance(op, Register) and not 0 <= op.index <= 31 for op in operands):
+                raise SyntaxError(f"line {source_line}: register number must be 0-31")
+            if not isinstance(operands[2], (Immediate, Register, Label)):
+                raise SyntaxError(f"line {source_line}: {opcode} requires a bit position or register")
 
         if (opcode in ("WBS", "WBC") and len(operands) == 2
                 and not isinstance(operands[0], Register)):

@@ -19,6 +19,7 @@ Read only what the current task needs. Every reference file is linked directly f
 | --- | --- |
 | `references/openpru.md` | Always, for work in an `open-pru` checkout: it routes to the repo's own docs |
 | `references/simulator.md` | Running code in TI's pru-simulator (MCP tools or headless runner), or checking timing without hardware |
+| [Python API guide](../../docs/python_api.md) | Custom cycle-boundary inputs, host memory writes, paced cores or attached pin devices in pru-simulator |
 | `references/timing.md` | Any timing requirement: bit-banging, sampling, protocol generation, delay loops |
 | `references/c-interop.md` | Mixing C and assembly: where to start, and the C ABI register roles |
 

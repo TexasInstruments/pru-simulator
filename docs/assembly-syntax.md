@@ -9,6 +9,18 @@ locations are relative to the included file). A few preprocessing failures, such
 as an unterminated `.macro` or an `.if` problem, report the line of the construct
 that opened them or none at all.
 
+- `set` and `clr` accept `set r30.t5`, `set r1, r2.t5`, and
+  `set r1, r2, 5` (also register-valued bit positions). Byte and word selectors
+  work in each register position, including `set r1.b2.t5` and
+  `clr r1.w1, r2.b3.t7`. The bit suffix is relative to the selected field.
+  These forms were checked against clpru/dispru 2.3.3.
+  `qbbs` and `qbbc` take three operands: clpru 2.3.3 rejects
+  `qbbs label, r31.t5`, and so does the simulator. Literal bit positions must
+  be 0–31. clpru encodes literals up to 255, but a position above 31 is almost
+  always a mistake, so the simulator refuses it. A bit position held in a
+  register uses its low five bits. Invalid operand counts, misplaced bit
+  suffixes, register numbers and branch targets are load errors.
+
 - `call target` expands to `jal r3.w2, target`; `ret` expands to `jmp r3.w2`.
   Inline colon labels work. These are simulator conveniences using the R3.w2
   return convention: **clpru 2.3.3 rejects the bare CALL/RET spellings**. Use the

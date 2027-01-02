@@ -99,7 +99,7 @@ class TestSubRegisterOperands:
 
     def test_bit_field(self):
         instrs = parse("clr r5.t7")
-        assert instrs[0].operands[0] == BitField(5, 7)
+        assert instrs[0].operands == [Register(5, 0, 32), Register(5, 0, 32), Immediate(7)]
 
     def test_ampersand_prefix(self):
         instrs = parse("lbbo &r2, r1, 0, 4")

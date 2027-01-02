@@ -17,7 +17,7 @@ as native tool calls — without leaving the conversation.
 The `mcp` package is already listed in `requirements.txt`:
 
 ```bash
-cd C:/ti/industrial-automation-lab/Projects/pru_simulator
+cd pru-simulator
 pip install -r requirements.txt
 ```
 
@@ -32,9 +32,9 @@ exists, merge into the `mcpServers` object; if it does not exist, create it:
     "pru-simulator": {
       "command": "python",
       "args": [
-        "C:/ti/industrial-automation-lab/Projects/pru_simulator/mcp_server/server.py"
+        "/path/to/pru-simulator/mcp_server/server.py"
       ],
-      "cwd": "C:/ti/industrial-automation-lab/Projects/pru_simulator"
+      "cwd": "/path/to/pru-simulator"
     }
   }
 }
@@ -58,27 +58,59 @@ print(mcp.pru_registers())           # {'r0': '0x0000002a', 'r1': '0x00000000', 
 
 ## Tool Reference
 
-| Tool | Parameters | Returns | Description |
+| Tool | Parameters (defaults shown) | Returns | Description |
 |------|-----------|---------|-------------|
-| `pru_load` | `source: str`, `core="pru0"` | `{success, errors, line_count}` | Assemble and load source. Loading a different program clears that core's breakpoints (including any set before the first load); reloading the same program keeps them |
-| `pru_step` | `core="pru0"`, `count=1` | `{pc, cycles, halted, instruction_text}` | Execute N instructions |
-| `pru_run_until` | `core="pru0"`, `condition="halt"`, `max_steps=10000` | `{pc, cycles, reason}` | Run to HALT or limit |
-| `pru_registers` | `core="pru0"` | `{r0..r31: hex, carry: bool}` | Read all 32 GPRs + carry |
-| `pru_memory` | `addr: int`, `length: int` | `{hex_dump, ascii}` | Read memory (hex + ASCII) |
-| `pru_io` | `core="pru0"` | `{gpo_pins: [int×20], gpi_pins: [int×20]}` | I/O pin state |
-| `pru_set_input` | `core="pru0"`, `pin: int`, `value: bool` | `{ok}` | Drive a GPI pin |
-| `pru_reset` | `core="pru0"` | `{ok}` | Reset core (PC=0, regs=0) |
-| `pru_breakpoint` | `core="pru0"`, `address: int` | `{id}` | Add a breakpoint |
-| `pru_status` | — | `{cores: {name: {pc, cycles, halted}}}` | Snapshot all cores |
-| `pru_run_until_multicore` | `lead="pru0"`, `follow="pru1"`, `condition="halt"`, `condition_core=""`, `max_steps=10000`, `guard_ns=0.0` | `{success, reason, lead_steps, breakpoint_core?, lead, follow}` | Run two time-paced cores until a condition (same grammar as `pru_run_until`, read on `condition_core`, default lead; `halt` = that core halted), a breakpoint on either core, or `max_steps` lead steps |
-| `pru_disassemble` | `core="pru0"`, `address=-1`, `before=5`, `after=10` | `{core, pc, program_length, instructions: [{address, text, opcode, line, label?, is_pc, breakpoint}]}` | Instructions around `address` (default PC), clamped to the program; works after ELF load |
-| `pru_breakpoint_list` | `core=""` | `{breakpoints: {core: [addr]}}` | List breakpoints (all cores if empty) |
-| `pru_breakpoint_remove` | `core="pru0"`, `address` | `{removed, breakpoints}` | Remove one breakpoint |
-| `pru_breakpoint_clear` | `core=""` | `{cleared}` | Remove all breakpoints on a core (all cores if empty) |
-| `pru_config` | — | `{processor, pru_clock_mhz, iep_clock_mhz, available_cores, config_path}` | Active processor and clocks (one PRU clock shared by all cores), read-only |
-| `pru_peripherals` | `core="pru0"` | `{io_mode, mux_sel, sd, perif, i2c, perif_loopback, iep, mac, crc, spad, xfr_shift_en, constant_table, device_bus, ...}` | Peripheral state as shown on the dashboard |
+| `pru_breakpoint` | `core='pru0'`, `address=0` | `{id}` | Add a breakpoint at the specified address for the specified core. |
+| `pru_breakpoint_clear` | `core=''` | `{cleared}` | Remove all breakpoints on one core, or on every core if core is empty. |
+| `pru_breakpoint_list` | `core=''` | `{breakpoints}` | List breakpoints (word addresses) for one core, or all cores if core is empty. |
+| `pru_breakpoint_remove` | `core='pru0'`, `address=0` | `{removed, breakpoints}` | Remove the breakpoint at address on core; removed is false if none was set. |
+| `pru_config` | — | `{processor, pru_clock_mhz, iep_clock_mhz, available_cores, config_path}` | Return processor, shared PRU clock, IEP clock, available cores and config path. |
+| `pru_device_attach` | `profile`, `core='pru0'`, `config=None` | `{success, core, device}` | Attach one validated generic device profile to a core's GPIO pins. |
+| `pru_device_detach` | `device_name` | `{success, device}` | Detach a generic device by name and release its bus ownership. |
+| `pru_device_discover` | — | `{profiles, devices}` | Discover supported generic device profiles and attached devices. |
+| `pru_device_events` | `device_name=''` | `{events, device?}` | Read generic bus events, optionally filtered to one device. |
+| `pru_device_faults` | `device_name=''` | `{faults, device?, contentions?}` | Read generic bus/device faults, optionally filtered to one device. |
+| `pru_device_state` | — | `{devices, bus, buses, drive_masks, wires, contentions, events, faults}` | Return attached device state, bus levels, events, and faults. |
+| `pru_disassemble` | `core='pru0'`, `address=-1`, `before=5`, `after=10` | `{core, pc, program_length, instructions}` | List loaded instructions around a word address (default: current PC). |
+| `pru_elf_load` | `core='pru0'`, `path=''`, `b64=''` | `{success, errors, entry, sections}` | Load a PRU ELF image from a filesystem path or base64-encoded bytes. |
+| `pru_gpio_drive_mask` | `core='pru0'`, `mask=None` | `{core, drive_mask}` | Query or set the twenty GPIO output-enable bits without changing R30. |
+| `pru_i2c_attach` | `core='pru0'`, `enabled=True`, `address=35` | `{success, core, enabled, address}` | Attach or detach a TCA9538 I2C device model on SCL=bit0/SDA=bit1 of the specified core. |
+| `pru_io` | `core='pru0'` | `{gpo_pins, gpi_pins, gpo_drive_mask, pwm_pins}` | Return I/O pin state for the specified core. |
+| `pru_load` | `source`, `core='pru0'`, `include_paths=None` | `{success, errors, line_count}` | Parse and load assembly source into a PRU core. |
+| `pru_memory` | `addr`, `length` | `{hex_dump, ascii}` | Read length bytes from shared memory at byte address addr. |
+| `pru_peripherals` | `core='pru0'` | `{io_mode, mux_sel, sd, perif, i2c, iep, mac, crc, spad, ...}` | Return peripheral state for a core, as the dashboard shows it. |
+| `pru_registers` | `core='pru0'` | `{r0..r31: hex, carry: bool}` | Return all 32 general-purpose register values for the specified core. |
+| `pru_reset` | `core='pru0'` | `{ok}` | Reset the specified core to its initial state. |
+| `pru_run_until` | `core='pru0'`, `condition='halt'`, `max_steps=10000`, `max_cycles=0` | `{pc, cycles, reason, ...}` | Run until a condition, step limit, or cycle budget is reached. |
+| `pru_run_until_multicore` | `lead='pru0'`, `follow='pru1'`, `condition='halt'`, `condition_core=''`, `max_steps=10000`, `guard_ns=0.0` | `{success, reason, lead_steps, lead, follow, breakpoint_core?}` | Run two time-paced cores until a condition, breakpoint or step limit. |
+| `pru_set_input` | `core='pru0'`, `pin=0`, `value=False` | `{ok}` | Set a single GPI pin on the specified core's I/O port. |
+| `pru_status` | — | `{cores}` | Return a status snapshot for all cores. |
+| `pru_step` | `core='pru0'`, `count=1` | `{pc, cycles, stall_cycles, halted, fault, instruction_text}` | Execute count instructions on the specified core. |
+| `pru_step_multicore` | `lead='pru0'`, `follow='pru1'`, `count=1`, `guard_ns=0.0` | `{success, reason, lead_steps, lead, follow}` | Step two cores with elapsed-time pacing and return both core states. |
+| `pru_uart_inject` | `source`, `payload`, `baudrate=4000000`, `frames=1`, `core='pru0'`, `pin=0`, `dram0_offset=0`, `max_steps=20000` | `{status, frames_received, received_data, all_data, error_flag}` | Inject UART frames into PRU and verify reception. |
+| `pru_vcd_export` | `path`, `core='pru0'`, `max_steps=10000`, `pins='0-19'`, `include_gpi=False`, `include_pwm=False` | `{success, complete, core, path, start_cycle, end_cycle, steps_executed, halted, stop_reason, signals, ...}` | Run a loaded core and export selected GPIO pins as deterministic VCD. |
 
 Integer and boolean parameters are strictly typed: a bool is not accepted as an integer, and a string is not accepted as a boolean.
+
+Required parameters have no default in the table. Instruction locations
+(`pru_disassemble` and `pru_breakpoint*`) are instruction word addresses;
+`pru_memory`, `mem:ADDR!=V` conditions, and `pru_uart_inject` `dram0_offset`
+use byte addresses. Breakpoints are address-based; setting a breakpoint by
+source line is not implemented. `pru_disassemble` includes source lines for
+source loads (zero for ELF), which callers can use to choose an address.
+Reloading identical source preserves breakpoints; loading different source
+clears that core's breakpoints. A successful ELF load replaces the entire
+simulator session, including other cores and memory.
+
+`pru_run_until` accepts `halt`, `cycles>N`, `reg:rN==V`, `mem:ADDR!=V`, and
+`pin:N==V` / `gpi:N==V` / `gpo:N==V`. Memory conditions compare 32-bit
+little-endian words at byte address `ADDR`; `pin` aliases GPI.
+`max_cycles=0` disables the cycle budget; a positive budget is relative to
+the start of the call. Multicore run uses the same conditions, evaluated on
+`condition_core` (the lead if empty), with an instruction budget.
+Paced calls report actual `lead_steps`; an incomplete catch-up returns a
+pacing reason and must be handled by the caller. See the
+[Python API guide](python_api.md) for direct scripting and pacing limits.
 
 ---
 
@@ -161,7 +193,7 @@ delay_stop:
 ### Python MCP Driver
 
 ```python
-# Run from: C:/ti/industrial-automation-lab/Projects/pru_simulator
+# Run from the repository root
 from mcp_server.server import PRUSimulatorMCP
 
 mcp = PRUSimulatorMCP()
@@ -289,7 +321,7 @@ done:
 ### Python MCP Driver
 
 ```python
-# Run from: C:/ti/industrial-automation-lab/Projects/pru_simulator
+# Run from the repository root
 from mcp_server.server import PRUSimulatorMCP
 
 mcp = PRUSimulatorMCP()

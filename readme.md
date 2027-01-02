@@ -27,7 +27,7 @@ These are simulator-side capabilities, not features of the PRU hardware itself.
 - **UART decoder** — bit-bang UART decode in the IO panel (8N1, auto-detect bit period)
 - **Multi-core simulation & debug view** — PRU_ICSSG supports simultaneous simulation & debugging of up to 4 PRU cores (PRU0, RTU0, PRU1, RTU1), shown as PRU0 plus a selected partner; PRU-ICSS supports simultaneous simulation & debugging of both PRU cores
 - **Tiling window manager** — drag, split, collapse/expand, and persist panel layouts
-- **MCP server** — AI assistant integration via Model Context Protocol
+- **MCP server** — AI assistant integration via Model Context Protocol: `pru_load`, `pru_elf_load`, `pru_step`, `pru_step_multicore`, `pru_run_until`, `pru_run_until_multicore`, `pru_reset`, `pru_status`, `pru_registers`, `pru_memory`, `pru_io`, `pru_set_input`, `pru_gpio_drive_mask`, `pru_disassemble`, `pru_breakpoint`, `pru_breakpoint_list`, `pru_breakpoint_remove`, `pru_breakpoint_clear`, `pru_config`, `pru_peripherals`, `pru_vcd_export`, `pru_uart_inject`, `pru_i2c_attach`, `pru_device_discover`, `pru_device_attach`, `pru_device_detach`, `pru_device_state`, `pru_device_events`, `pru_device_faults` ([MCP server guide](docs/mcp_server.md))
 
 
 ### PRU features
@@ -39,7 +39,7 @@ Status per processor:
 
 | Category | Feature | AM243x, AM64x | AM261x, AM263x | AM62x |
 |---|---|---|---|---|
-| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI) | ✅ | ✅ | ✅ |
+| Core | Full PRU ISA (ALU, branches, bit ops, LOOP, LBCO/SBCO, LBBO/SBBO, XIN/XOUT/XCHG, MVI); [Python API](docs/python_api.md), [MCP server](docs/mcp_server.md) | ✅ | ✅ | ✅ |
 | General PRU Specs | PRU cores | ✅ | ✅ | ✅ |
 | General PRU Specs | RTU_PRU (Auxiliary PRU) cores | ✅ | N/A | N/A |
 | General PRU Specs | TX_PRU (Transmit PRU) cores | ❌ | N/A | N/A |
@@ -54,18 +54,18 @@ Status per processor:
 | Accelerators: Data Processing | Task Manager | ❌ | N/A | N/A |
 | Accelerators: Data Processing | Spinlock | ❌ | N/A | N/A |
 | Accelerators: Data Processing | Filter Data Base (FDB) | ❌ | N/A | N/A |
-| Accelerators: Data Movement | XFR2VBUS | ❌ | ❌ | ❌ |
-| Accelerators: Data Movement | PSI TX & RX | ❌ | N/A | N/A |
+| Accelerators: Data Movement | XFR2VBUS ([model limits](docs/xfr2vbus-trm-model-table.md)) | ✅ | ✅ | ✅ |
+| Accelerators: Data Movement | PSI TX & RX (XFRDMA queues; no PSI-L arbitration) | ✅ | N/A | N/A |
 | Accelerators: Data Movement | XFR2TR | ✅ | N/A | N/A |
 | Peripherals | Sigma-delta filter (3 ch, CIC accumulators, Fast Detect, pattern generators) | ✅ | ✅ | N/A |
 | Peripherals | Peripheral Interface / 3 ch EnDAT (protocol-agnostic serializer/deserializer, used for EnDat/BiSS/HDSL/line-code) | ✅ | ✅ | N/A |
 | Peripherals | UART | ❌ | ❌ | ❌ |
 | Peripherals | eCAP | ❌ | ❌ | ❌ |
-| Peripherals | IEP (Industrial Ethernet Peripheral: timer/compare/capture) | ✅ | ✅ | ✅ |
+| Peripherals | IEP0 timer/compare/capture only; IEP1 and DIGIO/EDIO not simulated ([limits](docs/device_capabilities.md#iep-simulation-limits)) | ✅ | ✅ | ✅ |
 | Peripherals | MII_RT / MII_G_RT (RGMII) | ❌ | ❌ | N/A |
 | Peripherals | MDIO | ❌ | ❌ | N/A |
 | Peripherals | SGMII | ❌ | N/A | N/A |
-| Peripherals | PWM | ❌ | N/A | N/A |
+| Peripherals | PWM ([ICSSG PWM model](docs/icssg_pwm.md)) | ✅ | N/A | N/A |
 
 ### PRU I/O modes
 
