@@ -47,6 +47,7 @@ Run the cases in order. TC1–TC3 check the accelerator on its own, and TC4–TC
 | TC5 | NOP margin before XIN | Repeat TC4 at lengths 4 and 7 with 2, 1 and 0 `NOP`s before each `XIN` | 2 and 1 pass; record whether 0 passes. Firmware keeps 2 |
 | TC6 | Cycle cost | Read `CYCLE` around each CRC call (see Setup) for the payloads in the pass criteria | Within the pass-criteria bounds |
 | TC7 | TX → RX end to end | PRU0 `pif_eth_tx_n2*.asm` into PRU1 `pif_eth_rx_o1_raw.asm` over the perif loopback, 100 BERT frames at each of n\_tx = 2, 4, 6, 8 | Every frame: `crc_ok = 1`, `symbol_errors = 0`, `prng_bit_errors = 0`, `rx_ovf = 0` |
+| TC8 | Short `CRC_SEED` writes (1/2/3 bytes) | Before each trial, write `CRC_CFG` (`0x00` for standard CRC-16, `0x01` for CRC-32) to reload the mode default seed. CRC-16: test `xout 1, &r28.w0, 2` (`0x1234`), 1-byte (`0x34`), and 3-byte (`0x001234`), feeding `FRAME` as half-words. CRC-32: test 1-byte (`0x34`), 2-byte (`0x1234`), and 3-byte (`0x123456`), feeding `FRAME` as words | CRC-16 2-byte `0x1234`: `0xDEFD` if accepted (zero-extended) vs `0xC9D7` if ignored (TC1); 1-byte `0x34`: `0x7E94` vs `0xC9D7`; 3-byte `0x001234`: `0xDEFD` vs `0xC9D7`. CRC-32 ignored = `0x383AD48D` (vs `0xF17DE3F4` / `0x716C3333` / `0xACB77FFF` if 1/2/3-byte zero-extended) |
 
 Lengths 1, 2, 3, 5, 7 and 201 in TC4 exercise the byte-wide tail session. That path relies on a `CRC_SEED` write between two sessions of different write widths, which only the TRM text and the simulator support so far.
 
@@ -67,7 +68,7 @@ Any mismatch in TC1–TC5 is a model bug as well as a firmware bug. Fix `xfr/crc
 
 ## Results and exit criteria
 
-Open the pull request from `dev` once every row reads Pass. If a case fails, fix it on `dev`, re-run TC1–TC7, and put the silicon cycle counts into `source/pif_eth/PROJECT_REPORT.md` §9.3 next to the simulator figures.
+Open the pull request from `dev` once TC1–TC7 read Pass and TC8's silicon behavior is recorded. If a case fails, fix it on `dev`, re-run TC1–TC8, and put the silicon cycle counts into `source/pif_eth/PROJECT_REPORT.md` §9.3 next to the simulator figures.
 
 | ID | Result | Measured | Board / date | Notes |
 | --- | --- | --- | --- | --- |
@@ -78,3 +79,4 @@ Open the pull request from `dev` once every row reads Pass. If a case fails, fix
 | TC5 | Pass | 2, 1 and 0 NOPs all give the correct FCS at every length | AM243x LP, ICSS_G0 PRU0 / 2026-10-07 | 0 NOPs also works on this board; firmware keeps 2 per the TRM |
 | TC6 | Pass | 2 NOPs: 0→22, 1→33, 2→38, 3→43, 4→28, 5→39, 7→49, 60→98, 128→183, 201→284 cycles | AM243x LP, ICSS_G0 PRU0 / 2026-10-07 | Every count, at every NOP setting, is exactly the simulator figure + 3; the 3 is constant overhead of the `CYCLE` reads, so the per-word cost (5 cycles / 4 bytes) matches the model exactly |
 | TC7 | Pass (n=2 needs a pad byte) | 100/100 frames at n\_tx = 2, 4, 6, 8; `crc_ok = 1`, `symbol_errors = 0`, `prng_bit_errors = 0` | AM243x LP, ICSS_G0 PRU0→PRU1, 250 MHz / 2026-10-10 | n=4/6/8 pass with `pif_eth_tx_n2.asm`. n=2 uses `pif_eth_tx_n2_skipchecks.asm`; without a trailing zero byte after `flush_pad` the silicon drops the last pushed byte and ~half the frames show `symbol_errors = 1` (data, CRC, BER clean). The all-checks firmware deadlocks at n=2 (report §8.3) |
+| TC8 | Pending | — | — | Record silicon outcome for 1/2/3-byte `CRC_SEED` writes in CRC-16 (`0xDEFD`/`0x7E94` vs `0xC9D7`) and CRC-32 (`0xF17DE3F4`/`0x716C3333`/`0xACB77FFF` vs `0x383AD48D`) |

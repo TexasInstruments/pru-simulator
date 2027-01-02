@@ -2,6 +2,8 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from mcp_server.server import PRUSimulatorMCP
 
@@ -68,3 +70,68 @@ class TestCrcExample:
         halfword_wide_result = int(self.mcp.pru_registers(core="pru0")["r10"], 16)
 
         assert byte_wide.crc_reg == halfword_wide_result
+
+
+class TestCrcBurstAssembly:
+    def test_xout_and_xin_bursts_match_single_register_transfers(self):
+        burst_src = """
+            zero  &r0, 120
+            ldi   r25, 0x01
+            ldi32 r28, 0x12345678
+            ldi32 r29, 0xEFBEADDE
+            xout  1, &r25, 20
+            nop
+            nop
+            xin   1, &r27, 12
+            mov   r10, r27
+            mov   r11, r28
+            mov   r12, r29
+            halt
+        """
+        single_src = """
+            zero  &r0, 120
+            ldi   r25, 0x01
+            xout  1, &r25, 1
+            ldi32 r28, 0x12345678
+            xout  1, &r28, 4
+            ldi32 r29, 0xEFBEADDE
+            xout  1, &r29, 4
+            nop
+            nop
+            xin   1, &r27, 4
+            mov   r10, r27
+            xin   1, &r28, 4
+            mov   r11, r28
+            xin   1, &r29, 4
+            mov   r12, r29
+            halt
+        """
+
+        mcp_burst = PRUSimulatorMCP(config_path="nonexistent.cfg")
+        assert mcp_burst.pru_load(burst_src, core="pru0")["success"]
+        assert mcp_burst.pru_run_until(core="pru0", max_steps=100)["reason"] == "halted"
+        burst_regs = mcp_burst.pru_registers(core="pru0")
+
+        mcp_single = PRUSimulatorMCP(config_path="nonexistent.cfg")
+        assert mcp_single.pru_load(single_src, core="pru0")["success"]
+        assert mcp_single.pru_run_until(core="pru0", max_steps=100)["reason"] == "halted"
+        single_regs = mcp_single.pru_registers(core="pru0")
+
+        expected = _rtl_crc(FRAME[:4], 0x04C11DB7, 32, 0x12345678)
+        assert int(burst_regs["r12"], 16) == expected
+        for reg in ("r10", "r11", "r12"):
+            assert burst_regs[reg] == single_regs[reg]
+
+    def test_nonzero_byte_offset_write_to_r29_raises_in_assembly(self):
+        src = """
+            zero  &r0, 120
+            ldi   r25, 0x00
+            xout  1, &r25, 4
+            ldi32 r29, 0xADDE0000
+            xout  1, &r29.w2, 2
+            halt
+        """
+        mcp = PRUSimulatorMCP(config_path="nonexistent.cfg")
+        assert mcp.pru_load(src, core="pru0")["success"]
+        with pytest.raises(ValueError, match=r"R29\.b2"):
+            mcp.pru_run_until(core="pru0", max_steps=100)

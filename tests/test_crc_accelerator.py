@@ -107,13 +107,24 @@ class TestSeed:
         c.xout(28, struct.pack("<I", 0xDEADBEEF))
         assert c.crc_reg == 0xDEADBEEF
 
+    def test_seed_2byte_write_accepted_in_crc16_mode(self, crc):
+        c, _ = crc
+        c.xout(28, struct.pack("<H", 0xABCD))
+        assert c.seed == 0xABCD
+        assert c.crc_reg == 0xABCD
+
     def test_seed_short_data_ignored(self, crc):
         c, _ = crc
         c.crc_reg = 0x1111
         c.seed = 0x1111
-        c.xout(28, bytes(2))            # fewer than 4 bytes -> no seed update
+        c.xout(28, bytes(1))            # 1-byte write -> no seed update
         assert c.crc_reg == 0x1111
         assert c.seed == 0x1111
+
+        c.xout(25, bytes([0x01]))       # CRC-32 mode
+        c.xout(28, struct.pack("<H", 0x1234))  # 2-byte write in CRC-32 -> ignored
+        assert c.crc_reg == 0xFFFFFFFF
+        assert c.seed == 0xFFFFFFFF
 
 
 # ---------------------------------------------------------------------------
@@ -299,3 +310,106 @@ class TestEdgeCases:
         assert c.mod_en is False
         assert c.seed == 0
         assert c.crc_reg == 0
+
+
+# ---------------------------------------------------------------------------
+# Multi-register bursts and sub-register start_byte offsets
+# ---------------------------------------------------------------------------
+
+class TestBurstsAndStartByte:
+    def test_xout_burst_r25_to_r29_sets_cfg_seed_and_feeds_data(self, crc):
+        c, _ = crc
+        seed = 0x12345678
+        chunk = FRAME[:4]
+        burst = (
+            struct.pack("<I", 0x01) +   # R25: CRC_CFG (CRC-32)
+            bytes(4) +                  # R26: reserved
+            bytes(4) +                  # R27: read-only
+            struct.pack("<I", seed) +   # R28: CRC_SEED
+            chunk                       # R29: CRC_DATA
+        )
+        c.xout(25, burst)
+        expected = _rtl_crc(chunk, _POLY_CRC32, 32, seed)
+        assert c.crc32_mode is True
+        assert c.seed == seed
+        assert c.crc_reg == expected
+
+    def test_xout_burst_r28_to_r29_with_halfword_data_in_crc16(self, crc):
+        c, _ = crc
+        seed = 0xBEEF
+        chunk = FRAME[:2]
+        burst = struct.pack("<I", seed) + chunk
+        c.xout(28, burst)
+        expected = _rtl_crc(chunk, _POLY_CRC16_STD, 16, seed)
+        assert c.seed == seed
+        assert c.crc_reg == expected
+
+    def test_xin_burst_r25_to_r29_returns_all_output_regs_and_resets(self, crc):
+        c, _ = crc
+        c.xout(25, bytes([0x01]))
+        c.xout(29, FRAME[:4])
+        expected_crc = c.crc_reg
+        expected_8bflip = c._data_8_bflip()
+        expected_32bflip = c._data_32_bflip()
+
+        raw = c.xin(25, 20)
+        r25, r26, r27, r28, r29 = struct.unpack("<5I", raw)
+        assert r25 == 0
+        assert r26 == 0
+        assert r27 == expected_8bflip
+        assert r28 == expected_32bflip
+        assert r29 == expected_crc
+        assert c.crc_reg == 0xFFFFFFFF  # R29 read reset crc_reg to seed
+
+    def test_xin_respects_nonzero_start_byte(self, crc):
+        c, _ = crc
+        c.xout(25, bytes([0x01]))
+        c.xout(29, FRAME[:4])
+        expected = c.crc_reg
+        upper_half = struct.unpack("<H", c.xin(29, 2, start_byte=2))[0]
+        assert upper_half == (expected >> 16)
+        assert c.crc_reg == 0xFFFFFFFF
+
+    def test_xout_burst_starting_mid_register_handles_following_regs(self, crc):
+        c, _ = crc
+        seed = 0xCAFE
+        chunk = FRAME[:2]
+        # Start at R27.b2 (2 read-only bytes), then R28 (4-byte seed), then R29.w0 (2 bytes).
+        burst = bytes(2) + struct.pack("<I", seed) + chunk
+        c.xout(27, burst, start_byte=2)
+        expected = _rtl_crc(chunk, _POLY_CRC16_STD, 16, seed)
+        assert c.seed == seed
+        assert c.crc_reg == expected
+
+    def test_burst_past_r29_raises_without_mutating_state(self, crc):
+        c, _ = crc
+        c.xout(28, struct.pack("<I", 0x1234))
+        c.xout(29, FRAME[:2])
+        before = c.snapshot()
+
+        with pytest.raises(ValueError, match="R29.b3"):
+            c.xout(25, bytes([0x01]) + bytes(23))
+        assert c.snapshot() == before
+
+        with pytest.raises(ValueError, match="R29.b3"):
+            c.xin(25, 24)
+        assert c.snapshot() == before
+
+    @pytest.mark.parametrize("start_reg,start_byte,data", [
+        (29, 2, bytes([0xDE, 0xAD])),      # r29.w2
+        (29, 1, bytes([0xDE])),            # r29.b1
+        (28, 2, bytes([0x34, 0x12])),      # r28.w2
+        (28, 1, bytes([0x34])),            # r28.b1
+        (28, 2, bytes(6)),                 # burst from r28.b2 spilling into r29
+    ])
+    def test_xout_nonzero_byte_offset_on_r28_or_r29_raises_without_mutating_state(
+        self, crc, start_reg, start_byte, data
+    ):
+        c, _ = crc
+        c.xout(28, struct.pack("<I", 0x1234))
+        c.xout(29, FRAME[:2])
+        before = c.snapshot()
+
+        with pytest.raises(ValueError, match=f"R{start_reg}\\.b{start_byte}"):
+            c.xout(start_reg, data, start_byte=start_byte)
+        assert c.snapshot() == before

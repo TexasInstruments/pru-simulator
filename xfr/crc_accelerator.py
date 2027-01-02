@@ -15,8 +15,10 @@ Register mapping:
   R26  (unused/reserved -- not part of the documented mapping)
   R27  CRC_DATA_8_BFLIP      R: same byte order as CRC_DATA, each byte's
                              8 bits individually mirrored. No auto reset.
-  R28  CRC_SEED              W(4): overrides the seed value and reloads
-                             crc_reg from it.
+  R28  CRC_SEED              W(4, or W(2) in CRC16 mode): overrides the
+                             seed value and reloads crc_reg from it.
+                             1/3-byte writes and 2-byte CRC32 writes are
+                             currently ignored pending silicon check (TC8).
        CRC_DATA_32_BFLIP     R: full 32-bit mirror of CRC_DATA (bit0<->bit31,
                              etc). No auto reset.
   R29  CRC_DATA              W(1/2/4): pushes data through the engine; a
@@ -24,6 +26,11 @@ Register mapping:
                              R(1/2/4): current CRC value (crc_out), LSB
                              first -- and, per the TRM, this READ resets
                              crc_reg back to the CRC_SEED state.
+
+Multi-register XOUT/XIN bursts across R25-R29 are split into per-register
+slices. Transfers extending past R29.b3 and XOUT writes starting at a
+nonzero byte offset inside R28 or R29 raise ValueError before changing
+accelerator state.
 
 The RTL bit-reverses each data word and feeds it into an MSB-first
 (non-reflected) shift register using the normal polynomials, so data is
@@ -110,42 +117,79 @@ class CRCAccelerator(Accelerator):
         """Full 32-bit mirror of crc_reg (bit0<->bit31, etc)."""
         return _reverse_bits(self.crc_reg, 32)
 
+    @staticmethod
+    def _reg_slices(start_reg: int, start_byte: int, length: int) -> list[tuple[int, int, int, int]]:
+        """Split a broadside transfer into per-register (reg, byte_off, pos, take) slices."""
+        abs_byte = start_reg * 4 + start_byte
+        if length > 0 and abs_byte + length > 30 * 4:
+            raise ValueError("CRC broadside transfer may not extend past R29.b3")
+        slices = []
+        pos = 0
+        while pos < length:
+            reg = abs_byte // 4
+            byte_off = abs_byte % 4
+            take = min(4 - byte_off, length - pos)
+            slices.append((reg, byte_off, pos, take))
+            pos += take
+            abs_byte += take
+        return slices
+
     # ------------------------------------------------------------------
     # Accelerator interface
     # ------------------------------------------------------------------
 
     def xout(self, start_reg: int, data: bytes, start_byte: int = 0) -> None:
-        if start_reg == 25 and len(data) >= 1:
-            ctrl = data[0]
-            self.crc32_mode = bool(ctrl & 0x01)
-            self.mod_en = bool(ctrl & 0x04)
-            self.seed = self._mode_default_seed()
-            self.crc_reg = self.seed
+        slices = self._reg_slices(start_reg, start_byte, len(data))
+        for reg, byte_off, _pos, _take in slices:
+            if reg in (28, 29) and byte_off != 0:
+                raise ValueError(
+                    f"CRC broadside write to R{reg}.b{byte_off} must start at byte 0"
+                )
 
-        elif start_reg == 28 and len(data) >= 4:
-            self.seed = struct.unpack_from("<I", data, 0)[0] & self._width_mask()
-            self.crc_reg = self.seed
+        for reg, byte_off, pos, take in slices:
+            chunk = data[pos:pos + take]
+            if reg == 25 and byte_off == 0 and take >= 1:
+                ctrl = chunk[0]
+                self.crc32_mode = bool(ctrl & 0x01)
+                self.mod_en = bool(ctrl & 0x04)
+                self.seed = self._mode_default_seed()
+                self.crc_reg = self.seed
 
-        elif start_reg == 29 and len(data) in (1, 2, 4):
-            for byte in data:
-                self._update_byte(byte)
+            elif reg == 28:
+                if take == 4:
+                    raw = struct.unpack_from("<I", chunk, 0)[0]
+                elif take == 2 and not self.crc32_mode:
+                    raw = struct.unpack_from("<H", chunk, 0)[0]
+                else:
+                    # 1/3-byte seeds and 2-byte CRC-32 seeds stay ignored;
+                    # silicon behavior is unverified and tracked in TC8.
+                    continue
+                self.seed = raw & self._width_mask()
+                self.crc_reg = self.seed
+
+            elif reg == 29 and take in (1, 2, 4):
+                for byte in chunk:
+                    self._update_byte(byte)
 
     def xin(self, start_reg: int, length: int, start_byte: int = 0) -> bytes:
-        if start_reg == 27:
-            full4 = struct.pack("<I", self._data_8_bflip())
-            return full4[:length]
+        out = bytearray(length)
+        for reg, byte_off, pos, take in self._reg_slices(
+            start_reg, start_byte, length
+        ):
+            if reg == 27:
+                full4 = struct.pack("<I", self._data_8_bflip())
+                out[pos:pos + take] = full4[byte_off:byte_off + take]
 
-        if start_reg == 28:
-            full4 = struct.pack("<I", self._data_32_bflip())
-            return full4[:length]
+            elif reg == 28:
+                full4 = struct.pack("<I", self._data_32_bflip())
+                out[pos:pos + take] = full4[byte_off:byte_off + take]
 
-        if start_reg == 29:
-            full4 = struct.pack("<I", self.crc_reg)
-            result = full4[:length]
-            self.crc_reg = self.seed  # destructive read, per the TRM
-            return result
+            elif reg == 29:
+                full4 = struct.pack("<I", self.crc_reg)
+                out[pos:pos + take] = full4[byte_off:byte_off + take]
+                self.crc_reg = self.seed  # destructive read, per the TRM
 
-        return bytes(length)
+        return bytes(out)
 
     def xchg(self, start_reg: int, data: bytes, start_byte: int = 0) -> bytes:
         # XCHG has no documented semantic for the CRC hardware
