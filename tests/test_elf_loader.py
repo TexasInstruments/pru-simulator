@@ -14,11 +14,14 @@ demonstrated without depending on a real toolchain or a specific firmware
 image.
 """
 
+import os
+import shutil
 import struct
 
 import pytest
 
 from core.elf_loader import load_elf, EM_TI_PRU, SHT_NOBITS
+from simulator import Simulator
 
 SHT_PROGBITS = 1
 SHT_STRTAB = 3
@@ -166,3 +169,153 @@ def test_text_sections_excluded_from_data_sections():
     image = load_elf(elf)
     addrs = [a for a, _ in image.data_sections]
     assert 0x0000 not in addrs
+
+
+# ---------------------------------------------------------------------------
+# Simulator.load_elf: where the sections end up in memory
+# ---------------------------------------------------------------------------
+
+HALT_WORD = struct.pack("<I", 0x2A000000)  # halt; the code is not what is tested
+
+
+CONFIG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
+
+
+def _sim():
+    return Simulator(os.path.join(CONFIG_DIR, "memory_am243x.cfg"))
+
+
+def _mem(sim, addr, length):
+    return sim.memory.read(addr, length)[0]
+
+
+def _data_elf(*sections):
+    return _build_pru_elf([(".text", SHT_PROGBITS, SHF_ALLOC | 0x4, 0, HALT_WORD), *sections])
+
+
+@pytest.mark.parametrize("core,own,other", [
+    ("pru0", 0x0000, 0x2000), ("rtu0", 0x0000, 0x2000),
+    ("pru1", 0x2000, 0x0000), ("rtu1", 0x2000, 0x0000),
+])
+def test_sections_go_to_the_data_ram_the_core_sees_at_zero(core, own, other):
+    sim = _sim()
+    elf = _data_elf((".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+                    (".rodata", SHT_PROGBITS, SHF_ALLOC, 0x0200, RODATA_TABLE),
+                    (".cinit", SHT_PROGBITS, SHF_ALLOC, 0x0300, b"\x01\x02\x03\x04"))
+    assert sim.load_elf(core, elf) == []
+    assert _mem(sim, own + 0x100, 4) == DATA_BYTES
+    assert _mem(sim, own + 0x200, 64) == RODATA_TABLE
+    assert _mem(sim, own + 0x300, 4) == b"\x01\x02\x03\x04"
+    assert _mem(sim, other, 0x2000) == bytes(0x2000)
+
+
+def test_pru1_firmware_reads_its_own_table():
+    """What the firmware sees: lbbo from the linked address returns the table."""
+    sim = _sim()
+    assert sim.load_elf("pru1", _data_elf((".rodata", SHT_PROGBITS, SHF_ALLOC, 0x0200, RODATA_TABLE))) == []
+    assert sim.load("pru1", "ldi r1, 0x200\nlbbo &r2, r1, 4, 4\nhalt") == []
+    sim.step("pru1", 2)
+    assert sim.cores["pru1"].registers.regs[2] == struct.unpack("<I", RODATA_TABLE[4:8])[0]
+
+
+def test_loading_pru1_leaves_pru0_data_alone():
+    sim = _sim()
+    table = (".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100)
+    assert sim.load_elf("pru0", _data_elf((*table, b"PRU0"))) == []
+    assert sim.load_elf("pru1", _data_elf((*table, b"PRU1"))) == []
+    assert _mem(sim, 0x0100, 4) == b"PRU0"
+    assert _mem(sim, 0x2100, 4) == b"PRU1"
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+def test_section_in_the_other_data_ram_and_shared_ram(core):
+    sim = _sim()
+    shared = next(r.base_addr for r in sim.memory.regions if r.name == "ICSS_SHARED")
+    assert sim.load_elf(core, _data_elf(
+        (".peer", SHT_PROGBITS, SHF_ALLOC, 0x2010, b"peer"),
+        (".shared", SHT_PROGBITS, SHF_ALLOC, shared + 0x20, b"shrd"))) == []
+    assert _mem(sim, 0x2010 if core == "pru0" else 0x0010, 4) == b"peer"
+    assert _mem(sim, shared + 0x20, 4) == b"shrd"
+
+
+@pytest.mark.parametrize("core", ["pru0", "pru1"])
+def test_section_across_both_data_rams_is_split(core):
+    sim = _sim()
+    assert sim.load_elf(core, _data_elf((".rodata", SHT_PROGBITS, SHF_ALLOC, 0x1FFC, b"lastnext"))) == []
+    last, first = (0x1FFC, 0x2000) if core == "pru0" else (0x3FFC, 0x0000)
+    assert _mem(sim, last, 4) == b"last"
+    assert _mem(sim, first, 4) == b"next"
+
+
+def test_unmapped_section_is_reported_and_nothing_is_written():
+    sim = _sim()
+    assert sim.load("pru0", "ldi r0, 1\nhalt") == []
+    errors = sim.load_elf("pru0", _data_elf(
+        (".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+        (".far", SHT_PROGBITS, SHF_ALLOC, 0xF0000000, b"lost")))
+    assert len(errors) == 1 and "0xF0000000" in errors[0]
+    assert _mem(sim, 0x0100, 4) == bytes(4)
+    assert len(sim.cores["pru0"].instructions) == 2
+
+
+@pytest.mark.parametrize("mode", ["", "icssg_only_blocks = strict\n"])
+def test_section_in_a_block_the_device_does_not_have_is_reported(tmp_path, mode):
+    """AM263x has no memory at 0x4000: the section must not be dropped, nor the load half done."""
+    with open(os.path.join(CONFIG_DIR, "memory_am263x.cfg"), encoding="utf-8") as f:
+        text = f.read()
+    for name in os.listdir(CONFIG_DIR):
+        if name.startswith("constants"):
+            shutil.copy(os.path.join(CONFIG_DIR, name), tmp_path)
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text.replace("[device]\n", "[device]\n" + mode, 1), encoding="utf-8")
+    sim = Simulator(str(cfg))
+    errors = sim.load_elf("pru0", _data_elf(
+        (".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+        (".far", SHT_PROGBITS, SHF_ALLOC, 0x3FFC, b"lastlost")))
+    assert len(errors) == 1 and "0x00004000" in errors[0]
+    assert _mem(sim, 0x0100, 4) == bytes(4)
+    assert _mem(sim, 0x3FFC, 4) == bytes(4)
+
+
+def _sim_with_regions(tmp_path, regions):
+    text = "[device]\ntarget = AM243x\n"
+    for name, base, size in regions:
+        text += (f"[{name}]\nbase = 0x{base:X}\nsize = 0x{size:X}\n"
+                 "read_latency = 2\nwrite_latency = 1\njitter = 0\n")
+    (tmp_path / "memory.cfg").write_text(text, encoding="utf-8")
+    return Simulator(str(tmp_path / "memory.cfg"))
+
+
+def test_split_follows_the_address_mapping_not_only_the_region_size(tmp_path):
+    sim = _sim_with_regions(tmp_path, [("DRAM0", 0, 0x2000), ("DRAM1", 0x2000, 0x3000)])
+    assert sim.load_elf("pru1", _data_elf((".rodata", SHT_PROGBITS, SHF_ALLOC, 0x1FFC, b"lastnext"))) == []
+    assert _mem(sim, 0x3FFC, 4) == b"last"
+    assert _mem(sim, 0x0000, 4) == b"next"
+
+
+def test_section_that_runs_into_a_nested_region_is_split(tmp_path):
+    sim = _sim_with_regions(tmp_path, [("DRAM0", 0, 0x2000), ("DRAM1", 0x2000, 0x2000),
+                                       ("BIG", 0x70000000, 0x1000), ("INNER", 0x70000100, 0x100)])
+    assert sim.load_elf("pru0", _data_elf((".far", SHT_PROGBITS, SHF_ALLOC, 0x700000FC, b"outrinnr"))) == []
+    assert _mem(sim, 0x700000FC, 4) == b"outr"
+    assert _mem(sim, 0x70000100, 4) == b"innr"
+
+
+def test_truncated_data_section_is_reported_and_nothing_is_written():
+    sim = _sim()
+    elf = bytearray(_data_elf((".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+                              (".rodata", SHT_PROGBITS, SHF_ALLOC, 0x0200, RODATA_TABLE)))
+    shoff, shentsize = struct.unpack_from("<I", elf, 32)[0], struct.unpack_from("<H", elf, 46)[0]
+    for i in range(struct.unpack_from("<H", elf, 48)[0]):
+        if struct.unpack_from("<I", elf, shoff + i * shentsize + 12)[0] == 0x0200:
+            struct.pack_into("<I", elf, shoff + i * shentsize + 20, len(elf))
+    errors = sim.load_elf("pru0", bytes(elf))
+    assert len(errors) == 1 and ".rodata" in errors[0]
+    assert _mem(sim, 0x0100, 4) == bytes(4)
+
+
+def test_executable_section_with_another_name_is_not_data():
+    sim = _sim()
+    assert sim.load_elf("pru0", _data_elf(
+        ("fastcode", SHT_PROGBITS, SHF_ALLOC | 0x4, 0x0040, b"CODE"))) == []
+    assert _mem(sim, 0x0040, 4) == bytes(4)

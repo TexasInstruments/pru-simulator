@@ -25,6 +25,7 @@ from core.branch import BranchUnit, LoopState
 from core.counters import CycleCounters
 from core.parser import Parser, Instruction
 from core.operands import Register, Immediate, BitField, Label, MVIOperand
+from mem.icssm_absent import IcssgOnlyBlockRegion
 from mem.memory_bus import MemoryBus
 from mem.constant_table import ConstantTable
 from xfr.xfr_bus import XFRBus, IPC_SPAD, SPAD_BANK0, SPAD_BANK1, SPAD_BANK2
@@ -243,10 +244,17 @@ class PRUCore:
         return errors
 
     def load_binary(self, text_words: list, data_bytes: bytes = b'',
-                    data_addr: int = 0, symbols: dict = None) -> list:
+                    data_addr: int = 0, symbols: dict = None,
+                    data_sections: list = None) -> list:
         """Load pre-compiled binary instructions (from .out ELF).
 
         Returns a list of error strings (empty on success).
+
+        *data_sections* is a list of ``(address, bytes)``; *data_bytes* at
+        *data_addr* is the single-section form.  Addresses are the ones the
+        linker used, as this core sees them: 0x0000 is the core's own data
+        RAM, so a PRU1 image goes to DRAM1.  Every section is checked before
+        the first byte is written.
 
         Loading installs instructions only: halted, pc, loop state and
         registers are left as they were, so reset() the core before running a
@@ -261,8 +269,11 @@ class PRUCore:
         try:
             syms = symbols or {}
             instructions = disassemble(text_words, syms)
+            sections = list(data_sections or [])
             if data_bytes:
-                self.memory.write(data_addr, data_bytes)
+                sections.append((data_addr, data_bytes))
+            for addr, chunk in self._plan_data_load(sections):
+                self.memory.write(addr, chunk)
             same_program = (
                 bool(self.instructions)
                 and self._program_key(instructions) == self._program_key(self.instructions)
@@ -276,6 +287,41 @@ class PRUCore:
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         return errors
+
+    def _plan_data_load(self, sections: list) -> list:
+        """Map core-local ``(address, bytes)`` sections to global memory writes.
+
+        Splits a section where the address mapping or the memory region
+        changes (the two data RAMs are neighbours for the core, but not in the
+        same order for PRU1).  Raises ValueError if any byte has no memory
+        behind it, before anything is written.  That includes the ICSSG-only
+        blocks of an ICSSM device, whose bus writes are ignored or refused.
+        """
+        writes = []
+        for local, data in sections:
+            pos = 0
+            while pos < len(data):
+                addr = self._map_data_addr(local + pos)
+                try:
+                    region = self.memory._find_region(addr)
+                except ValueError:
+                    region = None
+                if region is None or isinstance(region, IcssgOnlyBlockRegion):
+                    raise ValueError(
+                        f"ELF data section at 0x{local:08X} ({len(data)} bytes): "
+                        f"no memory at 0x{local + pos:08X}")
+                take = min(len(data) - pos, region.base_addr + region.size - addr)
+                # _map_data_addr changes at these core-local addresses.
+                for edge in (0x2000, 0x4000):
+                    if local + pos < edge:
+                        take = min(take, edge - local - pos)
+                # A smaller region inside this one wins from its first byte.
+                for other in self.memory.regions:
+                    if addr < other.base_addr:
+                        take = min(take, other.base_addr - addr)
+                writes.append((addr, data[pos:pos + take]))
+                pos += take
+        return writes
 
     def unload(self) -> None:
         """Remove the loaded program from this core without touching other cores.
