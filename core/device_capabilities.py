@@ -14,6 +14,7 @@ class DeviceCapabilities:
     broadside_ids: frozenset[int]
     rtu: bool
     tx_pru: bool
+    ecap_clock_mhz: int  # VBUS/system clock; see docs/ecap.md
     icssg_pwm: bool  # ICSSG PWM module; gates Simulator.pwm
 
 
@@ -31,8 +32,8 @@ _ICSSG_IDS = _ICSSM_IDS | frozenset({
 })
 # icssg_pwm=False on AM261x: SPRUJB6B 7.3.1.2 lists the integrated PWM module
 # as not supported.
-_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, True)
-_ICSSM = DeviceCapabilities("V3", _ICSSM_IDS, False, False, False)
+_ICSSG = DeviceCapabilities("V4", _ICSSG_IDS, True, True, 250, True)
+_ICSSM = DeviceCapabilities("V3", _ICSSM_IDS, False, False, 200, False)
 _TARGETS = {"am243x": _ICSSG, "am64x": _ICSSG,
             "am261x": _ICSSM, "am263x": _ICSSM,
             # AM62x: copied from AM261x, not verified on hardware
