@@ -779,6 +779,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         at_breakpoint = True
                 except ValueError as ve:
                     await websocket.send_json({"type": "error", "errors": [str(ve)]})
+                _publish_step_updates(websocket, [core])
                 await _send_state(websocket, core, at_breakpoint=at_breakpoint,
                                   run_id=msg.get("run_id"))
                 # Auto-refresh both memory panels if client has set addresses
@@ -1008,6 +1009,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     await _send_capture(websocket, core, samples)
                 if error:
                     await websocket.send_json(error)
+                _publish_step_updates(websocket, [core], {core} if capture else set(), throttle=True)
                 await _send_state(websocket, core, at_breakpoint=at_breakpoint,
                                   captured=capture, run_id=msg.get("run_id"))
             elif action in {"run_multicore", "step_multicore"}:
@@ -1067,6 +1069,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     await _send_capture(websocket, core, samples, partners)
                 if error:
                     await websocket.send_json(error)
+                _publish_step_updates(
+                    websocket,
+                    [core, *partners],
+                    {core, *partners} if samples else set(),
+                    throttle=action == "run_multicore",
+                )
                 await _send_state(websocket, core, at_breakpoint=lead_bp,
                                   captured=bool(samples))
                 for name, at_bp in zip(partners, partner_bp):
@@ -1223,20 +1231,9 @@ async def websocket_endpoint(websocket: WebSocket):
             else:
                 await websocket.send_json({"type": "error", "tag": "ws",
                                            "errors": [f"unknown action {action!r}"]})
-            if action not in {"get_state", "read_memory", "device_discover", "scenario_list", "subscribe_capture"}:
-                captured_cores = {core, *partners} if action in {"run_multicore", "step_multicore"} and samples else (
-                    {core} if action == "run" and capture else set())
-                breakpoint_cores = set()
-                if action in {"step", "run", "run_multicore", "step_multicore"}:
-                    stepped = [core, *partners] if action in {"run_multicore", "step_multicore"} else [core]
-                    breakpoint_cores = {name for name in stepped
-                                        if sim.cores[name].pc in sim.cores[name].breakpoints}
-                    if _execution_owner is websocket and (breakpoint_cores or any(
-                            sim.cores[name].halted or sim.cores[name].pc >= len(sim.cores[name].instructions)
-                            for name in stepped)):
-                        _stop_execution()
-                _publish_updates(websocket, captured_cores, breakpoint_cores,
-                                 throttle=action in {"run", "run_multicore"} and _execution_owner is websocket)
+            if action not in {"get_state", "read_memory", "device_discover", "scenario_list", "subscribe_capture",
+                              "step", "run", "run_multicore", "step_multicore"}:
+                _publish_updates(websocket)
     except WebSocketDisconnect:
         return
     except Exception as e:
@@ -1367,6 +1364,18 @@ async def _send_state(ws, core, at_breakpoint=False, captured=False, run_id=None
     if view_only:
         state["view_only"] = True
     await ws.send_json(state)
+
+
+def _publish_step_updates(websocket, stepped, captured_cores=(), throttle=False):
+    """Queue observer updates before yielding on the requester's state reply."""
+    breakpoint_cores = {name for name in stepped
+                        if sim.cores[name].pc in sim.cores[name].breakpoints}
+    if _execution_owner is websocket and (breakpoint_cores or any(
+            sim.cores[name].halted or sim.cores[name].pc >= len(sim.cores[name].instructions)
+            for name in stepped)):
+        _stop_execution()
+    _publish_updates(websocket, captured_cores, breakpoint_cores,
+                     throttle=throttle and _execution_owner is websocket)
 
 
 def _publish_updates(origin=None, captured_cores=(), breakpoint_cores=(), throttle=False):
