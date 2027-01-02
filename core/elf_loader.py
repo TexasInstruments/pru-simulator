@@ -145,6 +145,10 @@ def load_elf(data: bytes) -> ElfImage:
         # written over data RAM.
         if s['name'].startswith('.text') or s['flags'] & SHF_EXECINSTR:
             continue
+        if s['offset'] + s['size'] > len(data):
+            raise ElfParseError(
+                f"section {s['name']} ends at file offset 0x{s['offset'] + s['size']:X}, "
+                f"but the file has only 0x{len(data):X} bytes")
         data_sections.append((s['addr'],
                               data[s['offset']:s['offset'] + s['size']]))
     data_sections.sort(key=lambda item: item[0])

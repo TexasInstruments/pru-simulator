@@ -25,6 +25,7 @@ from core.branch import BranchUnit, LoopState
 from core.counters import CycleCounters
 from core.parser import Parser, Instruction
 from core.operands import Register, Immediate, BitField, Label, MVIOperand
+from mem.icssm_absent import IcssgOnlyBlockRegion
 from mem.memory_bus import MemoryBus
 from mem.constant_table import ConstantTable
 from xfr.xfr_bus import XFRBus, IPC_SPAD, SPAD_BANK0, SPAD_BANK1, SPAD_BANK2
@@ -290,10 +291,11 @@ class PRUCore:
     def _plan_data_load(self, sections: list) -> list:
         """Map core-local ``(address, bytes)`` sections to global memory writes.
 
-        Splits a section where it crosses from one memory region into the next
-        (the two data RAMs are neighbours for the core, but not in the same
-        order for PRU1).  Raises ValueError if any byte has no memory behind
-        it, before anything is written.
+        Splits a section where the address mapping or the memory region
+        changes (the two data RAMs are neighbours for the core, but not in the
+        same order for PRU1).  Raises ValueError if any byte has no memory
+        behind it, before anything is written.  That includes the ICSSG-only
+        blocks of an ICSSM device, whose bus writes are ignored or refused.
         """
         writes = []
         for local, data in sections:
@@ -303,10 +305,20 @@ class PRUCore:
                 try:
                     region = self.memory._find_region(addr)
                 except ValueError:
+                    region = None
+                if region is None or isinstance(region, IcssgOnlyBlockRegion):
                     raise ValueError(
                         f"ELF data section at 0x{local:08X} ({len(data)} bytes): "
-                        f"no memory at 0x{local + pos:08X}") from None
+                        f"no memory at 0x{local + pos:08X}")
                 take = min(len(data) - pos, region.base_addr + region.size - addr)
+                # _map_data_addr changes at these core-local addresses.
+                for edge in (0x2000, 0x4000):
+                    if local + pos < edge:
+                        take = min(take, edge - local - pos)
+                # A smaller region inside this one wins from its first byte.
+                for other in self.memory.regions:
+                    if addr < other.base_addr:
+                        take = min(take, other.base_addr - addr)
                 writes.append((addr, data[pos:pos + take]))
                 pos += take
         return writes

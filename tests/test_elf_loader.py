@@ -14,6 +14,8 @@ demonstrated without depending on a real toolchain or a specific firmware
 image.
 """
 
+import os
+import shutil
 import struct
 
 import pytest
@@ -176,8 +178,11 @@ def test_text_sections_excluded_from_data_sections():
 HALT_WORD = struct.pack("<I", 0x2A000000)  # halt; the code is not what is tested
 
 
+CONFIG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config")
+
+
 def _sim():
-    return Simulator("memory.cfg")
+    return Simulator(os.path.join(CONFIG_DIR, "memory_am243x.cfg"))
 
 
 def _mem(sim, addr, length):
@@ -251,6 +256,62 @@ def test_unmapped_section_is_reported_and_nothing_is_written():
     assert len(errors) == 1 and "0xF0000000" in errors[0]
     assert _mem(sim, 0x0100, 4) == bytes(4)
     assert len(sim.cores["pru0"].instructions) == 2
+
+
+@pytest.mark.parametrize("mode", ["", "icssg_only_blocks = strict\n"])
+def test_section_in_a_block_the_device_does_not_have_is_reported(tmp_path, mode):
+    """AM263x has no memory at 0x4000: the section must not be dropped, nor the load half done."""
+    with open(os.path.join(CONFIG_DIR, "memory_am263x.cfg"), encoding="utf-8") as f:
+        text = f.read()
+    for name in os.listdir(CONFIG_DIR):
+        if name.startswith("constants"):
+            shutil.copy(os.path.join(CONFIG_DIR, name), tmp_path)
+    cfg = tmp_path / "memory.cfg"
+    cfg.write_text(text.replace("[device]\n", "[device]\n" + mode, 1), encoding="utf-8")
+    sim = Simulator(str(cfg))
+    errors = sim.load_elf("pru0", _data_elf(
+        (".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+        (".far", SHT_PROGBITS, SHF_ALLOC, 0x3FFC, b"lastlost")))
+    assert len(errors) == 1 and "0x00004000" in errors[0]
+    assert _mem(sim, 0x0100, 4) == bytes(4)
+    assert _mem(sim, 0x3FFC, 4) == bytes(4)
+
+
+def _sim_with_regions(tmp_path, regions):
+    text = "[device]\ntarget = AM243x\n"
+    for name, base, size in regions:
+        text += (f"[{name}]\nbase = 0x{base:X}\nsize = 0x{size:X}\n"
+                 "read_latency = 2\nwrite_latency = 1\njitter = 0\n")
+    (tmp_path / "memory.cfg").write_text(text, encoding="utf-8")
+    return Simulator(str(tmp_path / "memory.cfg"))
+
+
+def test_split_follows_the_address_mapping_not_only_the_region_size(tmp_path):
+    sim = _sim_with_regions(tmp_path, [("DRAM0", 0, 0x2000), ("DRAM1", 0x2000, 0x3000)])
+    assert sim.load_elf("pru1", _data_elf((".rodata", SHT_PROGBITS, SHF_ALLOC, 0x1FFC, b"lastnext"))) == []
+    assert _mem(sim, 0x3FFC, 4) == b"last"
+    assert _mem(sim, 0x0000, 4) == b"next"
+
+
+def test_section_that_runs_into_a_nested_region_is_split(tmp_path):
+    sim = _sim_with_regions(tmp_path, [("DRAM0", 0, 0x2000), ("DRAM1", 0x2000, 0x2000),
+                                       ("BIG", 0x70000000, 0x1000), ("INNER", 0x70000100, 0x100)])
+    assert sim.load_elf("pru0", _data_elf((".far", SHT_PROGBITS, SHF_ALLOC, 0x700000FC, b"outrinnr"))) == []
+    assert _mem(sim, 0x700000FC, 4) == b"outr"
+    assert _mem(sim, 0x70000100, 4) == b"innr"
+
+
+def test_truncated_data_section_is_reported_and_nothing_is_written():
+    sim = _sim()
+    elf = bytearray(_data_elf((".data", SHT_PROGBITS, SHF_ALLOC | 0x1, 0x0100, DATA_BYTES),
+                              (".rodata", SHT_PROGBITS, SHF_ALLOC, 0x0200, RODATA_TABLE)))
+    shoff, shentsize = struct.unpack_from("<I", elf, 32)[0], struct.unpack_from("<H", elf, 46)[0]
+    for i in range(struct.unpack_from("<H", elf, 48)[0]):
+        if struct.unpack_from("<I", elf, shoff + i * shentsize + 12)[0] == 0x0200:
+            struct.pack_into("<I", elf, shoff + i * shentsize + 20, len(elf))
+    errors = sim.load_elf("pru0", bytes(elf))
+    assert len(errors) == 1 and ".rodata" in errors[0]
+    assert _mem(sim, 0x0100, 4) == bytes(4)
 
 
 def test_executable_section_with_another_name_is_not_data():
