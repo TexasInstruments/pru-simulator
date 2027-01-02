@@ -190,7 +190,7 @@ class IOPort:
         """
         if device is not None and any(
                 isinstance(attached, TCA9538Model)
-                and self.device_bus._device_ports.get(id(attached)) == self._device_endpoint
+                and self.device_bus.core_for_device(attached) == self._device_endpoint
                 and {0, 1}.intersection(attached.nets)
                 for attached in self.device_bus.devices):
             raise ValueError("legacy I2C pins overlap a generic TCA9538 device")
