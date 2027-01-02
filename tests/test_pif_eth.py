@@ -234,7 +234,7 @@ def test_mcp_pru_load_accepts_include_paths():
                                 "pif_eth_tx_n2_skipchecks.asm",
                                 "pif_eth_rx_o1_raw.asm"])
 def test_firmware_uses_shared_hw_crc32_include(fw):
-    src = (Path(driver.ASM_DIR) / fw).read_text()
+    src = (Path(driver.ASM_DIR) / fw).read_text(encoding="utf-8")
     assert '.include "pif_eth_crc32_hw.inc"' in src
     # The CRC must live in exactly one place, not inlined per firmware.
     assert "0xEDB8" not in src and "crc32_core:" not in src

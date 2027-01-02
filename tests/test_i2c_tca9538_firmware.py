@@ -10,7 +10,7 @@ import pathlib
 import pytest
 from simulator import Simulator
 
-SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text()
+SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text(encoding="utf-8")
 
 
 def _make_sim(nominal_config):

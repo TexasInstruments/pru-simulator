@@ -24,7 +24,7 @@ def test_tx_pattern_roundtrip_python_rx():
     """TX firmware streams the counter pattern; a Python-armed RX decodes it."""
     sim = Simulator()
     _setup_perif(sim)
-    errors = sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text())
+    errors = sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text(encoding="utf-8"))
     assert errors == []
 
     ch = sim._perif["pru1"].channels[0]
@@ -46,8 +46,8 @@ def test_tx_pattern_roundtrip_python_rx():
 
 
 def _load_demo_firmware(sim):
-    assert sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text()) == []
-    assert sim.load("pru1", (_SRC / "perif_rx_capture.asm").read_text()) == []
+    assert sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text(encoding="utf-8")) == []
+    assert sim.load("pru1", (_SRC / "perif_rx_capture.asm").read_text(encoding="utf-8")) == []
 
 
 def test_step_paced_produces_clean_capture():
@@ -78,7 +78,7 @@ def test_step_paced_follow_never_leads():
 def test_tx_firmware_self_configures():
     """No host setup at all: the TX firmware writes GPCFG0/TXCFG/CH0CFG0."""
     sim = Simulator()
-    assert sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text()) == []
+    assert sim.load("pru0", (_SRC / "perif_tx_pattern.asm").read_text(encoding="utf-8")) == []
     sim.step("pru0", 40)
     assert sim.gpcfg_state("pru0")["mux_sel"] == 1
     regs = sim._perif["pru0"].registers
@@ -89,7 +89,7 @@ def test_tx_firmware_self_configures():
 def test_rx_firmware_self_configures():
     """No host setup at all: the RX firmware writes GPCFG1/RXCFG."""
     sim = Simulator()
-    assert sim.load("pru1", (_SRC / "perif_rx_capture.asm").read_text()) == []
+    assert sim.load("pru1", (_SRC / "perif_rx_capture.asm").read_text(encoding="utf-8")) == []
     sim.step("pru1", 40)
     assert sim.gpcfg_state("pru1")["mux_sel"] == 1
     assert sim._perif["pru1"].registers.get_shared_config()["rxcfg"] == 0x0007001F

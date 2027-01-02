@@ -150,7 +150,7 @@ async def _exercise_valid_firmware(tmp_path):
                 # The reader reaches Shared RAM through C28: program PRU1 CTPPR0 (0x24028), as the host does.
                 await configure(0x24028, (0x100).to_bytes(4, "little"))
                 assert (await call("pru_load", core="pru1", include_paths=["source"],
-                    source=(ROOT / "source/ssi_generic_reader/ssi_generic_reader.asm").read_text()))["success"]
+                    source=(ROOT / "source/ssi_generic_reader/ssi_generic_reader.asm").read_text(encoding="utf-8")))["success"]
                 assert not (await call("pru_step", core="pru1", count=14000))["halted"]
                 raw = await call("pru_memory", addr=ssi.MAILBOX_ADDRESS, length=ssi.MAILBOX_SIZE)
                 mailbox = ssi.unpack_mailbox(bytes.fromhex(raw["hex_dump"]))

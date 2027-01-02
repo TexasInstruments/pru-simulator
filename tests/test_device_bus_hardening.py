@@ -374,7 +374,7 @@ def test_ui_step_back_rewinds_remote_core_and_tca_transaction(
 
     sim = Simulator(nominal_config)
     monkeypatch.setattr(ui_server, "sim", sim)
-    firmware = Path("source/i2c_tca9538_running_led.asm").read_text()
+    firmware = Path("source/i2c_tca9538_running_led.asm").read_text(encoding="utf-8")
     assert sim.load("rtu0", firmware) == []
     sim.set_gpio_drive_mask("rtu0", 3)
     model = sim.attach_device("rtu0", TCA9538Model())

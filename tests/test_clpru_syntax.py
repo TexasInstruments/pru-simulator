@@ -196,7 +196,7 @@ def test_register_burst_counts_in_existing_encoding_reference():
 @pytest.mark.parametrize("name, count", [("isa_execution_test", 574), ("pru_encoding_test", 144)])
 def test_existing_assembly_references_match_clpru_code_size(name, count):
     parser = Parser()
-    instructions = parser.parse_text((FIXTURES.parents[2] / "references" / f"{name}.asm").read_text())
+    instructions = parser.parse_text((FIXTURES.parents[2] / "references" / f"{name}.asm").read_text(encoding="utf-8"))
     assert len(instructions) == count
     assert parser.labels["main"] == 0
 

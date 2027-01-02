@@ -11,7 +11,7 @@ class TestPRUUARTInjectMCP:
     def test_basic_inject_returns_received_data(self, nominal_config):
         """pru_uart_inject should load assembly, inject frames, and return received data."""
         mcp = PRUSimulatorMCP(nominal_config)
-        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text()
+        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text(encoding="utf-8")
 
         result = mcp.pru_uart_inject(
             source=asm_source,
@@ -28,7 +28,7 @@ class TestPRUUARTInjectMCP:
     def test_inject_no_error_with_clean_data(self, nominal_config):
         """Clean transmission should have error_flag == 0."""
         mcp = PRUSimulatorMCP(nominal_config)
-        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text()
+        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text(encoding="utf-8")
 
         result = mcp.pru_uart_inject(
             source=asm_source,
@@ -43,7 +43,7 @@ class TestPRUUARTInjectMCP:
     def test_inject_multiple_frames(self, nominal_config):
         """pru_uart_inject with frames=2 should receive both frames."""
         mcp = PRUSimulatorMCP(nominal_config)
-        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text()
+        asm_source = (Path(__file__).parent.parent / "source" / "uart_rx_11frame.asm").read_text(encoding="utf-8")
 
         result = mcp.pru_uart_inject(
             source=asm_source,

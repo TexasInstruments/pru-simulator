@@ -12,7 +12,7 @@ def test_dashboard_demo_scope():
         "SSI (encoder PRU + reader)",
     }
     root = Path(__file__).parents[1]
-    html = (root / "ui/static/index.html").read_text()
+    html = (root / "ui/static/index.html").read_text(encoding="utf-8")
     assert 'data-workspace-view="simulator"' in html
     assert 'data-workspace-view="io"' in html
     assert 'data-workspace-view="motor"' not in html

@@ -19,7 +19,7 @@ from pru_io.device_model import OPEN_DRAIN
 from pru_io.tca9538_device_model import TCA9538Model
 from simulator import Simulator
 
-SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text()
+SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text(encoding="utf-8")
 
 # The firmware's DELAY_COUNT is derived against 200 MHz; a bare Simulator()
 # would inherit whatever core speed the dashboard last wrote into memory.cfg.

@@ -4,7 +4,7 @@ import pathlib
 from pru_io.tca9538_device_model import TCA9538Model
 from simulator import Simulator
 
-SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text()
+SOURCE = pathlib.Path("source/i2c_tca9538_running_led.asm").read_text(encoding="utf-8")
 STEPS = 20_000   # same budget as test_device_bus_firmware.py
 
 

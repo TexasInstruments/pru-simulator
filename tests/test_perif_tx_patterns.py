@@ -26,7 +26,7 @@ SEQUENCE = [0x00, 0xFF, 0xAA, 0x55] + WALKING_1 + WALKING_0
 
 def _receive(pattern, count, config):
     """Assemble the firmware with PATTERN=*pattern*, return *count* RX bytes."""
-    text = _ASM.read_text().replace("PATTERN .set 0",
+    text = _ASM.read_text(encoding="utf-8").replace("PATTERN .set 0",
                                     f"PATTERN .set {pattern}", 1)
     sim = Simulator(config_path=config)
     sim.gpcfg_write("pru0", 1)
@@ -55,7 +55,7 @@ def _receive(pattern, count, config):
 def test_default_pattern_is_the_sequence():
     """The shipped file must default to PATTERN 0 — the whole point is that
     loading it shows the test patterns without editing anything first."""
-    assert "PATTERN .set 0" in _ASM.read_text()
+    assert "PATTERN .set 0" in _ASM.read_text(encoding="utf-8")
 
 
 def test_sequence_then_counter(nominal_config):
